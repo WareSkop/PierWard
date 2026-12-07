@@ -1,0 +1,34 @@
+# Secrets & lokale Konfiguration
+.env
+*.env
+*.key
+*.pem
+age-secret.key
+
+# Generierte Compose-Overrides auf Agents
+compose.pierward.yaml
+
+# Build- & Laufzeitartefakte
+bin/
+dist/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.log.zst
+
+# Go Coverage / Test-Artefakte
+coverage.out
+*.test
+
+# Frontend (Svelte / Vite)
+web/node_modules/
+web/dist/
+web/.svelte-kit/
+
+# IDE & OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

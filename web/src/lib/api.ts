@@ -1,0 +1,732 @@
+export interface User {
+  id: string;
+  username: string;
+  role: string;
+}
+
+export interface Agent {
+  id: string;
+  name: string;
+  status: string;
+  os: string;
+  arch: string;
+  runtime_type: string;
+  rootless: boolean;
+  proxy_agent_id?: string;
+  last_seen_at: string;
+  capabilities?: Record<string, unknown>;
+}
+
+export interface HostInterface {
+  name: string;
+  mac?: string;
+  addresses?: string[];
+  up: boolean;
+}
+
+export interface PortabilityWarning {
+  code: string;
+  service?: string;
+  detail: string;
+  message: string;
+}
+
+export interface IPAllocation {
+  id: string;
+  network_id: string;
+  network_name?: string;
+  stack_id: string;
+  stack_name?: string;
+  service_name: string;
+  ipv4_address: string;
+}
+
+export interface Stack {
+  id: string;
+  name: string;
+  agent_id: string;
+  agent_name?: string;
+  state: string;
+  compose_yaml: string;
+  env_plaintext?: string;
+  override_yaml?: string;
+  portability_warnings: PortabilityWarning[];
+  allocations?: IPAllocation[];
+  last_deployed_at?: string;
+  updated_at: string;
+}
+
+export interface ContainerInfo {
+  id: string;
+  name: string;
+  image: string;
+  stack?: string;
+  service?: string;
+  state: string;
+  status: string;
+  health?: string;
+}
+
+export interface NetworkRecord {
+  id: string;
+  name: string;
+  driver: 'bridge' | 'macvlan' | 'ipvlan';
+  ipvlan_mode?: string;
+  subnet: string;
+  gateway?: string;
+  ip_range?: string;
+  vlan_id?: number;
+  internal: boolean;
+  agent_bindings: Record<string, string>;
+}
+
+export interface KeyStatus {
+  has_public_key: boolean;
+  has_private_key: boolean;
+  public_key?: string;
+  persisted: boolean;
+}
+
+export interface GitConfig {
+  remote_url: string;
+  branch: string;
+  auth_type: 'none' | 'https_pat' | 'ssh_key';
+  https_username?: string;
+  has_credentials: boolean;
+  auto_push: boolean;
+  status: string;
+  last_commit_sha?: string;
+  last_sync_at?: string;
+  last_error?: string;
+  conflict_files?: string[];
+  updated_at?: string;
+}
+
+export interface GitCommit {
+  sha: string;
+  short_sha: string;
+  author: string;
+  date: string;
+  message: string;
+}
+
+export interface BackupTarget {
+  id: string;
+  name: string;
+  type: 'rest' | 'sftp' | 'smb' | 'nfs' | 'local';
+  uri: string;
+  mount_root?: string;
+  marker_file?: string;
+  require_mountpoint: boolean;
+  has_credentials: boolean;
+  created_at: string;
+}
+
+export interface BackupPolicy {
+  id: string;
+  stack_id: string;
+  stack_name?: string;
+  target_id: string;
+  target_name?: string;
+  schedule_cron: string;
+  strategy_overrides: {
+    service: string;
+    strategy: 'dump' | 'stop' | 'none';
+    db_type?: string;
+    db_user?: string;
+    db_password_env?: string;
+    db_name?: string;
+    db_path?: string;
+    exclude_volume?: boolean;
+  }[];
+  excludes: string[];
+  keep_daily: number;
+  keep_weekly: number;
+  keep_monthly: number;
+  prune: boolean;
+  enabled: boolean;
+  last_run_at?: string;
+}
+
+export interface BackupRun {
+  id: string;
+  policy_id?: string;
+  stack_id: string;
+  stack_name: string;
+  agent_id: string;
+  target_id: string;
+  trigger: string;
+  status: string;
+  snapshot_id?: string;
+  bytes_added: number;
+  duration_ms: number;
+  error_message?: string;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface BackupSnapshot {
+  id: string;
+  short_id: string;
+  time: string;
+  hostname: string;
+  tags?: string[];
+  paths?: string[];
+}
+
+export interface NotificationChannel {
+  id: string;
+  name: string;
+  type: 'webhook' | 'ntfy' | 'discord';
+  endpoint: string;
+  has_credentials: boolean;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface UpdatePolicy {
+  id?: string;
+  stack_id: string;
+  stack_name?: string;
+  mode: 'off' | 'notify' | 'auto';
+  image_delivery?: 'agent_pull' | 'hub_push';
+  schedule_cron: string;
+  tag_strategy: 'same_tag' | 'semver_patch' | 'semver_minor';
+  allow_prerelease: boolean;
+  pre_update_backup: boolean;
+  healthcheck_timeout_sec: number;
+  auto_rollback: boolean;
+  exclude_services: string[];
+  last_checked_at?: string;
+}
+
+export interface RegistryRecord {
+  id: string;
+  name: string;
+  registry_host: string;
+  username: string;
+  has_secret: boolean;
+  plain_http: boolean;
+  insecure_skip_tls: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ImageInfo {
+  id: string;
+  repo_tags?: string[];
+  repo_digests?: string[];
+  size: number;
+  created: number;
+}
+
+export interface AgentImageUpdateItem {
+  image_id: string;
+  repo_tag: string;
+  size: number;
+  local_digest?: string;
+  remote_digest?: string;
+  remote_config_digest?: string;
+  update_available: boolean;
+  error?: string;
+}
+
+export interface ImageLoadResult {
+  upload_id: string;
+  loaded_images?: string[];
+  output?: string;
+  bytes_transferred: number;
+  sha256?: string;
+  duration_ms: number;
+}
+
+export interface ServiceUpdateCandidate {
+  service_name: string;
+  image_ref: string;
+  target_image_ref?: string;
+  local_digest?: string;
+  remote_digest?: string;
+  update_available: boolean;
+  skipped?: boolean;
+  skip_reason?: string;
+  error?: string;
+}
+
+export interface UpdateCheckResult {
+  stack_name: string;
+  services: ServiceUpdateCandidate[];
+  checked_at: string;
+}
+
+export interface UpdateEvent {
+  id: string;
+  stack_id: string;
+  stack_name: string;
+  service_name: string;
+  image_ref: string;
+  old_digest?: string;
+  new_digest?: string;
+  status: string;
+  message?: string;
+  created_at: string;
+}
+
+export interface LogRecord {
+  agent_id: string;
+  stack_name: string;
+  container_name: string;
+  container_id?: string;
+  stream: string;
+  timestamp: string;
+  line: string;
+}
+
+export interface LogRetentionPolicy {
+  agent_id: string;
+  max_age_days: number;
+  max_size_mb: number;
+  updated_at?: string;
+}
+
+export interface LogRetentionStats {
+  deleted_files: number;
+  freed_bytes: number;
+  remaining_bytes: number;
+}
+
+export interface MetricPoint {
+  timestamp: string;
+  resolution: 'raw' | 'rollup';
+  cpu_percent: number;
+  cpu_max_percent?: number;
+  load1?: number;
+  mem_used_bytes: number;
+  mem_max_bytes?: number;
+  mem_total_bytes: number;
+  disk_used_bytes: number;
+  disk_total_bytes: number;
+  net_rx_bytes?: number;
+  net_tx_bytes?: number;
+  net_rx_rate_bps?: number;
+  net_tx_rate_bps?: number;
+  blk_read_bytes?: number;
+  blk_write_bytes?: number;
+  pids?: number;
+  sample_count?: number;
+}
+
+export class ApiError extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = data?.error;
+    throw new ApiError(err?.code ?? 'HTTP_ERROR', err?.message ?? `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  health: () => req<{ status: string; version: string; setup_required: boolean }>('/api/v1/health'),
+  setup: (username: string, password: string) =>
+    req<{ user: User }>('/api/v1/auth/setup', { method: 'POST', body: JSON.stringify({ username, password }) }),
+  login: (username: string, password: string) =>
+    req<{ user: User }>('/api/v1/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
+  logout: () => req<{ ok: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
+  me: () => req<{ user: User }>('/api/v1/auth/me'),
+
+  listAgents: () => req<{ agents: Agent[] }>('/api/v1/agents'),
+  createEnrollToken: (agent_name: string, proxy_url = '') =>
+    req<{
+      agent_id: string;
+      agent_name: string;
+      token: string;
+      expires_at: string;
+      command: string;
+      docker_command?: string;
+      proxy_docker_command?: string;
+      compose_yaml?: string;
+      binary_command?: string;
+      proxy_command?: string;
+    }>('/api/v1/agents/enroll-token', { method: 'POST', body: JSON.stringify({ agent_name, proxy_url }) }),
+  selfUpdateAgent: (agentId: string, payload: { target_version?: string; image_ref?: string } = {}) =>
+    req<{ result: { agent_id: string; deploy_mode: string; status: string; message?: string } }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/self-update`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  agentInterfaces: (agentId: string) =>
+    req<{ interfaces: HostInterface[] }>(`/api/v1/agents/${encodeURIComponent(agentId)}/interfaces`),
+  containerAction: (agentId: string, cid: string, action: string) =>
+    req<{ ok: boolean }>(`/api/v1/agents/${encodeURIComponent(agentId)}/containers/${encodeURIComponent(cid)}/action`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+
+  listStacks: () => req<{ stacks: Stack[] }>('/api/v1/stacks'),
+  getStack: (id: string) => req<{ stack: Stack; containers: ContainerInfo[] }>(`/api/v1/stacks/${encodeURIComponent(id)}`),
+  createStack: (payload: {
+    name: string;
+    agent_id: string;
+    compose_yaml: string;
+    env_plaintext?: string;
+    allocations?: { network_id: string; service_name: string; ipv4_address?: string }[];
+  }) => req<{ stack: Stack }>('/api/v1/stacks', { method: 'POST', body: JSON.stringify(payload) }),
+  updateStack: (id: string, payload: { name?: string; agent_id?: string; compose_yaml?: string; env_plaintext?: string }) =>
+    req<{ stack: Stack }>(`/api/v1/stacks/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteStack: (id: string, removeVolumes = false) =>
+    req<{ deleted: boolean }>(`/api/v1/stacks/${encodeURIComponent(id)}?remove_volumes=${removeVolumes}`, { method: 'DELETE' }),
+  deployStack: (id: string) => req<{ stack: Stack }>(`/api/v1/stacks/${encodeURIComponent(id)}/deploy`, { method: 'POST' }),
+  stopStack: (id: string) => req<{ stack: Stack }>(`/api/v1/stacks/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
+  restartStack: (id: string) => req<{ stack: Stack }>(`/api/v1/stacks/${encodeURIComponent(id)}/restart`, { method: 'POST' }),
+  migrateStack: (
+    id: string,
+    payload: { target_agent_id: string; dry_run?: boolean; target_id?: string; target_path?: string; post_webhook_url?: string },
+  ) =>
+    req<{
+      dry_run?: boolean;
+      preflight: { ok: boolean; errors: string[]; warnings: string[]; checked_ports?: number[] };
+      snapshot_id?: string;
+      steps?: { step: string; status: string; message?: string }[];
+      stack?: Stack;
+    }>(`/api/v1/stacks/${encodeURIComponent(id)}/migrate`, { method: 'POST', body: JSON.stringify(payload) }),
+  failoverStack: (
+    id: string,
+    payload: { target_agent_id: string; target_id?: string; snapshot_id?: string; target_path?: string; post_webhook_url?: string },
+  ) =>
+    req<{
+      preflight: { ok: boolean; errors: string[]; warnings: string[] };
+      snapshot_id?: string;
+      stack?: Stack;
+    }>(`/api/v1/stacks/${encodeURIComponent(id)}/failover`, { method: 'POST', body: JSON.stringify(payload) }),
+  effectiveCompose: (id: string) =>
+    req<{ effective_compose: string; override_yaml: string }>(`/api/v1/stacks/${encodeURIComponent(id)}/effective-compose`),
+
+  listNetworks: () => req<{ networks: NetworkRecord[] }>('/api/v1/networks'),
+  createNetwork: (payload: Omit<NetworkRecord, 'id'>) =>
+    req<{ network: NetworkRecord }>('/api/v1/networks', { method: 'POST', body: JSON.stringify(payload) }),
+  updateNetwork: (id: string, payload: Partial<NetworkRecord>) =>
+    req<{ network: NetworkRecord }>(`/api/v1/networks/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteNetwork: (id: string) => req<{ deleted: boolean }>(`/api/v1/networks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listAllocations: (networkId: string) =>
+    req<{ allocations: IPAllocation[] }>(`/api/v1/networks/${encodeURIComponent(networkId)}/allocations`),
+  createAllocation: (networkId: string, payload: { stack_id: string; service_name: string; ipv4_address?: string }) =>
+    req<{ allocation: IPAllocation }>(`/api/v1/networks/${encodeURIComponent(networkId)}/allocations`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteAllocation: (networkId: string, allocId: string) =>
+    req<{ deleted: boolean }>(`/api/v1/networks/${encodeURIComponent(networkId)}/allocations/${encodeURIComponent(allocId)}`, {
+      method: 'DELETE',
+    }),
+
+  convertDockerRun: (command: string) =>
+    req<{ compose_yaml: string }>('/api/v1/tools/convert-docker-run', {
+      method: 'POST',
+      body: JSON.stringify({ command }),
+    }),
+
+  gitConfig: () => req<{ config: GitConfig }>('/api/v1/git/config'),
+  saveGitConfig: (payload: {
+    remote_url: string;
+    branch: string;
+    auth_type: 'none' | 'https_pat' | 'ssh_key';
+    https_username?: string;
+    https_pat?: string;
+    ssh_private_key?: string;
+    auto_push: boolean;
+  }) => req<{ config: GitConfig; sync_warning?: string }>('/api/v1/git/config', { method: 'PUT', body: JSON.stringify(payload) }),
+  gitSync: () => req<{ config: GitConfig }>('/api/v1/git/sync', { method: 'POST' }),
+  gitHistory: (stack = '', limit = 50) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (stack) params.set('stack', stack);
+    return req<{ commits: GitCommit[] }>(`/api/v1/git/history?${params.toString()}`);
+  },
+  gitDiff: (sha: string) => req<{ sha: string; diff: string }>(`/api/v1/git/diff?sha=${encodeURIComponent(sha)}`),
+  gitRollback: (stack_name: string, commit_sha: string) =>
+    req<{ commit_sha: string; stack?: Stack }>('/api/v1/git/rollback', {
+      method: 'POST',
+      body: JSON.stringify({ stack_name, commit_sha }),
+    }),
+
+  secretsKeyStatus: () => req<{ status: KeyStatus }>('/api/v1/secrets/key-status'),
+  generateAgeKey: (persist = true) =>
+    req<{ public_key: string; private_key: string; status: KeyStatus }>('/api/v1/secrets/generate-key', {
+      method: 'POST',
+      body: JSON.stringify({ persist }),
+    }),
+  importAgeKey: (payload: { public_key?: string; private_key?: string; persist?: boolean }) =>
+    req<{ status: KeyStatus }>('/api/v1/secrets/import-key', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  recoverFromGit: (payload: {
+    git_url: string;
+    branch?: string;
+    auth_type?: 'none' | 'https_pat' | 'ssh_key';
+    https_username?: string;
+    https_pat?: string;
+    ssh_private_key?: string;
+    age_private_key: string;
+    persist_key?: boolean;
+  }) =>
+    req<{ recovered_stacks: number; recovered_networks: number; recovered_agents: number; key_status: KeyStatus }>(
+      '/api/v1/secrets/recover',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  listBackupTargets: () => req<{ targets: BackupTarget[] }>('/api/v1/backup/targets'),
+  createBackupTarget: (payload: {
+    name: string;
+    type: 'rest' | 'sftp' | 'smb' | 'nfs' | 'local';
+    uri: string;
+    mount_root?: string;
+    marker_file?: string;
+    require_mountpoint?: boolean;
+    restic_password: string;
+    sftp_key?: string;
+    rest_username?: string;
+    rest_password?: string;
+  }) => req<{ target: BackupTarget }>('/api/v1/backup/targets', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteBackupTarget: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/backup/targets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testBackupTarget: (id: string, agent_id?: string) =>
+    req<{ result: { ok: boolean; restic_version?: string; repo_initialized: boolean; mount_verified: boolean; message?: string } }>(
+      `/api/v1/backup/targets/${encodeURIComponent(id)}/test`,
+      { method: 'POST', body: JSON.stringify({ agent_id }) },
+    ),
+
+  listBackupPolicies: () => req<{ policies: BackupPolicy[] }>('/api/v1/backup/policies'),
+  createBackupPolicy: (payload: Partial<BackupPolicy> & { stack_id: string; target_id: string }) =>
+    req<{ policy: BackupPolicy }>('/api/v1/backup/policies', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteBackupPolicy: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/backup/policies/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listBackupRuns: (stack_id = '', status = '') => {
+    const p = new URLSearchParams();
+    if (stack_id) p.set('stack_id', stack_id);
+    if (status) p.set('status', status);
+    return req<{ runs: BackupRun[] }>(`/api/v1/backup/runs?${p.toString()}`);
+  },
+  runBackupNow: (payload: { policy_id?: string; stack_id?: string; target_id?: string }) =>
+    req<{ run: BackupRun }>('/api/v1/backup/run-now', { method: 'POST', body: JSON.stringify(payload) }),
+  listBackupSnapshots: (target_id: string, stack_id = '', agent_id = '') => {
+    const p = new URLSearchParams({ target_id });
+    if (stack_id) p.set('stack_id', stack_id);
+    if (agent_id) p.set('agent_id', agent_id);
+    return req<{ snapshots: BackupSnapshot[] }>(`/api/v1/backup/snapshots?${p.toString()}`);
+  },
+  restoreBackup: (payload: {
+    agent_id: string;
+    target_id: string;
+    snapshot_id: string;
+    target_path: string;
+    include_paths?: string[];
+  }) => req<{ result: { snapshot_id: string; target_path: string; restored: boolean; output?: string } }>('/api/v1/backup/restore', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }),
+  backupMaintenance: (payload: {
+    agent_id: string;
+    target_id: string;
+    action: 'forget' | 'check' | 'unlock';
+    stack_name?: string;
+    read_data_subset?: string;
+  }) => req<{ result: { action: string; output?: string } }>('/api/v1/backup/maintenance', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }),
+
+  listNotificationChannels: () => req<{ channels: NotificationChannel[] }>('/api/v1/notifications/channels'),
+  createNotificationChannel: (payload: {
+    name: string;
+    type: 'webhook' | 'ntfy' | 'discord';
+    endpoint: string;
+    secret?: string;
+  }) => req<{ channel: NotificationChannel }>('/api/v1/notifications/channels', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }),
+  deleteNotificationChannel: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/notifications/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testNotificationChannel: (channel_id: string) =>
+    req<{ sent: boolean }>('/api/v1/notifications/test', { method: 'POST', body: JSON.stringify({ channel_id }) }),
+
+  listUpdatePolicies: () => req<{ policies: UpdatePolicy[] }>('/api/v1/updates/policies'),
+  saveUpdatePolicy: (stackId: string, payload: Partial<UpdatePolicy>) =>
+    req<{ policy: UpdatePolicy }>(`/api/v1/updates/policies/${encodeURIComponent(stackId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  checkUpdates: (stack_id = '') =>
+    req<{ results: UpdateCheckResult[] }>('/api/v1/updates/check', {
+      method: 'POST',
+      body: JSON.stringify({ stack_id }),
+    }),
+  applyUpdates: (stack_id: string, services: string[] = []) =>
+    req<{ result: { stack_name: string; outcomes: { service_name: string; status: string; message?: string }[] } }>(
+      '/api/v1/updates/apply',
+      { method: 'POST', body: JSON.stringify({ stack_id, services }) },
+    ),
+  listUpdateHistory: (stack_id = '') => {
+    const q = stack_id ? `?stack_id=${encodeURIComponent(stack_id)}` : '';
+    return req<{ events: UpdateEvent[] }>(`/api/v1/updates/history${q}`);
+  },
+
+  listRegistries: () => req<{ registries: RegistryRecord[] }>('/api/v1/registries'),
+  createRegistry: (payload: {
+    name: string;
+    registry_host: string;
+    username?: string;
+    secret?: string;
+    plain_http?: boolean;
+    insecure_skip_tls?: boolean;
+  }) => req<{ registry: RegistryRecord }>('/api/v1/registries', { method: 'POST', body: JSON.stringify(payload) }),
+  updateRegistry: (
+    id: string,
+    payload: {
+      name?: string;
+      registry_host?: string;
+      username?: string;
+      secret?: string;
+      plain_http?: boolean;
+      insecure_skip_tls?: boolean;
+    },
+  ) =>
+    req<{ registry: RegistryRecord }>(`/api/v1/registries/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteRegistry: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/registries/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testRegistry: (id: string) =>
+    req<{ ok: boolean; message?: string }>(`/api/v1/registries/${encodeURIComponent(id)}/test`, { method: 'POST' }),
+
+  listAgentImages: (agentId: string) =>
+    req<{ images: ImageInfo[] }>(`/api/v1/agents/${encodeURIComponent(agentId)}/images`),
+  checkAgentImageUpdates: (agentId: string) =>
+    req<{ agent_id: string; checked_at: string; images: AgentImageUpdateItem[] }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/images/check-updates`,
+      { method: 'POST' },
+    ),
+  pushAgentImage: (agentId: string, payload: { image_ref?: string; image_refs?: string[] }) =>
+    req<{ result?: ImageLoadResult; results: ImageLoadResult[] }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/images/push`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  removeAgentImage: (agentId: string, imageId: string, force = false) =>
+    req<{ removed: boolean }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/images/${encodeURIComponent(imageId)}?force=${force}`,
+      { method: 'DELETE' },
+    ),
+  uploadAgentImage: (
+    agentId: string,
+    file: File,
+    onProgress?: (pct: number, loaded: number, total: number) => void,
+  ): { promise: Promise<ImageLoadResult>; abort: () => void } => {
+    const xhr = new XMLHttpRequest();
+    const promise = new Promise<ImageLoadResult>((resolve, reject) => {
+      xhr.open('POST', `/api/v1/agents/${encodeURIComponent(agentId)}/images/load`);
+      xhr.withCredentials = true;
+      xhr.upload.onprogress = (ev) => {
+        if (onProgress) {
+          const total = ev.lengthComputable ? ev.total : file.size;
+          const pct = total > 0 ? Math.min(100, Math.round((ev.loaded / total) * 100)) : 0;
+          onProgress(pct, ev.loaded, total);
+        }
+      };
+      xhr.onload = () => {
+        try {
+          const data = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(data.result as ImageLoadResult);
+          } else {
+            reject(new ApiError(data?.error?.code ?? 'HTTP_ERROR', data?.error?.message ?? `HTTP ${xhr.status}`));
+          }
+        } catch {
+          reject(new ApiError('HTTP_ERROR', `HTTP ${xhr.status}`));
+        }
+      };
+      xhr.onerror = () => reject(new ApiError('NETWORK_ERROR', 'Netzwerkfehler beim Image-Upload'));
+      xhr.onabort = () => reject(new ApiError('ABORTED', 'Image-Upload abgebrochen'));
+      const form = new FormData();
+      form.append('file', file);
+      xhr.send(form);
+    });
+    return { promise, abort: () => xhr.abort() };
+  },
+
+  queryLogs: (params: {
+    agent_id?: string;
+    stack?: string;
+    container?: string;
+    stream?: string;
+    search?: string;
+    from?: string;
+    to?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.agent_id) qs.set('agent_id', params.agent_id);
+    if (params.stack) qs.set('stack', params.stack);
+    if (params.container) qs.set('container', params.container);
+    if (params.stream) qs.set('stream', params.stream);
+    if (params.search) qs.set('search', params.search);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    if (params.limit) qs.set('limit', String(params.limit));
+    return req<{ entries: LogRecord[]; count: number }>(`/api/v1/logs/query?${qs.toString()}`);
+  },
+  downloadLogsUrl: (params: {
+    agent_id?: string;
+    stack?: string;
+    container?: string;
+    stream?: string;
+    search?: string;
+    from?: string;
+    to?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.agent_id) qs.set('agent_id', params.agent_id);
+    if (params.stack) qs.set('stack', params.stack);
+    if (params.container) qs.set('container', params.container);
+    if (params.stream) qs.set('stream', params.stream);
+    if (params.search) qs.set('search', params.search);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    if (params.limit) qs.set('limit', String(params.limit));
+    return `/api/v1/logs/download?${qs.toString()}`;
+  },
+  getLogRetention: () =>
+    req<{ policies: LogRetentionPolicy[]; default_max_age_days: number; default_max_size_mb: number }>(
+      '/api/v1/logs/retention',
+    ),
+  saveLogRetention: (payload: { agent_id: string; max_age_days: number; max_size_mb: number }) =>
+    req<{ policy: LogRetentionPolicy }>('/api/v1/logs/retention', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  runLogRetention: () => req<{ stats: LogRetentionStats }>('/api/v1/logs/retention/run', { method: 'POST' }),
+  getHostMetrics: (agentId: string, resolution: 'raw' | 'rollup' = 'raw', from = '1h') =>
+    req<{ agent_id: string; resolution: string; points: MetricPoint[] }>(
+      `/api/v1/metrics/host/${encodeURIComponent(agentId)}?resolution=${resolution}&from=${encodeURIComponent(from)}`,
+    ),
+  getContainerMetrics: (agentId: string, cid: string, resolution: 'raw' | 'rollup' = 'raw', from = '1h') =>
+    req<{ agent_id: string; container_id: string; resolution: string; points: MetricPoint[] }>(
+      `/api/v1/metrics/container/${encodeURIComponent(agentId)}/${encodeURIComponent(cid)}?resolution=${resolution}&from=${encodeURIComponent(from)}`,
+    ),
+};

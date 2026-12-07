@@ -1,0 +1,798 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"log/slog"
+	"math/rand"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"pierward/internal/backup"
+	"pierward/internal/logging"
+	"pierward/internal/protocol"
+	"pierward/internal/runtime"
+	"pierward/internal/telemetry"
+	"pierward/internal/updater"
+
+	"github.com/gorilla/websocket"
+)
+
+const AgentVersion = "0.2.2"
+
+type Config struct {
+	AgentID            string
+	AgentName          string
+	DeployMode         string
+	ContainerID        string
+	HubURL             string
+	Token              string
+	StacksDir          string
+	DataDir            string
+	Adapter            runtime.RuntimeAdapter
+	BackupRunner       *backup.ResticRunner
+	RegistryClient     *updater.RegistryClient
+	HealthPollInterval time.Duration
+	TelemetryInterval  time.Duration
+	OfflineBufferBytes int
+	ProcRoot           string
+	// OnTokenUpdated is called if an enrollment token is exchanged for a persistent agent token.
+	OnTokenUpdated func(newToken string)
+	// SelfUpdateLauncher optionally overrides container/binary self-update execution in tests.
+	SelfUpdateLauncher func(ctx context.Context, payload protocol.AgentSelfUpdatePayload) (protocol.AgentSelfUpdateResult, error)
+}
+
+type Agent struct {
+	cfg          Config
+	RingBuffer   *telemetry.RingBuffer
+	imageUploads *imageUploadManager
+
+	mu           sync.Mutex
+	streams      map[string]context.CancelFunc
+	dispMu       sync.RWMutex
+	activeDisp   *protocol.Dispatcher
+	statMu       sync.Mutex
+	prevProcStat *telemetry.ProcStatSample
+	token        string
+	tokenMu      sync.RWMutex
+	standalone   bool
+}
+
+func New(cfg Config) *Agent {
+	if cfg.AgentName == "" {
+		if h, err := os.Hostname(); err == nil {
+			cfg.AgentName = h
+		} else {
+			cfg.AgentName = cfg.AgentID
+		}
+	}
+	if cfg.BackupRunner == nil {
+		cfg.BackupRunner = backup.NewResticRunner("")
+	}
+	if cfg.RegistryClient == nil {
+		cfg.RegistryClient = updater.NewRegistryClient()
+	}
+	return &Agent{
+		cfg:          cfg,
+		RingBuffer:   telemetry.NewRingBuffer(cfg.OfflineBufferBytes),
+		imageUploads: newImageUploadManager(cfg.Adapter),
+		streams:      make(map[string]context.CancelFunc),
+		token:        cfg.Token,
+	}
+}
+
+// Run connects to the Hub via WebSocket with exponential backoff + jitter until ctx is canceled.
+func (a *Agent) Run(ctx context.Context) error {
+	backoff := 1 * time.Second
+	const maxBackoff = 60 * time.Second
+
+	for {
+		err := a.connectOnce(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			jitter := time.Duration(float64(backoff) * (0.8 + rand.Float64()*0.4))
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(jitter):
+			}
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+			continue
+		}
+		backoff = 1 * time.Second
+	}
+}
+
+func (a *Agent) connectOnce(ctx context.Context) error {
+	a.tokenMu.RLock()
+	tok := a.token
+	a.tokenMu.RUnlock()
+
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+tok)
+	headers.Set("X-PierWard-Agent-ID", a.cfg.AgentID)
+	headers.Set("X-PierWard-Protocol-Version", "1")
+
+	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+	conn, _, err := dialer.DialContext(ctx, a.cfg.HubURL, headers)
+	if err != nil {
+		return fmt.Errorf("dial hub ws: %w", err)
+	}
+	tr := protocol.NewWSTransport(conn)
+	defer tr.Close()
+	return a.RunWithTransport(ctx, tr)
+}
+
+// RunWithTransport runs the Agent protocol loop over any Transport (WebSocket or PipeTransport).
+func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) error {
+	disp := protocol.NewDispatcher(a.cfg.AgentID, tr)
+	a.registerHandlers(ctx, disp)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer a.stopAllStreams()
+	defer func() {
+		if a.imageUploads != nil {
+			a.imageUploads.AbortAll()
+		}
+	}()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- disp.Run(runCtx)
+	}()
+
+	info, err := a.cfg.Adapter.Info(runCtx)
+	if err != nil {
+		return fmt.Errorf("query runtime info: %w", err)
+	}
+
+	resticVer, _ := a.cfg.BackupRunner.Version(runCtx)
+
+	var welcome protocol.AgentWelcomePayload
+	err = disp.CallRPC(runCtx, "hub", protocol.TypeAgentHello, protocol.AgentHelloPayload{
+		AgentName:       a.cfg.AgentName,
+		AgentVersion:    AgentVersion,
+		DeployMode:      a.cfg.DeployMode,
+		ContainerID:     a.cfg.ContainerID,
+		OS:              info.OS,
+		Arch:            info.Arch,
+		Runtime:         string(info.Kind),
+		RuntimeVersion:  info.Version,
+		Rootless:        info.Rootless,
+		ComposeProvider: info.ComposeProvider,
+		ResticVersion:   resticVer,
+		StacksDir:       a.cfg.StacksDir,
+	}, &welcome)
+	if err != nil {
+		return fmt.Errorf("agent.hello failed: %w", err)
+	}
+	if welcome.AgentToken != "" {
+		a.tokenMu.Lock()
+		a.token = welcome.AgentToken
+		a.tokenMu.Unlock()
+		if a.cfg.OnTokenUpdated != nil {
+			a.cfg.OnTokenUpdated(welcome.AgentToken)
+		}
+	}
+	if a.cfg.DataDir != "" {
+		_ = updater.WriteReadyMarker(a.cfg.DataDir, AgentVersion)
+	}
+
+	hbInterval := 15 * time.Second
+	if welcome.HeartbeatIntervalMs > 0 {
+		hbInterval = time.Duration(welcome.HeartbeatIntervalMs) * time.Millisecond
+	}
+	ticker := time.NewTicker(hbInterval)
+	defer ticker.Stop()
+
+	a.dispMu.Lock()
+	a.activeDisp = disp
+	a.dispMu.Unlock()
+	defer func() {
+		a.dispMu.Lock()
+		if a.activeDisp == disp {
+			a.activeDisp = nil
+		}
+		a.dispMu.Unlock()
+	}()
+
+	logging.SafeGo(slog.Default(), "agent-telemetry-drain", func() {
+		a.DrainOfflineBuffer(runCtx)
+	})
+
+	if a.cfg.TelemetryInterval > 0 {
+		logging.SafeGo(slog.Default(), "agent-telemetry-loop", func() {
+			tTicker := time.NewTicker(a.cfg.TelemetryInterval)
+			defer tTicker.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-tTicker.C:
+					_ = a.CollectAndSendMetrics(runCtx)
+					a.DrainOfflineBuffer(runCtx)
+				}
+			}
+		})
+	}
+
+	for {
+		select {
+		case <-runCtx.Done():
+			return runCtx.Err()
+		case rErr := <-errCh:
+			return rErr
+		case <-ticker.C:
+			hb, err := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeAgentHeartbeat, protocol.HeartbeatPayload{
+				SentAt:      time.Now().UTC(),
+				BufferBytes: a.RingBuffer.UsedBytes(),
+			})
+			if err == nil {
+				if err := disp.Send(runCtx, hb); err != nil {
+					return err
+				}
+			}
+		}
+	}
+}
+
+func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatcher) {
+	disp.Handle(protocol.TypeStackList, func(ctx context.Context, _ protocol.Envelope) (any, error) {
+		return a.cfg.Adapter.ListStacks(ctx)
+	})
+
+	disp.Handle(protocol.TypeStackDeploy, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.StackDeployPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.cfg.Adapter.DeployStack(ctx, runtime.DeployStackRequest{
+			StackName:    p.StackName,
+			ComposeYAML:  p.ComposeYAML,
+			OverrideYAML: p.OverrideYAML,
+			EnvContent:   p.EnvContent,
+			PullBeforeUp: p.Pull,
+		})
+	})
+
+	disp.Handle(protocol.TypeStackStop, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.StackStopPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"stopped": true}, a.cfg.Adapter.StopStack(ctx, p.StackName, time.Duration(p.TimeoutSec)*time.Second)
+	})
+
+	disp.Handle(protocol.TypeStackRemove, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.StackRemovePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"removed": true}, a.cfg.Adapter.RemoveStack(ctx, p.StackName, p.RemoveVolumes)
+	})
+
+	disp.Handle(protocol.TypeStackEffective, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.StackEffectivePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		yml, err := a.cfg.Adapter.RenderEffectiveCompose(ctx, p.StackName)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"effective_compose": yml}, nil
+	})
+
+	disp.Handle(protocol.TypeContainerList, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ContainerListPayload
+		_ = protocol.DecodePayload(req, &p)
+		return a.cfg.Adapter.ListContainers(ctx, p.StackName)
+	})
+
+	disp.Handle(protocol.TypeContainerAction, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ContainerActionPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, a.cfg.Adapter.ContainerAction(ctx, p.ContainerID, runtime.ContainerAction(p.Action))
+	})
+
+	disp.Handle(protocol.TypeContainerInspect, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ContainerInspectPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.cfg.Adapter.InspectContainer(ctx, p.ContainerID)
+	})
+
+	disp.Handle(protocol.TypeHostPorts, func(ctx context.Context, _ protocol.Envelope) (any, error) {
+		return a.cfg.Adapter.UsedHostPorts(ctx)
+	})
+
+	disp.Handle(protocol.TypeHostInterfaces, func(ctx context.Context, _ protocol.Envelope) (any, error) {
+		return a.cfg.Adapter.ListHostInterfaces(ctx)
+	})
+
+	disp.Handle(protocol.TypeNetworkList, func(ctx context.Context, _ protocol.Envelope) (any, error) {
+		return a.cfg.Adapter.ListNetworks(ctx)
+	})
+
+	disp.Handle(protocol.TypeNetworkEnsure, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.NetworkEnsurePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		err := a.cfg.Adapter.EnsureNetwork(ctx, runtime.NetworkSpec{
+			Name:            p.Name,
+			Driver:          p.Driver,
+			IPvLANMode:      p.IPvLANMode,
+			Subnet:          p.Subnet,
+			Gateway:         p.Gateway,
+			IPRange:         p.IPRange,
+			ParentInterface: p.ParentInterface,
+			VLANID:          p.VLANID,
+			Internal:        p.Internal,
+		})
+		return map[string]any{"ok": err == nil}, err
+	})
+
+	disp.Handle(protocol.TypeNetworkRemove, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.NetworkRemovePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, a.cfg.Adapter.RemoveNetwork(ctx, p.Name)
+	})
+
+	disp.Handle(protocol.TypeLogsSubscribe, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.LogsSubscribePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		streamID := req.StreamID
+		if streamID == "" {
+			streamID = req.ID
+		}
+		tail := p.Tail
+		if tail <= 0 {
+			tail = 100
+		}
+		streamCtx, cancel := context.WithCancel(rootCtx)
+		a.mu.Lock()
+		if old, ok := a.streams[streamID]; ok {
+			old()
+		}
+		a.streams[streamID] = cancel
+		a.mu.Unlock()
+
+		go a.pumpLogs(streamCtx, disp, streamID, p.ContainerID, tail)
+		return map[string]string{"stream_id": streamID}, nil
+	})
+
+	disp.Handle(protocol.TypeLogsUnsubscribe, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.LogsUnsubscribePayload
+		_ = protocol.DecodePayload(req, &p)
+		id := p.StreamID
+		if id == "" {
+			id = req.StreamID
+		}
+		a.mu.Lock()
+		if cancel, ok := a.streams[id]; ok {
+			cancel()
+			delete(a.streams, id)
+		}
+		a.mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+
+	disp.Handle(protocol.TypeBackupTest, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupTestPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.cfg.BackupRunner.TestTarget(ctx, p.Target)
+	})
+
+	disp.Handle(protocol.TypeBackupRun, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupRunPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		eng := backup.NewEngine(a.cfg.BackupRunner, a.cfg.Adapter, a.cfg.StacksDir, slog.Default())
+		return eng.RunStackBackup(ctx, p)
+	})
+
+	disp.Handle(protocol.TypeBackupSnapshots, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupSnapshotsPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.cfg.BackupRunner.ListSnapshots(ctx, p.Target, p.StackName)
+	})
+
+	disp.Handle(protocol.TypeBackupRestore, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupRestorePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		started := time.Now()
+		out, err := a.cfg.BackupRunner.Restore(ctx, p.Target, p.SnapshotID, p.TargetPath, p.IncludePaths)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.BackupRestoreResult{
+			SnapshotID: p.SnapshotID,
+			TargetPath: p.TargetPath,
+			Restored:   true,
+			Output:     out,
+			DurationMs: time.Since(started).Milliseconds(),
+		}, nil
+	})
+
+	disp.Handle(protocol.TypeBackupMaintenance, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupMaintenancePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		started := time.Now()
+		var (
+			out string
+			err error
+		)
+		switch p.Action {
+		case "forget":
+			out, err = a.cfg.BackupRunner.ForgetPrune(ctx, p.Target, p.StackName, p.Retention)
+		case "check":
+			out, err = a.cfg.BackupRunner.Check(ctx, p.Target, p.ReadDataSubset)
+		case "unlock":
+			out, err = a.cfg.BackupRunner.Unlock(ctx, p.Target)
+		default:
+			return nil, fmt.Errorf("unsupported maintenance action %q", p.Action)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return protocol.BackupMaintenanceResult{
+			Action:     p.Action,
+			Output:     out,
+			DurationMs: time.Since(started).Milliseconds(),
+		}, nil
+	})
+
+	disp.Handle(protocol.TypeUpdateCheck, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.UpdateCheckPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		eng := updater.NewEngine(a.cfg.RegistryClient, a.cfg.Adapter, slog.Default(), a.cfg.HealthPollInterval)
+		return eng.CheckStackUpdates(ctx, p)
+	})
+
+	disp.Handle(protocol.TypeUpdateApply, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.UpdateApplyPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		eng := updater.NewEngine(a.cfg.RegistryClient, a.cfg.Adapter, slog.Default(), a.cfg.HealthPollInterval)
+		return eng.ApplyStackUpdates(ctx, p)
+	})
+
+	disp.Handle(protocol.TypeImageList, func(ctx context.Context, _ protocol.Envelope) (any, error) {
+		return a.cfg.Adapter.ListImages(ctx)
+	})
+
+	disp.Handle(protocol.TypeImageRemove, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ImageRemovePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"removed": true}, a.cfg.Adapter.RemoveImage(ctx, p.ImageID, p.Force)
+	})
+
+	disp.Handle(protocol.TypeImageUploadStart, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ImageUploadStartPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.imageUploads.Start(rootCtx, p)
+	})
+
+	disp.Handle(protocol.TypeImageUploadChunk, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ImageUploadChunkPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.imageUploads.WriteChunk(ctx, p)
+	})
+
+	disp.Handle(protocol.TypeImageUploadFinish, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ImageUploadFinishPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.imageUploads.Finish(ctx, p)
+	})
+
+	disp.Handle(protocol.TypeImageUploadAbort, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ImageUploadAbortPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"aborted": true}, a.imageUploads.Abort(p.UploadID, p.Reason)
+	})
+
+	disp.Handle(protocol.TypeAgentSelfUpdate, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.AgentSelfUpdatePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		if a.cfg.SelfUpdateLauncher != nil {
+			return a.cfg.SelfUpdateLauncher(ctx, p)
+		}
+		return a.performSelfUpdate(ctx, p)
+	})
+}
+
+func (a *Agent) performSelfUpdate(ctx context.Context, p protocol.AgentSelfUpdatePayload) (protocol.AgentSelfUpdateResult, error) {
+	mode := a.cfg.DeployMode
+	if mode == "" {
+		mode = "binary"
+	}
+	timeoutSec := p.RollbackTimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = 60
+	}
+
+	if mode == "container" {
+		if strings.TrimSpace(p.ImageRef) == "" {
+			return protocol.AgentSelfUpdateResult{}, fmt.Errorf("image_ref is required for container self-update")
+		}
+		targetCID := strings.TrimSpace(a.cfg.ContainerID)
+		if targetCID == "" {
+			return protocol.AgentSelfUpdateResult{}, fmt.Errorf("container_id unknown for container self-update")
+		}
+		if err := a.cfg.Adapter.PullImage(ctx, p.ImageRef, nil); err != nil {
+			return protocol.AgentSelfUpdateResult{AgentID: a.cfg.AgentID, DeployMode: mode, Status: "failed", Message: err.Error()}, err
+		}
+		ops, err := updater.DetectCLIContainerOps()
+		if err != nil {
+			return protocol.AgentSelfUpdateResult{AgentID: a.cfg.AgentID, DeployMode: mode, Status: "failed", Message: err.Error()}, err
+		}
+		info, _ := a.cfg.Adapter.Info(ctx)
+		sockPath := strings.TrimPrefix(info.SocketPath, "unix://")
+		helperArgs := []string{"run", "--rm", "-d", "--name", "pierward-agent-updater-" + targetCID[:min(8, len(targetCID))]}
+		if sockPath != "" {
+			helperArgs = append(helperArgs, "-v", sockPath+":"+sockPath)
+		}
+		if a.cfg.DataDir != "" {
+			helperArgs = append(helperArgs, "-v", a.cfg.DataDir+":"+a.cfg.DataDir)
+		}
+		helperArgs = append(helperArgs, p.ImageRef, "self-update-container",
+			"--target-container", targetCID,
+			"--new-image", p.ImageRef,
+			"--target-version", p.TargetVersion,
+			"--data-dir", a.cfg.DataDir,
+			"--timeout", fmt.Sprintf("%d", timeoutSec),
+		)
+		out, err := exec.CommandContext(ctx, ops.Binary, helperArgs...).CombinedOutput()
+		if err != nil {
+			msg := fmt.Sprintf("launch one-shot updater helper: %v (%s)", err, strings.TrimSpace(string(out)))
+			return protocol.AgentSelfUpdateResult{AgentID: a.cfg.AgentID, DeployMode: mode, Status: "failed", Message: msg}, fmt.Errorf("%s", msg)
+		}
+		return protocol.AgentSelfUpdateResult{
+			AgentID:    a.cfg.AgentID,
+			DeployMode: mode,
+			Status:     "scheduled",
+			Message:    "Variante A one-shot helper launched: " + strings.TrimSpace(string(out)),
+		}, nil
+	}
+
+	if strings.TrimSpace(p.BinaryURL) == "" {
+		return protocol.AgentSelfUpdateResult{}, fmt.Errorf("binary_url is required for binary self-update")
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return protocol.AgentSelfUpdateResult{}, err
+	}
+	if err := updater.ApplyBinarySelfUpdate(ctx, exePath, p.BinaryURL, p.ExpectedSHA256); err != nil {
+		return protocol.AgentSelfUpdateResult{AgentID: a.cfg.AgentID, DeployMode: mode, Status: "failed", Message: err.Error()}, err
+	}
+	return protocol.AgentSelfUpdateResult{
+		AgentID:    a.cfg.AgentID,
+		DeployMode: mode,
+		Status:     "updated",
+		Message:    "binary updated atomically; process restart required",
+	}, nil
+}
+
+func (a *Agent) pumpLogs(ctx context.Context, disp *protocol.Dispatcher, streamID, containerID string, tail int) {
+	defer func() {
+		a.mu.Lock()
+		delete(a.streams, streamID)
+		a.mu.Unlock()
+	}()
+	rc, err := a.cfg.Adapter.StreamLogs(ctx, runtime.LogStreamRequest{
+		ContainerID: containerID,
+		Follow:      true,
+		Timestamps:  true,
+		Tail:        tail,
+	})
+	if err != nil {
+		return
+	}
+	defer rc.Close()
+
+	scanner := bufio.NewScanner(rc)
+	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
+	for scanner.Scan() {
+		line := cleanDockerLogPrefix(scanner.Text())
+		env, err := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeLogsStream, protocol.LogLinePayload{
+			ContainerID: containerID,
+			Stream:      "stdout",
+			Timestamp:   time.Now().UTC(),
+			Line:        line,
+		})
+		if err != nil {
+			return
+		}
+		env.StreamID = streamID
+		if err := disp.Send(ctx, env); err != nil {
+			return
+		}
+	}
+}
+
+func (a *Agent) stopAllStreams() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, cancel := range a.streams {
+		cancel()
+		delete(a.streams, id)
+	}
+}
+
+// cleanDockerLogPrefix strips Docker multiplexed 8-byte binary frame headers if present.
+func cleanDockerLogPrefix(s string) string {
+	if len(s) >= 8 && (s[0] == 1 || s[0] == 2) && s[1] == 0 && s[2] == 0 && s[3] == 0 {
+		return strings.TrimRight(s[8:], "\r\n")
+	}
+	return strings.TrimRight(s, "\r\n")
+}
+
+// SendLogsBatch dispatches a container log batch to the Hub, falling back to RingBuffer while offline.
+func (a *Agent) SendLogsBatch(ctx context.Context, entries []protocol.LogBatchEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	env, err := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeLogsBatch, protocol.LogsBatchPayload{
+		Entries: entries,
+	})
+	if err != nil {
+		return err
+	}
+	return a.sendOrBuffer(ctx, env)
+}
+
+// SendMetricsBatch dispatches host and container metrics to the Hub, falling back to RingBuffer while offline.
+func (a *Agent) SendMetricsBatch(ctx context.Context, payload protocol.MetricsBatchPayload) error {
+	env, err := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeMetricsBatch, payload)
+	if err != nil {
+		return err
+	}
+	return a.sendOrBuffer(ctx, env)
+}
+
+func (a *Agent) sendOrBuffer(ctx context.Context, env protocol.Envelope) error {
+	a.dispMu.RLock()
+	disp := a.activeDisp
+	a.dispMu.RUnlock()
+
+	if disp == nil {
+		a.RingBuffer.Push(env)
+		return nil
+	}
+	if err := disp.Send(ctx, env); err != nil {
+		a.RingBuffer.Push(env)
+		return err
+	}
+	return nil
+}
+
+// DrainOfflineBuffer flushes queued offline telemetry envelopes in FIFO batches when connected.
+func (a *Agent) DrainOfflineBuffer(ctx context.Context) {
+	a.dispMu.RLock()
+	disp := a.activeDisp
+	a.dispMu.RUnlock()
+	if disp == nil || a.RingBuffer == nil {
+		return
+	}
+
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		batch := a.RingBuffer.PopBatch(10)
+		if len(batch) == 0 {
+			return
+		}
+		for i, env := range batch {
+			if err := disp.Send(ctx, env); err != nil {
+				a.RingBuffer.RequeueFront(batch[i:])
+				return
+			}
+		}
+		// Light pacing on reconnect drain to avoid saturating the WebSocket control frame.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// CollectAndSendMetrics samples host CPU/load/memory/disk and running container stats and forwards them.
+func (a *Agent) CollectAndSendMetrics(ctx context.Context) error {
+	a.statMu.Lock()
+	prev := a.prevProcStat
+	a.statMu.Unlock()
+
+	hostSample, nextStat, err := telemetry.CollectHostMetrics(ctx, a.cfg.ProcRoot, "/", prev)
+	if err != nil {
+		return err
+	}
+	if nextStat.Valid {
+		a.statMu.Lock()
+		a.prevProcStat = &nextStat
+		a.statMu.Unlock()
+	}
+
+	var containerSamples []protocol.ContainerMetricSample
+	if a.cfg.Adapter != nil {
+		containers, lErr := a.cfg.Adapter.ListContainers(ctx, "")
+		if lErr == nil {
+			for _, c := range containers {
+				if c.State != "" && c.State != "running" {
+					continue
+				}
+				stats, sErr := a.cfg.Adapter.ContainerStats(ctx, c.ID)
+				if sErr != nil {
+					continue
+				}
+				ts := stats.Timestamp
+				if ts.IsZero() {
+					ts = time.Now().UTC()
+				}
+				containerSamples = append(containerSamples, protocol.ContainerMetricSample{
+					ContainerID:   c.ID,
+					ContainerName: c.Name,
+					StackName:     c.Stack,
+					Timestamp:     ts.UTC().Format(time.RFC3339Nano),
+					CPUPercent:    stats.CPUPercent,
+					MemUsageBytes: int64(stats.MemUsageBytes),
+					MemLimitBytes: int64(stats.MemLimitBytes),
+					NetRxBytes:    int64(stats.NetRxBytes),
+					NetTxBytes:    int64(stats.NetTxBytes),
+					BlkReadBytes:  int64(stats.BlkReadBytes),
+					BlkWriteBytes: int64(stats.BlkWriteBytes),
+					PIDs:          int(stats.PIDs),
+				})
+			}
+		}
+	}
+
+	return a.SendMetricsBatch(ctx, protocol.MetricsBatchPayload{
+		Host:       hostSample,
+		Containers: containerSamples,
+	})
+}

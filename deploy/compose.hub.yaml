@@ -1,0 +1,26 @@
+services:
+  pierward-hub:
+    image: ghcr.io/pierward/pierward-hub:latest
+    build:
+      context: ..
+      dockerfile: Dockerfile.hub
+    container_name: pierward-hub
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      PIERWARD_LISTEN: ":8090"
+      PIERWARD_DATA_DIR: "/data"
+      # Externe URL für generierte Agent-Enrollment-Befehle (empfohlen hinter Reverse Proxy mit HTTPS/WSS):
+      PIERWARD_PUBLIC_URL: "https://hub.example.org"
+      # Optional: Standalone-Modus (lokaler eingebetteter Agent; dann /var/run/docker.sock + STACKS_DIR mounten)
+      # PIERWARD_STANDALONE: "true"
+      # PIERWARD_STACKS_DIR: "/opt/pierward/stacks"
+    volumes:
+      - pierward_hub_data:/data
+      # Nur für --standalone nötig:
+      # - /var/run/docker.sock:/var/run/docker.sock
+      # - /opt/pierward/stacks:/opt/pierward/stacks
+
+volumes:
+  pierward_hub_data:

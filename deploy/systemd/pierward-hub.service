@@ -1,0 +1,19 @@
+[Unit]
+Description=PierWard Control Plane Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pierward
+Group=pierward
+WorkingDirectory=/var/lib/pierward/hub
+EnvironmentFile=-/etc/pierward/hub.env
+ExecStart=/usr/local/bin/pierward-hub --listen :8090 --data-dir /var/lib/pierward/hub
+Restart=always
+RestartSec=5s
+LimitNOFILE=65536
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

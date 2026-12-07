@@ -1,0 +1,1918 @@
+package hub
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"pierward/internal/protocol"
+	"pierward/internal/runtime"
+	"pierward/internal/telemetry"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+)
+
+var ErrNotFound = errors.New("not found")
+
+type Store struct {
+	db *sql.DB
+}
+
+func OpenStore(dbPath string) (*Store, error) {
+	if dbPath != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
+			return nil, fmt.Errorf("create db dir: %w", err)
+		}
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// SQLite WAL works best with a single writer or bounded pool.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schemaSQL); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("apply schema: %w", err)
+	}
+	if err := ensureColumn(db, "stacks", "env_age_blob", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate stacks.env_age_blob: %w", err)
+	}
+	if err := ensureColumn(db, "update_policies", "image_delivery", "TEXT NOT NULL DEFAULT 'agent_pull'"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate update_policies.image_delivery: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+func ensureColumn(db *sql.DB, table, column, def string) error {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + def)
+	return err
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+type User struct {
+	ID           string `json:"id"`
+	Username     string `json:"username"`
+	PasswordHash string `json:"-"`
+	Role         string `json:"role"`
+	CreatedAt    string `json:"created_at"`
+}
+
+func (s *Store) UserCount(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n)
+	return n, err
+}
+
+func (s *Store) CreateUser(ctx context.Context, username, passwordHash, role string) (User, error) {
+	u := User{
+		ID:           uuid.NewString(),
+		Username:     username,
+		PasswordHash: passwordHash,
+		Role:         role,
+		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)`,
+		u.ID, u.Username, u.PasswordHash, u.Role, u.CreatedAt)
+	return u, err
+}
+
+func (s *Store) GetUserByUsername(ctx context.Context, username string) (User, error) {
+	var u User
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, username, password_hash, role, created_at FROM users WHERE username = ?`, username).
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, ErrNotFound
+	}
+	return u, err
+}
+
+func (s *Store) CreateSession(ctx context.Context, tokenHash, userID string, expiresAt time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)`,
+		tokenHash, userID, expiresAt.UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+func (s *Store) GetSessionUser(ctx context.Context, tokenHash string) (User, error) {
+	var u User
+	var expStr string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT u.id, u.username, u.password_hash, u.role, u.created_at, s.expires_at
+		 FROM sessions s JOIN users u ON s.user_id = u.id WHERE s.token_hash = ?`, tokenHash).
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.CreatedAt, &expStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, ErrNotFound
+	}
+	if err != nil {
+		return u, err
+	}
+	if exp, err := time.Parse(time.RFC3339, expStr); err == nil && time.Now().UTC().After(exp) {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, tokenHash)
+		return User{}, ErrNotFound
+	}
+	return u, nil
+}
+
+func (s *Store) DeleteSession(ctx context.Context, tokenHash string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, tokenHash)
+	return err
+}
+
+type AgentRecord struct {
+	ID           string         `json:"id"`
+	Name         string         `json:"name"`
+	Status       string         `json:"status"`
+	OS           string         `json:"os"`
+	Arch         string         `json:"arch"`
+	RuntimeType  string         `json:"runtime_type"`
+	Rootless     bool           `json:"rootless"`
+	ProxyAgentID string         `json:"proxy_agent_id,omitempty"`
+	TokenHash    string         `json:"-"`
+	LastSeenAt   string         `json:"last_seen_at"`
+	Capabilities map[string]any `json:"capabilities,omitempty"`
+}
+
+func (s *Store) UpsertAgent(ctx context.Context, a AgentRecord) error {
+	capsBytes, _ := json.Marshal(a.Capabilities)
+	rootlessInt := 0
+	if a.Rootless {
+		rootlessInt = 1
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO agents (id, name, status, os, arch, runtime_type, rootless, proxy_agent_id, token_hash, last_seen_at, capabilities_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = COALESCE(NULLIF(excluded.name, ''), agents.name),
+			status = excluded.status,
+			os = excluded.os,
+			arch = excluded.arch,
+			runtime_type = excluded.runtime_type,
+			rootless = excluded.rootless,
+			last_seen_at = excluded.last_seen_at,
+			capabilities_json = excluded.capabilities_json,
+			proxy_agent_id = COALESCE(NULLIF(excluded.proxy_agent_id, ''), agents.proxy_agent_id),
+			token_hash = COALESCE(NULLIF(excluded.token_hash, ''), agents.token_hash)
+	`, a.ID, a.Name, a.Status, a.OS, a.Arch, a.RuntimeType, rootlessInt, a.ProxyAgentID, a.TokenHash, a.LastSeenAt, string(capsBytes))
+	return err
+}
+
+func (s *Store) UpdateAgentProxyID(ctx context.Context, id, proxyAgentID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE agents SET proxy_agent_id = ? WHERE id = ?`, proxyAgentID, id)
+	return err
+}
+
+func (s *Store) UpdateAgentStatus(ctx context.Context, id, status string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE agents SET status = ?, last_seen_at = ? WHERE id = ?`,
+		status, time.Now().UTC().Format(time.RFC3339), id)
+	return err
+}
+
+func (s *Store) UpdateAgentName(ctx context.Context, id, name string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE agents SET name = ? WHERE id = ?`, name, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) GetAgent(ctx context.Context, id string) (AgentRecord, error) {
+	var a AgentRecord
+	var rootlessInt int
+	var capsStr string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, name, status, os, arch, runtime_type, rootless, proxy_agent_id, token_hash, last_seen_at, capabilities_json
+		 FROM agents WHERE id = ?`, id).
+		Scan(&a.ID, &a.Name, &a.Status, &a.OS, &a.Arch, &a.RuntimeType, &rootlessInt, &a.ProxyAgentID, &a.TokenHash, &a.LastSeenAt, &capsStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, ErrNotFound
+	}
+	if err != nil {
+		return a, err
+	}
+	a.Rootless = rootlessInt != 0
+	_ = json.Unmarshal([]byte(capsStr), &a.Capabilities)
+	return a, nil
+}
+
+func (s *Store) ListAgents(ctx context.Context) ([]AgentRecord, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, name, status, os, arch, runtime_type, rootless, proxy_agent_id, last_seen_at, capabilities_json
+		 FROM agents ORDER BY name, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AgentRecord, 0)
+	for rows.Next() {
+		var a AgentRecord
+		var rootlessInt int
+		var capsStr string
+		if err := rows.Scan(&a.ID, &a.Name, &a.Status, &a.OS, &a.Arch, &a.RuntimeType, &rootlessInt, &a.ProxyAgentID, &a.LastSeenAt, &capsStr); err != nil {
+			return nil, err
+		}
+		a.Rootless = rootlessInt != 0
+		_ = json.Unmarshal([]byte(capsStr), &a.Capabilities)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteAgent(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) CreateEnrollmentToken(ctx context.Context, tokenHash, agentID, agentName string, expiresAt time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO enrollment_tokens (token_hash, agent_id, agent_name, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+		tokenHash, agentID, agentName, expiresAt.UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+func (s *Store) ConsumeEnrollmentToken(ctx context.Context, tokenHash string) (agentID, agentName string, err error) {
+	var expStr, usedAt string
+	err = s.db.QueryRowContext(ctx,
+		`SELECT agent_id, agent_name, expires_at, used_at FROM enrollment_tokens WHERE token_hash = ?`, tokenHash).
+		Scan(&agentID, &agentName, &expStr, &usedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if usedAt != "" {
+		return "", "", errors.New("enrollment token already used")
+	}
+	if exp, pErr := time.Parse(time.RFC3339, expStr); pErr == nil && time.Now().UTC().After(exp) {
+		return "", "", errors.New("enrollment token expired")
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE enrollment_tokens SET used_at = ? WHERE token_hash = ?`,
+		time.Now().UTC().Format(time.RFC3339), tokenHash)
+	return agentID, agentName, err
+}
+
+// ValidateRegistryToken checks whether tokenHash matches either an active agent token
+// or an unused, unexpired enrollment token without consuming it.
+func (s *Store) ValidateRegistryToken(ctx context.Context, tokenHash string) (bool, error) {
+	if tokenHash == "" {
+		return false, nil
+	}
+	var dummy int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM agents WHERE token_hash = ? LIMIT 1`, tokenHash).Scan(&dummy)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+
+	var expStr, usedAt string
+	err = s.db.QueryRowContext(ctx,
+		`SELECT expires_at, used_at FROM enrollment_tokens WHERE token_hash = ? LIMIT 1`, tokenHash).
+		Scan(&expStr, &usedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if usedAt != "" {
+		return false, nil
+	}
+	if exp, pErr := time.Parse(time.RFC3339, expStr); pErr == nil && time.Now().UTC().After(exp) {
+		return false, nil
+	}
+	return true, nil
+}
+
+type StackRecord struct {
+	ID                  string                       `json:"id"`
+	Name                string                       `json:"name"`
+	AgentID             string                       `json:"agent_id"`
+	AgentName           string                       `json:"agent_name,omitempty"`
+	State               string                       `json:"state"`
+	ComposeYAML         string                       `json:"compose_yaml"`
+	EnvPlaintext        string                       `json:"env_plaintext,omitempty"`
+	EnvAgeBlob          string                       `json:"-"`
+	HasSecrets          bool                         `json:"has_secrets,omitempty"`
+	GitCommitSHA        string                       `json:"git_commit_sha,omitempty"`
+	OverrideYAML        string                       `json:"override_yaml,omitempty"`
+	PortabilityWarnings []runtime.PortabilityWarning `json:"portability_warnings"`
+	Allocations         []IPAllocationRecord         `json:"allocations,omitempty"`
+	LastDeployedAt      string                       `json:"last_deployed_at,omitempty"`
+	UpdatedAt           string                       `json:"updated_at"`
+}
+
+func (s *Store) UpsertStack(ctx context.Context, st StackRecord) (StackRecord, error) {
+	if st.ID == "" {
+		st.ID = uuid.NewString()
+	}
+	if st.State == "" {
+		st.State = "draft"
+	}
+	st.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	warnBytes, _ := json.Marshal(st.PortabilityWarnings)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return st, err
+	}
+	defer tx.Rollback()
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO stacks (id, name, compose_yaml, env_plaintext, env_age_blob, git_commit_sha, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			compose_yaml = excluded.compose_yaml,
+			env_plaintext = excluded.env_plaintext,
+			env_age_blob = excluded.env_age_blob,
+			git_commit_sha = CASE WHEN excluded.git_commit_sha <> '' THEN excluded.git_commit_sha ELSE stacks.git_commit_sha END,
+			updated_at = excluded.updated_at
+	`, st.ID, st.Name, st.ComposeYAML, st.EnvPlaintext, st.EnvAgeBlob, st.GitCommitSHA, st.UpdatedAt)
+	if err != nil {
+		return st, err
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO stack_deployments (id, stack_id, agent_id, state, last_deployed_at, portability_warnings_json)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(stack_id) DO UPDATE SET
+			agent_id = excluded.agent_id,
+			state = excluded.state,
+			portability_warnings_json = excluded.portability_warnings_json
+	`, uuid.NewString(), st.ID, st.AgentID, st.State, st.LastDeployedAt, string(warnBytes))
+	if err != nil {
+		return st, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return st, err
+	}
+	return s.GetStack(ctx, st.ID)
+}
+
+func (s *Store) UpdateStackDeploymentState(ctx context.Context, stackID, state, deployedAt string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE stack_deployments SET state = ?, last_deployed_at = ? WHERE stack_id = ?`,
+		state, deployedAt, stackID)
+	return err
+}
+
+func (s *Store) UpdateStackAgent(ctx context.Context, stackID, agentID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE stack_deployments SET agent_id = ? WHERE stack_id = ?`,
+		agentID, stackID)
+	return err
+}
+
+func (s *Store) UpdateStackGitCommit(ctx context.Context, stackID, sha string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE stacks SET git_commit_sha = ? WHERE id = ?`,
+		sha, stackID)
+	return err
+}
+
+func (s *Store) GetStack(ctx context.Context, id string) (StackRecord, error) {
+	var st StackRecord
+	var warnStr string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT s.id, s.name, d.agent_id, COALESCE(a.name, ''), d.state, s.compose_yaml, s.env_plaintext, s.env_age_blob, s.git_commit_sha, d.last_deployed_at, d.portability_warnings_json, s.updated_at
+		FROM stacks s
+		JOIN stack_deployments d ON d.stack_id = s.id
+		LEFT JOIN agents a ON a.id = d.agent_id
+		WHERE s.id = ? OR s.name = ?
+	`, id, id).Scan(&st.ID, &st.Name, &st.AgentID, &st.AgentName, &st.State, &st.ComposeYAML, &st.EnvPlaintext, &st.EnvAgeBlob, &st.GitCommitSHA, &st.LastDeployedAt, &warnStr, &st.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return st, ErrNotFound
+	}
+	if err != nil {
+		return st, err
+	}
+	st.HasSecrets = st.EnvAgeBlob != "" || st.EnvPlaintext != ""
+	_ = json.Unmarshal([]byte(warnStr), &st.PortabilityWarnings)
+	if st.PortabilityWarnings == nil {
+		st.PortabilityWarnings = []runtime.PortabilityWarning{}
+	}
+	allocs, err := s.ListAllocationsByStack(ctx, st.ID)
+	if err == nil {
+		st.Allocations = allocs
+		st.OverrideYAML = buildOverrideYAMLFromAllocs(allocs)
+	}
+	return st, nil
+}
+
+func (s *Store) ListStacks(ctx context.Context) ([]StackRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT s.id, s.name, d.agent_id, COALESCE(a.name, ''), d.state, s.compose_yaml, (s.env_age_blob <> '' OR s.env_plaintext <> ''), s.git_commit_sha, d.last_deployed_at, d.portability_warnings_json, s.updated_at
+		FROM stacks s
+		JOIN stack_deployments d ON d.stack_id = s.id
+		LEFT JOIN agents a ON a.id = d.agent_id
+		ORDER BY s.name
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]StackRecord, 0)
+	for rows.Next() {
+		var st StackRecord
+		var warnStr string
+		if err := rows.Scan(&st.ID, &st.Name, &st.AgentID, &st.AgentName, &st.State, &st.ComposeYAML, &st.HasSecrets, &st.GitCommitSHA, &st.LastDeployedAt, &warnStr, &st.UpdatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(warnStr), &st.PortabilityWarnings)
+		if st.PortabilityWarnings == nil {
+			st.PortabilityWarnings = []runtime.PortabilityWarning{}
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+// ListStacksWithSecrets returns all stacks including their env_plaintext and env_age_blob for key migration and Git sync.
+func (s *Store) ListStacksWithSecrets(ctx context.Context) ([]StackRecord, error) {
+	list, err := s.ListStacks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]StackRecord, 0, len(list))
+	for _, item := range list {
+		full, gErr := s.GetStack(ctx, item.ID)
+		if gErr == nil {
+			out = append(out, full)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) DeleteStack(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM stacks WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+type NetworkRecord struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Driver        string            `json:"driver"`
+	IPvLANMode    string            `json:"ipvlan_mode,omitempty"`
+	Subnet        string            `json:"subnet"`
+	Gateway       string            `json:"gateway,omitempty"`
+	IPRange       string            `json:"ip_range,omitempty"`
+	VLANID        int               `json:"vlan_id,omitempty"`
+	Internal      bool              `json:"internal"`
+	AgentBindings map[string]string `json:"agent_bindings"`
+}
+
+type IPAllocationRecord struct {
+	ID          string `json:"id"`
+	NetworkID   string `json:"network_id"`
+	NetworkName string `json:"network_name,omitempty"`
+	StackID     string `json:"stack_id"`
+	StackName   string `json:"stack_name,omitempty"`
+	ServiceName string `json:"service_name"`
+	IPv4Address string `json:"ipv4_address"`
+	MACAddress  string `json:"mac_address,omitempty"`
+}
+
+func (s *Store) UpsertNetwork(ctx context.Context, n NetworkRecord) (NetworkRecord, error) {
+	if n.ID == "" {
+		n.ID = uuid.NewString()
+	}
+	if n.AgentBindings == nil {
+		n.AgentBindings = map[string]string{}
+	}
+	bindingsBytes, _ := json.Marshal(n.AgentBindings)
+	internalInt := 0
+	if n.Internal {
+		internalInt = 1
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO networks (id, name, driver, ipvlan_mode, subnet, gateway, ip_range, vlan_id, internal, agent_bindings_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			driver = excluded.driver,
+			ipvlan_mode = excluded.ipvlan_mode,
+			subnet = excluded.subnet,
+			gateway = excluded.gateway,
+			ip_range = excluded.ip_range,
+			vlan_id = excluded.vlan_id,
+			internal = excluded.internal,
+			agent_bindings_json = excluded.agent_bindings_json
+	`, n.ID, n.Name, n.Driver, n.IPvLANMode, n.Subnet, n.Gateway, n.IPRange, n.VLANID, internalInt, string(bindingsBytes))
+	if err != nil {
+		return n, err
+	}
+	return s.GetNetwork(ctx, n.ID)
+}
+
+func (s *Store) GetNetwork(ctx context.Context, idOrName string) (NetworkRecord, error) {
+	var n NetworkRecord
+	var internalInt int
+	var bindingsStr string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, name, driver, ipvlan_mode, subnet, gateway, ip_range, vlan_id, internal, agent_bindings_json
+		FROM networks WHERE id = ? OR name = ?
+	`, idOrName, idOrName).Scan(&n.ID, &n.Name, &n.Driver, &n.IPvLANMode, &n.Subnet, &n.Gateway, &n.IPRange, &n.VLANID, &internalInt, &bindingsStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return n, ErrNotFound
+	}
+	if err != nil {
+		return n, err
+	}
+	n.Internal = internalInt != 0
+	_ = json.Unmarshal([]byte(bindingsStr), &n.AgentBindings)
+	if n.AgentBindings == nil {
+		n.AgentBindings = map[string]string{}
+	}
+	return n, nil
+}
+
+func (s *Store) ListNetworks(ctx context.Context) ([]NetworkRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, driver, ipvlan_mode, subnet, gateway, ip_range, vlan_id, internal, agent_bindings_json
+		FROM networks ORDER BY name
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]NetworkRecord, 0)
+	for rows.Next() {
+		var n NetworkRecord
+		var internalInt int
+		var bindingsStr string
+		if err := rows.Scan(&n.ID, &n.Name, &n.Driver, &n.IPvLANMode, &n.Subnet, &n.Gateway, &n.IPRange, &n.VLANID, &internalInt, &bindingsStr); err != nil {
+			return nil, err
+		}
+		n.Internal = internalInt != 0
+		_ = json.Unmarshal([]byte(bindingsStr), &n.AgentBindings)
+		if n.AgentBindings == nil {
+			n.AgentBindings = map[string]string{}
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteNetwork(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM networks WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) CreateAllocation(ctx context.Context, a IPAllocationRecord) (IPAllocationRecord, error) {
+	if a.ID == "" {
+		a.ID = uuid.NewString()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO ip_allocations (id, network_id, stack_id, service_name, ipv4_address, mac_address)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, a.ID, a.NetworkID, a.StackID, a.ServiceName, a.IPv4Address, a.MACAddress)
+	return a, err
+}
+
+func (s *Store) ListAllocationsByNetwork(ctx context.Context, networkID string) ([]IPAllocationRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.id, a.network_id, n.name, a.stack_id, COALESCE(s.name, ''), a.service_name, a.ipv4_address, a.mac_address
+		FROM ip_allocations a
+		JOIN networks n ON n.id = a.network_id
+		LEFT JOIN stacks s ON s.id = a.stack_id
+		WHERE a.network_id = ?
+		ORDER BY a.ipv4_address
+	`, networkID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]IPAllocationRecord, 0)
+	for rows.Next() {
+		var r IPAllocationRecord
+		if err := rows.Scan(&r.ID, &r.NetworkID, &r.NetworkName, &r.StackID, &r.StackName, &r.ServiceName, &r.IPv4Address, &r.MACAddress); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListAllocationsByStack(ctx context.Context, stackID string) ([]IPAllocationRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.id, a.network_id, n.name, a.stack_id, COALESCE(s.name, ''), a.service_name, a.ipv4_address, a.mac_address
+		FROM ip_allocations a
+		JOIN networks n ON n.id = a.network_id
+		LEFT JOIN stacks s ON s.id = a.stack_id
+		WHERE a.stack_id = ?
+		ORDER BY a.service_name, n.name
+	`, stackID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]IPAllocationRecord, 0)
+	for rows.Next() {
+		var r IPAllocationRecord
+		if err := rows.Scan(&r.ID, &r.NetworkID, &r.NetworkName, &r.StackID, &r.StackName, &r.ServiceName, &r.IPv4Address, &r.MACAddress); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteAllocation(ctx context.Context, networkID, allocID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM ip_allocations WHERE id = ? AND network_id = ?`, allocID, networkID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) RecordAudit(ctx context.Context, actor, action, resource string, details any) {
+	b, _ := json.Marshal(details)
+	_, _ = s.db.ExecContext(ctx,
+		`INSERT INTO audit_events (id, actor, action, resource, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		uuid.NewString(), actor, action, resource, string(b), time.Now().UTC().Format(time.RFC3339))
+}
+
+type GitConfigRecord struct {
+	RemoteURL          string   `json:"remote_url"`
+	Branch             string   `json:"branch"`
+	AuthType           string   `json:"auth_type"`
+	HTTPSUsername      string   `json:"https_username,omitempty"`
+	CredentialsAgeBlob string   `json:"-"`
+	HasCredentials     bool     `json:"has_credentials"`
+	AutoPush           bool     `json:"auto_push"`
+	Status             string   `json:"status"`
+	LastCommitSHA      string   `json:"last_commit_sha,omitempty"`
+	LastSyncAt         string   `json:"last_sync_at,omitempty"`
+	LastError          string   `json:"last_error,omitempty"`
+	ConflictFiles      []string `json:"conflict_files,omitempty"`
+	UpdatedAt          string   `json:"updated_at,omitempty"`
+}
+
+func (s *Store) GetGitConfig(ctx context.Context) (GitConfigRecord, error) {
+	cfg := GitConfigRecord{
+		Branch:   "main",
+		AuthType: "none",
+		Status:   "unconfigured",
+	}
+	var autoPushInt int
+	var conflictsStr string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT remote_url, branch, auth_type, https_username, credentials_age_blob, auto_push, status, last_commit_sha, last_sync_at, last_error, conflict_files_json, updated_at
+		FROM git_config WHERE id = 1
+	`).Scan(&cfg.RemoteURL, &cfg.Branch, &cfg.AuthType, &cfg.HTTPSUsername, &cfg.CredentialsAgeBlob, &autoPushInt, &cfg.Status, &cfg.LastCommitSHA, &cfg.LastSyncAt, &cfg.LastError, &conflictsStr, &cfg.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return cfg, nil
+	}
+	if err != nil {
+		return cfg, err
+	}
+	cfg.AutoPush = autoPushInt != 0
+	cfg.HasCredentials = cfg.CredentialsAgeBlob != ""
+	_ = json.Unmarshal([]byte(conflictsStr), &cfg.ConflictFiles)
+	return cfg, nil
+}
+
+func (s *Store) SaveGitConfig(ctx context.Context, cfg GitConfigRecord) error {
+	if cfg.Branch == "" {
+		cfg.Branch = "main"
+	}
+	if cfg.AuthType == "" {
+		cfg.AuthType = "none"
+	}
+	if cfg.Status == "" {
+		cfg.Status = "unconfigured"
+	}
+	cfg.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	conflictsJSON, _ := json.Marshal(cfg.ConflictFiles)
+	if cfg.ConflictFiles == nil {
+		conflictsJSON = []byte("[]")
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO git_config (id, remote_url, branch, auth_type, https_username, credentials_age_blob, auto_push, status, last_commit_sha, last_sync_at, last_error, conflict_files_json, updated_at)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			remote_url = excluded.remote_url,
+			branch = excluded.branch,
+			auth_type = excluded.auth_type,
+			https_username = excluded.https_username,
+			credentials_age_blob = excluded.credentials_age_blob,
+			auto_push = excluded.auto_push,
+			status = excluded.status,
+			last_commit_sha = excluded.last_commit_sha,
+			last_sync_at = excluded.last_sync_at,
+			last_error = excluded.last_error,
+			conflict_files_json = excluded.conflict_files_json,
+			updated_at = excluded.updated_at
+	`, cfg.RemoteURL, cfg.Branch, cfg.AuthType, cfg.HTTPSUsername, cfg.CredentialsAgeBlob, boolToInt(cfg.AutoPush), cfg.Status, cfg.LastCommitSHA, cfg.LastSyncAt, cfg.LastError, string(conflictsJSON), cfg.UpdatedAt)
+	return err
+}
+
+type BackupTargetRecord struct {
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	Type               string `json:"type"`
+	URI                string `json:"uri"`
+	MountRoot          string `json:"mount_root,omitempty"`
+	MarkerFile         string `json:"marker_file,omitempty"`
+	RequireMountpoint  bool   `json:"require_mountpoint"`
+	CredentialsAgeBlob string `json:"-"`
+	HasCredentials     bool   `json:"has_credentials"`
+	CreatedAt          string `json:"created_at"`
+}
+
+func (s *Store) UpsertBackupTarget(ctx context.Context, t BackupTargetRecord) (BackupTargetRecord, error) {
+	if t.ID == "" {
+		t.ID = uuid.NewString()
+	}
+	if t.CreatedAt == "" {
+		t.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO backup_targets (id, name, type, uri, mount_root, marker_file, require_mountpoint, credentials_age_blob, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			type = excluded.type,
+			uri = excluded.uri,
+			mount_root = excluded.mount_root,
+			marker_file = excluded.marker_file,
+			require_mountpoint = excluded.require_mountpoint,
+			credentials_age_blob = CASE WHEN excluded.credentials_age_blob <> '' THEN excluded.credentials_age_blob ELSE backup_targets.credentials_age_blob END
+	`, t.ID, t.Name, t.Type, t.URI, t.MountRoot, t.MarkerFile, boolToInt(t.RequireMountpoint), t.CredentialsAgeBlob, t.CreatedAt)
+	if err != nil {
+		return t, err
+	}
+	return s.GetBackupTarget(ctx, t.ID)
+}
+
+func (s *Store) GetBackupTarget(ctx context.Context, id string) (BackupTargetRecord, error) {
+	var t BackupTargetRecord
+	var reqMP int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, name, type, uri, mount_root, marker_file, require_mountpoint, credentials_age_blob, created_at
+		FROM backup_targets WHERE id = ? OR name = ?
+	`, id, id).Scan(&t.ID, &t.Name, &t.Type, &t.URI, &t.MountRoot, &t.MarkerFile, &reqMP, &t.CredentialsAgeBlob, &t.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	if err != nil {
+		return t, err
+	}
+	t.RequireMountpoint = reqMP != 0
+	t.HasCredentials = t.CredentialsAgeBlob != ""
+	return t, nil
+}
+
+func (s *Store) ListBackupTargets(ctx context.Context) ([]BackupTargetRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, type, uri, mount_root, marker_file, require_mountpoint, credentials_age_blob, created_at
+		FROM backup_targets ORDER BY name
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]BackupTargetRecord, 0)
+	for rows.Next() {
+		var t BackupTargetRecord
+		var reqMP int
+		if err := rows.Scan(&t.ID, &t.Name, &t.Type, &t.URI, &t.MountRoot, &t.MarkerFile, &reqMP, &t.CredentialsAgeBlob, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		t.RequireMountpoint = reqMP != 0
+		t.HasCredentials = t.CredentialsAgeBlob != ""
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteBackupTarget(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM backup_targets WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+type BackupPolicyRecord struct {
+	ID                string                           `json:"id"`
+	StackID           string                           `json:"stack_id"`
+	StackName         string                           `json:"stack_name,omitempty"`
+	TargetID          string                           `json:"target_id"`
+	TargetName        string                           `json:"target_name,omitempty"`
+	ScheduleCron      string                           `json:"schedule_cron"`
+	StrategyOverrides []protocol.BackupServiceStrategy `json:"strategy_overrides"`
+	Excludes          []string                         `json:"excludes"`
+	KeepDaily         int                              `json:"keep_daily"`
+	KeepWeekly        int                              `json:"keep_weekly"`
+	KeepMonthly       int                              `json:"keep_monthly"`
+	Prune             bool                             `json:"prune"`
+	Enabled           bool                             `json:"enabled"`
+	LastRunAt         string                           `json:"last_run_at,omitempty"`
+	CreatedAt         string                           `json:"created_at"`
+}
+
+func (s *Store) UpsertBackupPolicy(ctx context.Context, p BackupPolicyRecord) (BackupPolicyRecord, error) {
+	if p.ID == "" {
+		p.ID = uuid.NewString()
+	}
+	if p.CreatedAt == "" {
+		p.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if p.StrategyOverrides == nil {
+		p.StrategyOverrides = []protocol.BackupServiceStrategy{}
+	}
+	if p.Excludes == nil {
+		p.Excludes = []string{}
+	}
+	stratJSON, _ := json.Marshal(p.StrategyOverrides)
+	exJSON, _ := json.Marshal(p.Excludes)
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO backup_policies (id, stack_id, target_id, schedule_cron, strategy_overrides_json, excludes_json, keep_daily, keep_weekly, keep_monthly, prune, enabled, last_run_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			stack_id = excluded.stack_id,
+			target_id = excluded.target_id,
+			schedule_cron = excluded.schedule_cron,
+			strategy_overrides_json = excluded.strategy_overrides_json,
+			excludes_json = excluded.excludes_json,
+			keep_daily = excluded.keep_daily,
+			keep_weekly = excluded.keep_weekly,
+			keep_monthly = excluded.keep_monthly,
+			prune = excluded.prune,
+			enabled = excluded.enabled
+	`, p.ID, p.StackID, p.TargetID, p.ScheduleCron, string(stratJSON), string(exJSON), p.KeepDaily, p.KeepWeekly, p.KeepMonthly, boolToInt(p.Prune), boolToInt(p.Enabled), p.LastRunAt, p.CreatedAt)
+	if err != nil {
+		return p, err
+	}
+	return s.GetBackupPolicy(ctx, p.ID)
+}
+
+func (s *Store) GetBackupPolicy(ctx context.Context, id string) (BackupPolicyRecord, error) {
+	var p BackupPolicyRecord
+	var stratStr, exStr string
+	var pruneInt, enabledInt int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT bp.id, bp.stack_id, COALESCE(s.name, ''), bp.target_id, COALESCE(bt.name, ''), bp.schedule_cron,
+		       bp.strategy_overrides_json, bp.excludes_json, bp.keep_daily, bp.keep_weekly, bp.keep_monthly, bp.prune, bp.enabled, bp.last_run_at, bp.created_at
+		FROM backup_policies bp
+		LEFT JOIN stacks s ON s.id = bp.stack_id
+		LEFT JOIN backup_targets bt ON bt.id = bp.target_id
+		WHERE bp.id = ?
+	`, id).Scan(&p.ID, &p.StackID, &p.StackName, &p.TargetID, &p.TargetName, &p.ScheduleCron, &stratStr, &exStr, &p.KeepDaily, &p.KeepWeekly, &p.KeepMonthly, &pruneInt, &enabledInt, &p.LastRunAt, &p.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	if err != nil {
+		return p, err
+	}
+	p.Prune = pruneInt != 0
+	p.Enabled = enabledInt != 0
+	_ = json.Unmarshal([]byte(stratStr), &p.StrategyOverrides)
+	_ = json.Unmarshal([]byte(exStr), &p.Excludes)
+	if p.StrategyOverrides == nil {
+		p.StrategyOverrides = []protocol.BackupServiceStrategy{}
+	}
+	if p.Excludes == nil {
+		p.Excludes = []string{}
+	}
+	return p, nil
+}
+
+func (s *Store) ListBackupPolicies(ctx context.Context) ([]BackupPolicyRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT bp.id, bp.stack_id, COALESCE(s.name, ''), bp.target_id, COALESCE(bt.name, ''), bp.schedule_cron,
+		       bp.strategy_overrides_json, bp.excludes_json, bp.keep_daily, bp.keep_weekly, bp.keep_monthly, bp.prune, bp.enabled, bp.last_run_at, bp.created_at
+		FROM backup_policies bp
+		LEFT JOIN stacks s ON s.id = bp.stack_id
+		LEFT JOIN backup_targets bt ON bt.id = bp.target_id
+		ORDER BY s.name, bp.created_at
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]BackupPolicyRecord, 0)
+	for rows.Next() {
+		var p BackupPolicyRecord
+		var stratStr, exStr string
+		var pruneInt, enabledInt int
+		if err := rows.Scan(&p.ID, &p.StackID, &p.StackName, &p.TargetID, &p.TargetName, &p.ScheduleCron, &stratStr, &exStr, &p.KeepDaily, &p.KeepWeekly, &p.KeepMonthly, &pruneInt, &enabledInt, &p.LastRunAt, &p.CreatedAt); err != nil {
+			return nil, err
+		}
+		p.Prune = pruneInt != 0
+		p.Enabled = enabledInt != 0
+		_ = json.Unmarshal([]byte(stratStr), &p.StrategyOverrides)
+		_ = json.Unmarshal([]byte(exStr), &p.Excludes)
+		if p.StrategyOverrides == nil {
+			p.StrategyOverrides = []protocol.BackupServiceStrategy{}
+		}
+		if p.Excludes == nil {
+			p.Excludes = []string{}
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateBackupPolicyLastRun(ctx context.Context, policyID, lastRunAt string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE backup_policies SET last_run_at = ? WHERE id = ?`, lastRunAt, policyID)
+	return err
+}
+
+func (s *Store) DeleteBackupPolicy(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM backup_policies WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+type BackupRunRecord struct {
+	ID           string `json:"id"`
+	PolicyID     string `json:"policy_id,omitempty"`
+	StackID      string `json:"stack_id"`
+	StackName    string `json:"stack_name"`
+	AgentID      string `json:"agent_id"`
+	TargetID     string `json:"target_id"`
+	Trigger      string `json:"trigger"`
+	Status       string `json:"status"` // running | success | failed
+	SnapshotID   string `json:"snapshot_id,omitempty"`
+	BytesAdded   int64  `json:"bytes_added"`
+	DurationMs   int64  `json:"duration_ms"`
+	ErrorMessage string `json:"error_message,omitempty"`
+	StartedAt    string `json:"started_at"`
+	FinishedAt   string `json:"finished_at,omitempty"`
+}
+
+func (s *Store) CreateBackupRun(ctx context.Context, r BackupRunRecord) (BackupRunRecord, error) {
+	if r.ID == "" {
+		r.ID = uuid.NewString()
+	}
+	if r.StartedAt == "" {
+		r.StartedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO backup_runs (id, policy_id, stack_id, stack_name, agent_id, target_id, trigger, status, snapshot_id, bytes_added, duration_ms, error_message, started_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, r.ID, r.PolicyID, r.StackID, r.StackName, r.AgentID, r.TargetID, r.Trigger, r.Status, r.SnapshotID, r.BytesAdded, r.DurationMs, r.ErrorMessage, r.StartedAt, r.FinishedAt)
+	return r, err
+}
+
+func (s *Store) FinishBackupRun(ctx context.Context, r BackupRunRecord) error {
+	if r.FinishedAt == "" {
+		r.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE backup_runs
+		SET status = ?, snapshot_id = ?, bytes_added = ?, duration_ms = ?, error_message = ?, finished_at = ?
+		WHERE id = ?
+	`, r.Status, r.SnapshotID, r.BytesAdded, r.DurationMs, r.ErrorMessage, r.FinishedAt, r.ID)
+	return err
+}
+
+func (s *Store) ListBackupRuns(ctx context.Context, stackID, status string, limit int) ([]BackupRunRecord, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	query := `SELECT id, policy_id, stack_id, stack_name, agent_id, target_id, trigger, status, snapshot_id, bytes_added, duration_ms, error_message, started_at, finished_at FROM backup_runs WHERE 1=1`
+	var args []any
+	if stackID != "" {
+		query += ` AND stack_id = ?`
+		args = append(args, stackID)
+	}
+	if status != "" {
+		query += ` AND status = ?`
+		args = append(args, status)
+	}
+	query += ` ORDER BY started_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]BackupRunRecord, 0)
+	for rows.Next() {
+		var r BackupRunRecord
+		if err := rows.Scan(&r.ID, &r.PolicyID, &r.StackID, &r.StackName, &r.AgentID, &r.TargetID, &r.Trigger, &r.Status, &r.SnapshotID, &r.BytesAdded, &r.DurationMs, &r.ErrorMessage, &r.StartedAt, &r.FinishedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+type NotificationChannelRecord struct {
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	Type               string `json:"type"` // webhook | ntfy | discord
+	Endpoint           string `json:"endpoint"`
+	CredentialsAgeBlob string `json:"-"`
+	HasCredentials     bool   `json:"has_credentials"`
+	Enabled            bool   `json:"enabled"`
+	CreatedAt          string `json:"created_at"`
+}
+
+func (s *Store) CreateNotificationChannel(ctx context.Context, ch NotificationChannelRecord) (NotificationChannelRecord, error) {
+	if ch.ID == "" {
+		ch.ID = uuid.NewString()
+	}
+	if ch.CreatedAt == "" {
+		ch.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO notification_channels (id, name, type, endpoint, credentials_age_blob, enabled, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, ch.ID, ch.Name, ch.Type, ch.Endpoint, ch.CredentialsAgeBlob, boolToInt(ch.Enabled), ch.CreatedAt)
+	if err != nil {
+		return ch, err
+	}
+	ch.HasCredentials = ch.CredentialsAgeBlob != ""
+	return ch, nil
+}
+
+func (s *Store) ListNotificationChannels(ctx context.Context) ([]NotificationChannelRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, type, endpoint, credentials_age_blob, enabled, created_at
+		FROM notification_channels ORDER BY name
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]NotificationChannelRecord, 0)
+	for rows.Next() {
+		var c NotificationChannelRecord
+		var en int
+		if err := rows.Scan(&c.ID, &c.Name, &c.Type, &c.Endpoint, &c.CredentialsAgeBlob, &en, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		c.Enabled = en != 0
+		c.HasCredentials = c.CredentialsAgeBlob != ""
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteNotificationChannel(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM notification_channels WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+type UpdatePolicyRecord struct {
+	ID                    string   `json:"id"`
+	StackID               string   `json:"stack_id"`
+	StackName             string   `json:"stack_name,omitempty"`
+	Mode                  string   `json:"mode"`           // off | notify | auto
+	ImageDelivery         string   `json:"image_delivery"` // agent_pull | hub_push
+	ScheduleCron          string   `json:"schedule_cron"`
+	TagStrategy           string   `json:"tag_strategy"` // same_tag | semver_patch | semver_minor
+	AllowPrerelease       bool     `json:"allow_prerelease"`
+	PreUpdateBackup       bool     `json:"pre_update_backup"`
+	HealthcheckTimeoutSec int      `json:"healthcheck_timeout_sec"`
+	AutoRollback          bool     `json:"auto_rollback"`
+	ExcludeServices       []string `json:"exclude_services"`
+	LastCheckedAt         string   `json:"last_checked_at,omitempty"`
+	UpdatedAt             string   `json:"updated_at"`
+}
+
+func (s *Store) UpsertUpdatePolicy(ctx context.Context, p UpdatePolicyRecord) (UpdatePolicyRecord, error) {
+	if p.ID == "" {
+		p.ID = uuid.NewString()
+	}
+	if p.Mode == "" {
+		p.Mode = "notify"
+	}
+	if p.ImageDelivery == "" {
+		p.ImageDelivery = "agent_pull"
+	}
+	if p.TagStrategy == "" {
+		p.TagStrategy = "same_tag"
+	}
+	if p.HealthcheckTimeoutSec <= 0 {
+		p.HealthcheckTimeoutSec = 120
+	}
+	if p.ExcludeServices == nil {
+		p.ExcludeServices = []string{}
+	}
+	p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	exJSON, _ := json.Marshal(p.ExcludeServices)
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO update_policies (id, stack_id, mode, image_delivery, schedule_cron, tag_strategy, allow_prerelease, pre_update_backup, healthcheck_timeout_sec, auto_rollback, exclude_services_json, last_checked_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(stack_id) DO UPDATE SET
+			mode = excluded.mode,
+			image_delivery = excluded.image_delivery,
+			schedule_cron = excluded.schedule_cron,
+			tag_strategy = excluded.tag_strategy,
+			allow_prerelease = excluded.allow_prerelease,
+			pre_update_backup = excluded.pre_update_backup,
+			healthcheck_timeout_sec = excluded.healthcheck_timeout_sec,
+			auto_rollback = excluded.auto_rollback,
+			exclude_services_json = excluded.exclude_services_json,
+			updated_at = excluded.updated_at
+	`, p.ID, p.StackID, p.Mode, p.ImageDelivery, p.ScheduleCron, p.TagStrategy, boolToInt(p.AllowPrerelease), boolToInt(p.PreUpdateBackup), p.HealthcheckTimeoutSec, boolToInt(p.AutoRollback), string(exJSON), p.LastCheckedAt, p.UpdatedAt)
+	if err != nil {
+		return p, err
+	}
+	return s.GetUpdatePolicy(ctx, p.StackID)
+}
+
+func (s *Store) GetUpdatePolicy(ctx context.Context, stackID string) (UpdatePolicyRecord, error) {
+	var p UpdatePolicyRecord
+	var exStr string
+	var allowPre, preBak, autoRB int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT up.id, up.stack_id, COALESCE(s.name, ''), up.mode, up.image_delivery, up.schedule_cron, up.tag_strategy,
+		       up.allow_prerelease, up.pre_update_backup, up.healthcheck_timeout_sec, up.auto_rollback,
+		       up.exclude_services_json, up.last_checked_at, up.updated_at
+		FROM update_policies up
+		LEFT JOIN stacks s ON s.id = up.stack_id
+		WHERE up.stack_id = ?
+	`, stackID).Scan(&p.ID, &p.StackID, &p.StackName, &p.Mode, &p.ImageDelivery, &p.ScheduleCron, &p.TagStrategy, &allowPre, &preBak, &p.HealthcheckTimeoutSec, &autoRB, &exStr, &p.LastCheckedAt, &p.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	if err != nil {
+		return p, err
+	}
+	if p.ImageDelivery == "" {
+		p.ImageDelivery = "agent_pull"
+	}
+	p.AllowPrerelease = allowPre != 0
+	p.PreUpdateBackup = preBak != 0
+	p.AutoRollback = autoRB != 0
+	_ = json.Unmarshal([]byte(exStr), &p.ExcludeServices)
+	if p.ExcludeServices == nil {
+		p.ExcludeServices = []string{}
+	}
+	return p, nil
+}
+
+func (s *Store) ListUpdatePolicies(ctx context.Context) ([]UpdatePolicyRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT up.id, up.stack_id, COALESCE(s.name, ''), up.mode, up.image_delivery, up.schedule_cron, up.tag_strategy,
+		       up.allow_prerelease, up.pre_update_backup, up.healthcheck_timeout_sec, up.auto_rollback,
+		       up.exclude_services_json, up.last_checked_at, up.updated_at
+		FROM update_policies up
+		LEFT JOIN stacks s ON s.id = up.stack_id
+		ORDER BY s.name
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]UpdatePolicyRecord, 0)
+	for rows.Next() {
+		var p UpdatePolicyRecord
+		var exStr string
+		var allowPre, preBak, autoRB int
+		if err := rows.Scan(&p.ID, &p.StackID, &p.StackName, &p.Mode, &p.ImageDelivery, &p.ScheduleCron, &p.TagStrategy, &allowPre, &preBak, &p.HealthcheckTimeoutSec, &autoRB, &exStr, &p.LastCheckedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if p.ImageDelivery == "" {
+			p.ImageDelivery = "agent_pull"
+		}
+		p.AllowPrerelease = allowPre != 0
+		p.PreUpdateBackup = preBak != 0
+		p.AutoRollback = autoRB != 0
+		_ = json.Unmarshal([]byte(exStr), &p.ExcludeServices)
+		if p.ExcludeServices == nil {
+			p.ExcludeServices = []string{}
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+type RegistryRecord struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	RegistryHost    string `json:"registry_host"`
+	Username        string `json:"username"`
+	SecretAgeBlob   string `json:"-"`
+	HasSecret       bool   `json:"has_secret"`
+	PlainHTTP       bool   `json:"plain_http"`
+	InsecureSkipTLS bool   `json:"insecure_skip_tls"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+func (s *Store) UpsertRegistry(ctx context.Context, r RegistryRecord) (RegistryRecord, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	if r.ID == "" {
+		r.ID = uuid.NewString()
+	}
+	if r.CreatedAt == "" {
+		r.CreatedAt = now
+	}
+	r.UpdatedAt = now
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO registries (id, name, registry_host, username, secret_age_blob, plain_http, insecure_skip_tls, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			registry_host = excluded.registry_host,
+			username = excluded.username,
+			secret_age_blob = excluded.secret_age_blob,
+			plain_http = excluded.plain_http,
+			insecure_skip_tls = excluded.insecure_skip_tls,
+			updated_at = excluded.updated_at
+	`, r.ID, r.Name, r.RegistryHost, r.Username, r.SecretAgeBlob, boolToInt(r.PlainHTTP), boolToInt(r.InsecureSkipTLS), r.CreatedAt, r.UpdatedAt)
+	if err != nil {
+		return r, err
+	}
+	return s.GetRegistry(ctx, r.ID)
+}
+
+func (s *Store) GetRegistry(ctx context.Context, id string) (RegistryRecord, error) {
+	var r RegistryRecord
+	var plainHTTP, skipTLS int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, name, registry_host, username, secret_age_blob, plain_http, insecure_skip_tls, created_at, updated_at
+		FROM registries WHERE id = ?
+	`, id).Scan(&r.ID, &r.Name, &r.RegistryHost, &r.Username, &r.SecretAgeBlob, &plainHTTP, &skipTLS, &r.CreatedAt, &r.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	if err != nil {
+		return r, err
+	}
+	r.HasSecret = r.SecretAgeBlob != ""
+	r.PlainHTTP = plainHTTP != 0
+	r.InsecureSkipTLS = skipTLS != 0
+	return r, nil
+}
+
+func (s *Store) ListRegistries(ctx context.Context) ([]RegistryRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, registry_host, username, secret_age_blob, plain_http, insecure_skip_tls, created_at, updated_at
+		FROM registries ORDER BY name
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]RegistryRecord, 0)
+	for rows.Next() {
+		var r RegistryRecord
+		var plainHTTP, skipTLS int
+		if err := rows.Scan(&r.ID, &r.Name, &r.RegistryHost, &r.Username, &r.SecretAgeBlob, &plainHTTP, &skipTLS, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		r.HasSecret = r.SecretAgeBlob != ""
+		r.PlainHTTP = plainHTTP != 0
+		r.InsecureSkipTLS = skipTLS != 0
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteRegistry(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM registries WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpdateUpdatePolicyLastCheck(ctx context.Context, stackID, checkedAt string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE update_policies SET last_checked_at = ? WHERE stack_id = ?`, checkedAt, stackID)
+	return err
+}
+
+type UpdateEventRecord struct {
+	ID          string `json:"id"`
+	StackID     string `json:"stack_id"`
+	StackName   string `json:"stack_name"`
+	ServiceName string `json:"service_name"`
+	ImageRef    string `json:"image_ref"`
+	OldDigest   string `json:"old_digest,omitempty"`
+	NewDigest   string `json:"new_digest,omitempty"`
+	Status      string `json:"status"` // available | updated | rolled_back | failed
+	Message     string `json:"message,omitempty"`
+	CreatedAt   string `json:"created_at"`
+}
+
+func (s *Store) RecordUpdateEvent(ctx context.Context, ev UpdateEventRecord) (UpdateEventRecord, error) {
+	if ev.ID == "" {
+		ev.ID = uuid.NewString()
+	}
+	if ev.CreatedAt == "" {
+		ev.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO update_events (id, stack_id, stack_name, service_name, image_ref, old_digest, new_digest, status, message, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, ev.ID, ev.StackID, ev.StackName, ev.ServiceName, ev.ImageRef, ev.OldDigest, ev.NewDigest, ev.Status, ev.Message, ev.CreatedAt)
+	return ev, err
+}
+
+func (s *Store) ListUpdateEvents(ctx context.Context, stackID string, limit int) ([]UpdateEventRecord, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	query := `SELECT id, stack_id, stack_name, service_name, image_ref, old_digest, new_digest, status, message, created_at FROM update_events WHERE 1=1`
+	var args []any
+	if stackID != "" {
+		query += ` AND stack_id = ?`
+		args = append(args, stackID)
+	}
+	query += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]UpdateEventRecord, 0)
+	for rows.Next() {
+		var ev UpdateEventRecord
+		if err := rows.Scan(&ev.ID, &ev.StackID, &ev.StackName, &ev.ServiceName, &ev.ImageRef, &ev.OldDigest, &ev.NewDigest, &ev.Status, &ev.Message, &ev.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func buildOverrideYAMLFromAllocs(allocs []IPAllocationRecord) string {
+	if len(allocs) == 0 {
+		return ""
+	}
+	bySvc := make(map[string][]runtime.NetworkAssignment)
+	for _, a := range allocs {
+		bySvc[a.ServiceName] = append(bySvc[a.ServiceName], runtime.NetworkAssignment{
+			Network:     a.NetworkName,
+			IPv4Address: a.IPv4Address,
+		})
+	}
+	yml, _ := runtime.GenerateOverrideYAML(bySvc, nil)
+	return yml
+}
+
+const sqliteMetricTimeLayout = "2006-01-02T15:04:05.000Z"
+
+func normalizeMetricTS(raw string) time.Time {
+	if raw != "" {
+		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+			return t.UTC()
+		}
+		if t, err := time.Parse(time.RFC3339, raw); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Now().UTC()
+}
+
+// MetricPoint is a unified raw or 5-minute rollup telemetry point returned by Store metric queries.
+type MetricPoint struct {
+	Timestamp      string  `json:"timestamp"`
+	Resolution     string  `json:"resolution"` // raw | rollup
+	CPUPercent     float64 `json:"cpu_percent"`
+	CPUMaxPercent  float64 `json:"cpu_max_percent,omitempty"`
+	Load1          float64 `json:"load1,omitempty"`
+	MemUsedBytes   int64   `json:"mem_used_bytes"`
+	MemMaxBytes    int64   `json:"mem_max_bytes,omitempty"`
+	MemTotalBytes  int64   `json:"mem_total_bytes"`
+	DiskUsedBytes  int64   `json:"disk_used_bytes"`
+	DiskTotalBytes int64   `json:"disk_total_bytes"`
+	NetRxBytes     int64   `json:"net_rx_bytes,omitempty"`
+	NetTxBytes     int64   `json:"net_tx_bytes,omitempty"`
+	NetRxRateBps   float64 `json:"net_rx_rate_bps,omitempty"`
+	NetTxRateBps   float64 `json:"net_tx_rate_bps,omitempty"`
+	BlkReadBytes   int64   `json:"blk_read_bytes,omitempty"`
+	BlkWriteBytes  int64   `json:"blk_write_bytes,omitempty"`
+	PIDs           int     `json:"pids,omitempty"`
+	SampleCount    int     `json:"sample_count,omitempty"`
+}
+
+// InsertMetricsBatch persists a host + containers telemetry batch inside a single transaction.
+func (s *Store) InsertMetricsBatch(ctx context.Context, agentID string, batch protocol.MetricsBatchPayload) error {
+	if agentID == "" {
+		return errors.New("agentID is required")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO metric_samples_raw (
+			agent_id, scope, target_id, stack_name, container_name, ts,
+			cpu_percent, load1, mem_used_bytes, mem_total_bytes,
+			disk_used_bytes, disk_total_bytes, net_rx_bytes, net_tx_bytes,
+			blk_read_bytes, blk_write_bytes, pids
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+
+	hostTS := normalizeMetricTS(batch.Host.Timestamp).Format(sqliteMetricTimeLayout)
+	if _, err := stmt.ExecContext(ctx,
+		agentID, "host", "host", "", "", hostTS,
+		batch.Host.CPUPercent, batch.Host.Load1,
+		batch.Host.MemUsedBytes, batch.Host.MemTotalBytes,
+		batch.Host.DiskUsedBytes, batch.Host.DiskTotalBytes,
+		0, 0, 0, 0, 0,
+	); err != nil {
+		return err
+	}
+
+	for _, c := range batch.Containers {
+		if c.ContainerID == "" {
+			continue
+		}
+		cTS := normalizeMetricTS(c.Timestamp).Format(sqliteMetricTimeLayout)
+		if _, err := stmt.ExecContext(ctx,
+			agentID, "container", c.ContainerID, c.StackName, c.ContainerName, cTS,
+			c.CPUPercent, 0,
+			c.MemUsageBytes, c.MemLimitBytes,
+			0, 0,
+			c.NetRxBytes, c.NetTxBytes,
+			c.BlkReadBytes, c.BlkWriteBytes, c.PIDs,
+		); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+// ListHostMetrics returns time-ordered host telemetry points for an agent ("raw" or "rollup").
+func (s *Store) ListHostMetrics(ctx context.Context, agentID string, from, to time.Time, resolution string) ([]MetricPoint, error) {
+	return s.listMetrics(ctx, agentID, "host", "host", from, to, resolution)
+}
+
+// ListContainerMetrics returns time-ordered container telemetry points for an agent container ("raw" or "rollup").
+func (s *Store) ListContainerMetrics(ctx context.Context, agentID, containerID string, from, to time.Time, resolution string) ([]MetricPoint, error) {
+	return s.listMetrics(ctx, agentID, "container", containerID, from, to, resolution)
+}
+
+func (s *Store) listMetrics(ctx context.Context, agentID, scope, targetID string, from, to time.Time, resolution string) ([]MetricPoint, error) {
+	if agentID == "" || targetID == "" {
+		return nil, errors.New("agentID and targetID are required")
+	}
+	if from.IsZero() {
+		from = time.Now().UTC().Add(-1 * time.Hour)
+	}
+	if to.IsZero() {
+		to = time.Now().UTC().Add(1 * time.Minute)
+	}
+	fromStr := from.UTC().Format(sqliteMetricTimeLayout)
+	toStr := to.UTC().Format(sqliteMetricTimeLayout)
+
+	if resolution == "rollup" {
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT bucket_ts, cpu_avg, cpu_max, mem_used_avg, mem_used_max, mem_total_bytes,
+			       disk_used_bytes, disk_total_bytes, net_rx_rate_bps, net_tx_rate_bps, sample_count
+			FROM metric_samples_rollup
+			WHERE agent_id = ? AND scope = ? AND target_id = ? AND bucket_ts >= ? AND bucket_ts <= ?
+			ORDER BY bucket_ts ASC
+			LIMIT 2000
+		`, agentID, scope, targetID, fromStr, toStr)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+		out := make([]MetricPoint, 0)
+		for rows.Next() {
+			var p MetricPoint
+			p.Resolution = "rollup"
+			if err := rows.Scan(
+				&p.Timestamp, &p.CPUPercent, &p.CPUMaxPercent, &p.MemUsedBytes, &p.MemMaxBytes,
+				&p.MemTotalBytes, &p.DiskUsedBytes, &p.DiskTotalBytes,
+				&p.NetRxRateBps, &p.NetTxRateBps, &p.SampleCount,
+			); err != nil {
+				return nil, err
+			}
+			out = append(out, p)
+		}
+		return out, rows.Err()
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT ts, cpu_percent, load1, mem_used_bytes, mem_total_bytes,
+		       disk_used_bytes, disk_total_bytes, net_rx_bytes, net_tx_bytes,
+		       blk_read_bytes, blk_write_bytes, pids
+		FROM metric_samples_raw
+		WHERE agent_id = ? AND scope = ? AND target_id = ? AND ts >= ? AND ts <= ?
+		ORDER BY ts ASC
+		LIMIT 2000
+	`, agentID, scope, targetID, fromStr, toStr)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]MetricPoint, 0)
+	for rows.Next() {
+		var p MetricPoint
+		p.Resolution = "raw"
+		if err := rows.Scan(
+			&p.Timestamp, &p.CPUPercent, &p.Load1, &p.MemUsedBytes, &p.MemTotalBytes,
+			&p.DiskUsedBytes, &p.DiskTotalBytes, &p.NetRxBytes, &p.NetTxBytes,
+			&p.BlkReadBytes, &p.BlkWriteBytes, &p.PIDs,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+type rollupBucketKey struct {
+	agentID  string
+	scope    string
+	targetID string
+	bucketTS string
+}
+
+type rollupAcc struct {
+	stackName     string
+	containerName string
+	cpuSum        float64
+	cpuMax        float64
+	memSum        int64
+	memMax        int64
+	memTotalMax   int64
+	diskUsedMax   int64
+	diskTotalMax  int64
+	firstTS       time.Time
+	lastTS        time.Time
+	firstRx       int64
+	lastRx        int64
+	firstTx       int64
+	lastTx        int64
+	count         int
+}
+
+// RollupMetrics aggregates completed 5-minute windows of metric_samples_raw before cutoff into metric_samples_rollup.
+func (s *Store) RollupMetrics(ctx context.Context, cutoff time.Time) (int, error) {
+	bucketCutoff := cutoff.UTC().Truncate(5 * time.Minute)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT agent_id, scope, target_id, stack_name, container_name, ts,
+		       cpu_percent, mem_used_bytes, mem_total_bytes, disk_used_bytes, disk_total_bytes,
+		       net_rx_bytes, net_tx_bytes
+		FROM metric_samples_raw
+		WHERE ts < ?
+		ORDER BY ts ASC
+	`, bucketCutoff.Format(sqliteMetricTimeLayout))
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	buckets := make(map[rollupBucketKey]*rollupAcc)
+	for rows.Next() {
+		var (
+			agentID, scope, targetID, stackName, containerName, tsStr string
+			cpu                                                       float64
+			memUsed, memTotal, diskUsed, diskTotal, netRx, netTx      int64
+		)
+		if err := rows.Scan(
+			&agentID, &scope, &targetID, &stackName, &containerName, &tsStr,
+			&cpu, &memUsed, &memTotal, &diskUsed, &diskTotal, &netRx, &netTx,
+		); err != nil {
+			return 0, err
+		}
+		t := normalizeMetricTS(tsStr)
+		bTS := t.Truncate(5 * time.Minute).Format(sqliteMetricTimeLayout)
+		k := rollupBucketKey{agentID: agentID, scope: scope, targetID: targetID, bucketTS: bTS}
+
+		acc, exists := buckets[k]
+		if !exists {
+			buckets[k] = &rollupAcc{
+				stackName:     stackName,
+				containerName: containerName,
+				cpuSum:        cpu,
+				cpuMax:        cpu,
+				memSum:        memUsed,
+				memMax:        memUsed,
+				memTotalMax:   memTotal,
+				diskUsedMax:   diskUsed,
+				diskTotalMax:  diskTotal,
+				firstTS:       t,
+				lastTS:        t,
+				firstRx:       netRx,
+				lastRx:        netRx,
+				firstTx:       netTx,
+				lastTx:        netTx,
+				count:         1,
+			}
+			continue
+		}
+		acc.count++
+		acc.cpuSum += cpu
+		if cpu > acc.cpuMax {
+			acc.cpuMax = cpu
+		}
+		acc.memSum += memUsed
+		if memUsed > acc.memMax {
+			acc.memMax = memUsed
+		}
+		if memTotal > acc.memTotalMax {
+			acc.memTotalMax = memTotal
+		}
+		if diskUsed > acc.diskUsedMax {
+			acc.diskUsedMax = diskUsed
+		}
+		if diskTotal > acc.diskTotalMax {
+			acc.diskTotalMax = diskTotal
+		}
+		if stackName != "" {
+			acc.stackName = stackName
+		}
+		if containerName != "" {
+			acc.containerName = containerName
+		}
+		acc.lastTS = t
+		acc.lastRx = netRx
+		acc.lastTx = netTx
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	_ = rows.Close()
+
+	if len(buckets) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO metric_samples_rollup (
+			agent_id, scope, target_id, stack_name, container_name, bucket_ts,
+			cpu_avg, cpu_max, mem_used_avg, mem_used_max, mem_total_bytes,
+			disk_used_bytes, disk_total_bytes, net_rx_rate_bps, net_tx_rate_bps, sample_count
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(agent_id, scope, target_id, bucket_ts) DO UPDATE SET
+			stack_name = excluded.stack_name,
+			container_name = excluded.container_name,
+			cpu_avg = excluded.cpu_avg,
+			cpu_max = excluded.cpu_max,
+			mem_used_avg = excluded.mem_used_avg,
+			mem_used_max = excluded.mem_used_max,
+			mem_total_bytes = excluded.mem_total_bytes,
+			disk_used_bytes = excluded.disk_used_bytes,
+			disk_total_bytes = excluded.disk_total_bytes,
+			net_rx_rate_bps = excluded.net_rx_rate_bps,
+			net_tx_rate_bps = excluded.net_tx_rate_bps,
+			sample_count = excluded.sample_count
+	`)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = stmt.Close() }()
+
+	upserted := 0
+	for k, acc := range buckets {
+		spanSec := acc.lastTS.Sub(acc.firstTS).Seconds()
+		var rxRate, txRate float64
+		if spanSec > 0 {
+			if acc.lastRx >= acc.firstRx {
+				rxRate = float64(acc.lastRx-acc.firstRx) / spanSec
+			}
+			if acc.lastTx >= acc.firstTx {
+				txRate = float64(acc.lastTx-acc.firstTx) / spanSec
+			}
+		}
+		if _, err := stmt.ExecContext(ctx,
+			k.agentID, k.scope, k.targetID, acc.stackName, acc.containerName, k.bucketTS,
+			acc.cpuSum/float64(acc.count), acc.cpuMax,
+			acc.memSum/int64(acc.count), acc.memMax, acc.memTotalMax,
+			acc.diskUsedMax, acc.diskTotalMax,
+			rxRate, txRate, acc.count,
+		); err != nil {
+			return upserted, err
+		}
+		upserted++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return upserted, nil
+}
+
+// PruneOldMetrics deletes expired raw (24h default) and rollup (30d default) telemetry rows.
+func (s *Store) PruneOldMetrics(ctx context.Context, rawCutoff, rollupCutoff time.Time) (int64, int64, error) {
+	r1, err := s.db.ExecContext(ctx, `DELETE FROM metric_samples_raw WHERE ts < ?`, rawCutoff.UTC().Format(sqliteMetricTimeLayout))
+	if err != nil {
+		return 0, 0, err
+	}
+	rawDeleted, _ := r1.RowsAffected()
+
+	r2, err := s.db.ExecContext(ctx, `DELETE FROM metric_samples_rollup WHERE bucket_ts < ?`, rollupCutoff.UTC().Format(sqliteMetricTimeLayout))
+	if err != nil {
+		return rawDeleted, 0, err
+	}
+	rollupDeleted, _ := r2.RowsAffected()
+	return rawDeleted, rollupDeleted, nil
+}
+
+// LatestTelemetrySnapshots returns the most recent host and container metric samples for Prometheus export.
+func (s *Store) LatestTelemetrySnapshots(ctx context.Context) ([]telemetry.PrometheusHostSnapshot, []telemetry.PrometheusContainerSnapshot, error) {
+	agents, err := s.ListAgents(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	hosts := make([]telemetry.PrometheusHostSnapshot, 0, len(agents))
+	for _, ag := range agents {
+		snap := telemetry.PrometheusHostSnapshot{
+			AgentID:  ag.ID,
+			Hostname: ag.Name,
+			Status:   ag.Status,
+		}
+		var ts string
+		row := s.db.QueryRowContext(ctx, `
+			SELECT ts, cpu_percent, load1, mem_used_bytes, mem_total_bytes, disk_used_bytes, disk_total_bytes
+			FROM metric_samples_raw
+			WHERE agent_id = ? AND scope = 'host' AND target_id = 'host'
+			ORDER BY ts DESC LIMIT 1
+		`, ag.ID)
+		_ = row.Scan(
+			&ts, &snap.Metrics.CPUPercent, &snap.Metrics.Load1,
+			&snap.Metrics.MemUsedBytes, &snap.Metrics.MemTotalBytes,
+			&snap.Metrics.DiskUsedBytes, &snap.Metrics.DiskTotalBytes,
+		)
+		snap.Metrics.Timestamp = ts
+		hosts = append(hosts, snap)
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.agent_id, m.target_id, m.stack_name, m.container_name, m.ts,
+		       m.cpu_percent, m.mem_used_bytes, m.mem_total_bytes,
+		       m.net_rx_bytes, m.net_tx_bytes, m.blk_read_bytes, m.blk_write_bytes, m.pids
+		FROM metric_samples_raw m
+		INNER JOIN (
+			SELECT agent_id, target_id, MAX(id) AS max_id
+			FROM metric_samples_raw
+			WHERE scope = 'container'
+			GROUP BY agent_id, target_id
+		) latest ON m.id = latest.max_id
+		ORDER BY m.agent_id, m.container_name
+	`)
+	if err != nil {
+		return hosts, nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var containers []telemetry.PrometheusContainerSnapshot
+	for rows.Next() {
+		var cs telemetry.PrometheusContainerSnapshot
+		if err := rows.Scan(
+			&cs.AgentID, &cs.Metrics.ContainerID, &cs.Metrics.StackName, &cs.Metrics.ContainerName, &cs.Metrics.Timestamp,
+			&cs.Metrics.CPUPercent, &cs.Metrics.MemUsageBytes, &cs.Metrics.MemLimitBytes,
+			&cs.Metrics.NetRxBytes, &cs.Metrics.NetTxBytes,
+			&cs.Metrics.BlkReadBytes, &cs.Metrics.BlkWriteBytes, &cs.Metrics.PIDs,
+		); err != nil {
+			return hosts, nil, err
+		}
+		containers = append(containers, cs)
+	}
+	return hosts, containers, rows.Err()
+}
+
+// ListLogRetentionPolicies returns all saved per-agent log retention policies plus "*" default.
+func (s *Store) ListLogRetentionPolicies(ctx context.Context) ([]telemetry.RetentionPolicy, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT agent_id, max_age_days, max_size_mb, updated_at
+		FROM log_retention_policies
+		ORDER BY agent_id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]telemetry.RetentionPolicy, 0)
+	for rows.Next() {
+		var p telemetry.RetentionPolicy
+		if err := rows.Scan(&p.AgentID, &p.MaxAgeDays, &p.MaxSizeMB, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// UpsertLogRetentionPolicy stores or updates a retention policy for an agentID (or "*").
+func (s *Store) UpsertLogRetentionPolicy(ctx context.Context, p telemetry.RetentionPolicy) (telemetry.RetentionPolicy, error) {
+	if p.AgentID == "" {
+		p.AgentID = "*"
+	}
+	if p.MaxAgeDays <= 0 {
+		p.MaxAgeDays = telemetry.DefaultLogMaxAgeDays
+	}
+	if p.MaxSizeMB <= 0 {
+		p.MaxSizeMB = telemetry.DefaultLogMaxSizeMB
+	}
+	p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO log_retention_policies (agent_id, max_age_days, max_size_mb, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(agent_id) DO UPDATE SET
+			max_age_days = excluded.max_age_days,
+			max_size_mb = excluded.max_size_mb,
+			updated_at = excluded.updated_at
+	`, p.AgentID, p.MaxAgeDays, p.MaxSizeMB, p.UpdatedAt)
+	return p, err
+}

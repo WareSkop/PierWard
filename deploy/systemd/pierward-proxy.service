@@ -1,0 +1,19 @@
+[Unit]
+Description=PierWard Proxy-/Relay-Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pierward
+Group=pierward
+WorkingDirectory=/var/lib/pierward/proxy
+EnvironmentFile=-/etc/pierward/proxy.env
+ExecStart=/usr/local/bin/pierward-proxy --data-dir /var/lib/pierward/proxy --listen :8443
+Restart=always
+RestartSec=5s
+LimitNOFILE=65536
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

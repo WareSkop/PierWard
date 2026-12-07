@@ -1,0 +1,644 @@
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"pierward/internal/logging"
+	"pierward/internal/protocol"
+
+	"github.com/google/uuid"
+)
+
+type UIEvent struct {
+	Event string `json:"event"`
+	Data  any    `json:"data"`
+}
+
+type ConnectedAgent struct {
+	ID         string
+	Dispatcher *protocol.Dispatcher
+	Transport  protocol.Transport
+}
+
+// AgentManager tracks connected agents, routes RPC/streams, and broadcasts UI events.
+type AgentManager struct {
+	store *Store
+
+	mu                sync.RWMutex
+	agents            map[string]*ConnectedAgent
+	subscribers       map[chan UIEvent]struct{}
+	onLogsBatch       func(ctx context.Context, agentID string, payload protocol.LogsBatchPayload)
+	onMetricsBatch    func(ctx context.Context, agentID string, payload protocol.MetricsBatchPayload)
+	httpTunnelHandler http.Handler
+}
+
+func NewAgentManager(store *Store) *AgentManager {
+	return &AgentManager{
+		store:       store,
+		agents:      make(map[string]*ConnectedAgent),
+		subscribers: make(map[chan UIEvent]struct{}),
+	}
+}
+
+// SetHTTPTunnelHandler registers the Hub HTTP handler invoked for proxy-tunneled /v2/ registry requests.
+func (m *AgentManager) SetHTTPTunnelHandler(h http.Handler) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.httpTunnelHandler = h
+}
+
+// SetTelemetryHandlers registers callbacks invoked asynchronously when agents push logs or metrics batches.
+func (m *AgentManager) SetTelemetryHandlers(
+	onLogs func(ctx context.Context, agentID string, payload protocol.LogsBatchPayload),
+	onMetrics func(ctx context.Context, agentID string, payload protocol.MetricsBatchPayload),
+) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onLogsBatch = onLogs
+	m.onMetricsBatch = onMetrics
+}
+
+func (m *AgentManager) SubscribeEvents() (chan UIEvent, func()) {
+	ch := make(chan UIEvent, 64)
+	m.mu.Lock()
+	m.subscribers[ch] = struct{}{}
+	m.mu.Unlock()
+	return ch, func() {
+		m.mu.Lock()
+		delete(m.subscribers, ch)
+		close(ch)
+		m.mu.Unlock()
+	}
+}
+
+func (m *AgentManager) Broadcast(event string, data any) {
+	ev := UIEvent{Event: event, Data: data}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for ch := range m.subscribers {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+// AttachTransport registers an Agent transport (WebSocket or in-memory PipeTransport) and runs its message loop.
+// If issuedToken is non-empty, it is delivered to the Agent in agent.welcome.
+func (m *AgentManager) AttachTransport(ctx context.Context, agentID, initialName, issuedToken string, tr protocol.Transport) error {
+	disp := protocol.NewDispatcher("hub", tr)
+	ca := &ConnectedAgent{
+		ID:         agentID,
+		Dispatcher: disp,
+		Transport:  tr,
+	}
+
+	disp.Handle(protocol.TypeAgentHello, func(hCtx context.Context, req protocol.Envelope) (any, error) {
+		var hello protocol.AgentHelloPayload
+		if err := protocol.DecodePayload(req, &hello); err != nil {
+			return nil, err
+		}
+		name := hello.AgentName
+		if name == "" {
+			name = initialName
+		}
+		if name == "" {
+			name = agentID
+		}
+		caps := map[string]any{
+			"agent_version":    hello.AgentVersion,
+			"deploy_mode":      hello.DeployMode,
+			"container_id":     hello.ContainerID,
+			"runtime_version":  hello.RuntimeVersion,
+			"compose_provider": hello.ComposeProvider,
+			"restic_version":   hello.ResticVersion,
+			"stacks_dir":       hello.StacksDir,
+		}
+		_ = m.store.UpsertAgent(hCtx, AgentRecord{
+			ID:           agentID,
+			Name:         name,
+			Status:       "online",
+			OS:           hello.OS,
+			Arch:         hello.Arch,
+			RuntimeType:  hello.Runtime,
+			Rootless:     hello.Rootless,
+			LastSeenAt:   time.Now().UTC().Format(time.RFC3339),
+			Capabilities: caps,
+		})
+		m.Broadcast("agent.status", map[string]any{"agent_id": agentID, "status": "online"})
+		return protocol.AgentWelcomePayload{
+			AgentID:             agentID,
+			AgentToken:          issuedToken,
+			HeartbeatIntervalMs: 15000,
+		}, nil
+	})
+
+	disp.Handle(protocol.TypeAgentHeartbeat, func(hCtx context.Context, _ protocol.Envelope) (any, error) {
+		_ = m.store.UpdateAgentStatus(hCtx, agentID, "online")
+		return nil, nil
+	})
+
+	disp.Handle(protocol.TypeLogsBatch, func(hCtx context.Context, env protocol.Envelope) (any, error) {
+		var p protocol.LogsBatchPayload
+		if err := protocol.DecodePayload(env, &p); err != nil {
+			return nil, err
+		}
+		m.mu.RLock()
+		fn := m.onLogsBatch
+		m.mu.RUnlock()
+		if fn != nil {
+			fn(hCtx, agentID, p)
+		}
+		return nil, nil
+	})
+
+	disp.Handle(protocol.TypeMetricsBatch, func(hCtx context.Context, env protocol.Envelope) (any, error) {
+		var p protocol.MetricsBatchPayload
+		if err := protocol.DecodePayload(env, &p); err != nil {
+			return nil, err
+		}
+		m.mu.RLock()
+		fn := m.onMetricsBatch
+		m.mu.RUnlock()
+		if fn != nil {
+			fn(hCtx, agentID, p)
+		}
+		return nil, nil
+	})
+
+	m.mu.Lock()
+	if old, ok := m.agents[agentID]; ok {
+		_ = old.Transport.Close()
+	}
+	m.agents[agentID] = ca
+	m.mu.Unlock()
+
+	err := disp.Run(ctx)
+
+	m.mu.Lock()
+	if cur, ok := m.agents[agentID]; ok && cur == ca {
+		delete(m.agents, agentID)
+	}
+	m.mu.Unlock()
+
+	_ = m.store.UpdateAgentStatus(context.Background(), agentID, "offline")
+	m.Broadcast("agent.status", map[string]any{"agent_id": agentID, "status": "offline"})
+	return err
+}
+
+type bridgedProxyAgent struct {
+	agentID   string
+	cancel    context.CancelFunc
+	proxySide protocol.Transport
+}
+
+// ProxyAuthFunc verifies a downstream agent connecting through a Proxy-Agent.
+type ProxyAuthFunc func(ctx context.Context, agentID, rawToken string) (resolvedAgentID, initialName, issuedToken string, err error)
+
+// AttachProxyTransport manages a Proxy-Agent connection and bridges each connected downstream agent
+// over an isolated in-memory PipePair into AttachTransport so all RPCs and streams work identically.
+func (m *AgentManager) AttachProxyTransport(ctx context.Context, proxyID, proxyName string, tr protocol.Transport, authFn ProxyAuthFunc) error {
+	if tr == nil {
+		return fmt.Errorf("proxy transport is nil")
+	}
+	var (
+		bridgedMu       sync.RWMutex
+		bridged         = make(map[string]*bridgedProxyAgent)
+		tunnelMu        sync.Mutex
+		tunnelCancels   = make(map[string]context.CancelFunc)
+		sendMu          sync.Mutex
+	)
+	sendToProxy := func(sCtx context.Context, env protocol.Envelope) error {
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		return tr.Send(sCtx, env)
+	}
+
+	cleanupAll := func() {
+		bridgedMu.Lock()
+		all := make([]*bridgedProxyAgent, 0, len(bridged))
+		for id, b := range bridged {
+			all = append(all, b)
+			delete(bridged, id)
+		}
+		bridgedMu.Unlock()
+		for _, b := range all {
+			b.cancel()
+			_ = b.proxySide.Close()
+		}
+		tunnelMu.Lock()
+		tCancels := make([]context.CancelFunc, 0, len(tunnelCancels))
+		for id, cancel := range tunnelCancels {
+			tCancels = append(tCancels, cancel)
+			delete(tunnelCancels, id)
+		}
+		tunnelMu.Unlock()
+		for _, cancel := range tCancels {
+			cancel()
+		}
+		_ = m.store.UpdateAgentStatus(context.Background(), proxyID, "offline")
+		m.Broadcast("agent.status", map[string]any{"agent_id": proxyID, "status": "offline"})
+	}
+	defer cleanupAll()
+
+	closeBridged := func(agentID string) {
+		bridgedMu.Lock()
+		old, ok := bridged[agentID]
+		if ok {
+			delete(bridged, agentID)
+		}
+		bridgedMu.Unlock()
+		if ok {
+			old.cancel()
+			_ = old.proxySide.Close()
+		}
+	}
+
+	_ = m.store.UpsertAgent(ctx, AgentRecord{
+		ID:           proxyID,
+		Name:         proxyName,
+		Status:       "online",
+		RuntimeType:  "proxy",
+		LastSeenAt:   time.Now().UTC().Format(time.RFC3339),
+		Capabilities: map[string]any{"deploy_mode": "proxy", "role": "proxy"},
+	})
+	m.Broadcast("agent.status", map[string]any{"agent_id": proxyID, "status": "online"})
+
+	for {
+		env, err := tr.Receive(ctx)
+		if err != nil {
+			return err
+		}
+
+		switch env.Type {
+		case protocol.TypeProxyRegister:
+			var reg protocol.ProxyRegisterPayload
+			if dErr := protocol.DecodePayload(env, &reg); dErr == nil {
+				name := reg.Name
+				if name == "" {
+					name = proxyName
+				}
+				_ = m.store.UpsertAgent(ctx, AgentRecord{
+					ID:          proxyID,
+					Name:        name,
+					Status:      "online",
+					OS:          reg.OS,
+					Arch:        reg.Arch,
+					RuntimeType: "proxy",
+					LastSeenAt:  time.Now().UTC().Format(time.RFC3339),
+					Capabilities: map[string]any{
+						"agent_version": reg.Version,
+						"deploy_mode":   "proxy",
+						"role":          "proxy",
+					},
+				})
+			}
+
+		case protocol.TypeProxyAgentStatus:
+			var st protocol.ProxyAgentStatusPayload
+			if dErr := protocol.DecodePayload(env, &st); dErr != nil {
+				continue
+			}
+			if strings.EqualFold(st.Status, "disconnected") {
+				closeBridged(st.AgentID)
+				continue
+			}
+			if !strings.EqualFold(st.Status, "connected") {
+				continue
+			}
+
+			resolvedID := st.AgentID
+			initialName := st.AgentID
+			issuedToken := ""
+			if authFn != nil {
+				var aErr error
+				resolvedID, initialName, issuedToken, aErr = authFn(ctx, st.AgentID, st.AuthToken)
+				if aErr != nil {
+					errEnv, eErr := protocol.NewEnvelope("hub", proxyID, protocol.TypeProxyRouteError, protocol.ProxyRouteErrorPayload{
+						TargetID: st.AgentID,
+						SourceID: "hub",
+						Reason:   "unauthorized: " + aErr.Error(),
+					})
+					if eErr == nil {
+						_ = sendToProxy(ctx, errEnv)
+					}
+					continue
+				}
+			}
+
+			closeBridged(resolvedID)
+			_ = m.store.UpdateAgentProxyID(ctx, resolvedID, proxyID)
+
+			hubSide, proxySide := protocol.NewPipePair(128)
+			aCtx, aCancel := context.WithCancel(ctx)
+			b := &bridgedProxyAgent{
+				agentID:   resolvedID,
+				cancel:    aCancel,
+				proxySide: proxySide,
+			}
+			bridgedMu.Lock()
+			bridged[resolvedID] = b
+			bridgedMu.Unlock()
+
+			logging.SafeGo(slog.Default(), "proxy-bridge-attach-"+resolvedID, func() {
+				_ = m.AttachTransport(aCtx, resolvedID, initialName, issuedToken, hubSide)
+				_ = proxySide.Close()
+			})
+
+			logging.SafeGo(slog.Default(), "proxy-bridge-egress-"+resolvedID, func() {
+				defer closeBridged(resolvedID)
+				for {
+					outEnv, rErr := proxySide.Receive(aCtx)
+					if rErr != nil {
+						return
+					}
+					if strings.TrimSpace(outEnv.TargetID) == "" || outEnv.TargetID == "hub" {
+						outEnv.TargetID = resolvedID
+					}
+					if sErr := sendToProxy(aCtx, outEnv); sErr != nil {
+						return
+					}
+				}
+			})
+
+		case protocol.TypeProxyRouteError:
+			continue
+
+		case protocol.TypeProxyHTTPRequest:
+			var req protocol.ProxyHTTPRequestPayload
+			if dErr := protocol.DecodePayload(env, &req); dErr != nil {
+				continue
+			}
+			streamID := strings.TrimSpace(env.StreamID)
+			if streamID == "" {
+				continue
+			}
+			m.mu.RLock()
+			handler := m.httpTunnelHandler
+			m.mu.RUnlock()
+
+			tCtx, tCancel := context.WithCancel(ctx)
+			tunnelMu.Lock()
+			tunnelCancels[streamID] = tCancel
+			tunnelMu.Unlock()
+
+			logging.SafeGo(slog.Default(), "proxy-http-tunnel-"+streamID, func() {
+				defer func() {
+					tCancel()
+					tunnelMu.Lock()
+					delete(tunnelCancels, streamID)
+					tunnelMu.Unlock()
+				}()
+
+				endStream := func(errMsg string) {
+					endEnv, eErr := protocol.NewEnvelope("hub", proxyID, protocol.TypeProxyHTTPEnd, protocol.ProxyHTTPEndPayload{Error: errMsg})
+					if eErr == nil {
+						endEnv.StreamID = streamID
+						_ = sendToProxy(context.Background(), endEnv)
+					}
+				}
+
+				if handler == nil {
+					endStream("hub http tunnel handler not configured")
+					return
+				}
+				if (req.Method != http.MethodGet && req.Method != http.MethodHead) || !strings.HasPrefix(req.Path, "/v2") {
+					endStream("only read-only GET/HEAD /v2/ requests may be tunneled")
+					return
+				}
+
+				u := &url.URL{Path: req.Path, RawQuery: req.RawQuery}
+				httpReq, hErr := http.NewRequestWithContext(tCtx, req.Method, u.String(), bytes.NewReader(nil))
+				if hErr != nil {
+					endStream(hErr.Error())
+					return
+				}
+				if req.Accept != "" {
+					httpReq.Header.Set("Accept", req.Accept)
+				}
+				if req.Authorization != "" {
+					httpReq.Header.Set("Authorization", req.Authorization)
+				}
+
+				tw := &proxyTunnelResponseWriter{
+					ctx:      tCtx,
+					proxyID:  proxyID,
+					streamID: streamID,
+					hdr:      make(http.Header),
+					sendFn:   sendToProxy,
+				}
+				handler.ServeHTTP(tw, httpReq)
+				if !tw.headSent {
+					tw.WriteHeader(http.StatusOK)
+				}
+				endStream("")
+			})
+
+		case protocol.TypeProxyHTTPAbort:
+			streamID := strings.TrimSpace(env.StreamID)
+			if streamID == "" {
+				continue
+			}
+			tunnelMu.Lock()
+			if c, ok := tunnelCancels[streamID]; ok {
+				c()
+				delete(tunnelCancels, streamID)
+			}
+			tunnelMu.Unlock()
+
+		default:
+			srcID := strings.TrimSpace(env.SourceID)
+			if srcID == "" {
+				continue
+			}
+			bridgedMu.RLock()
+			b := bridged[srcID]
+			bridgedMu.RUnlock()
+			if b != nil {
+				_ = b.proxySide.Send(ctx, env)
+			}
+		}
+	}
+}
+
+func (m *AgentManager) GetConnected(agentID string) (*ConnectedAgent, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ca, ok := m.agents[agentID]
+	return ca, ok
+}
+
+func (m *AgentManager) CallAgent(ctx context.Context, agentID, msgType string, payload any, out any) error {
+	ca, ok := m.GetConnected(agentID)
+	if !ok {
+		return fmt.Errorf("agent %q is offline", agentID)
+	}
+	return ca.Dispatcher.CallRPC(ctx, agentID, msgType, payload, out)
+}
+
+func (m *AgentManager) SubscribeContainerLogs(ctx context.Context, agentID, containerID string, tail int) (<-chan protocol.LogLinePayload, func(), error) {
+	ca, ok := m.GetConnected(agentID)
+	if !ok {
+		return nil, nil, fmt.Errorf("agent %q is offline", agentID)
+	}
+
+	streamID := uuid.NewString()
+	rawCh := make(chan protocol.Envelope, 128)
+	outCh := make(chan protocol.LogLinePayload, 128)
+	ca.Dispatcher.OnStream(streamID, rawCh)
+
+	reqEnv, err := protocol.NewEnvelope("hub", agentID, protocol.TypeLogsSubscribe, protocol.LogsSubscribePayload{
+		ContainerID: containerID,
+		Tail:        tail,
+	})
+	if err != nil {
+		ca.Dispatcher.OffStream(streamID)
+		return nil, nil, err
+	}
+	reqEnv.StreamID = streamID
+
+	resp, err := ca.Dispatcher.Call(ctx, reqEnv)
+	if err != nil {
+		ca.Dispatcher.OffStream(streamID)
+		return nil, nil, err
+	}
+	var rpcRes protocol.RPCResult
+	if err := protocol.DecodePayload(resp, &rpcRes); err != nil {
+		ca.Dispatcher.OffStream(streamID)
+		return nil, nil, err
+	}
+	if !rpcRes.Success {
+		ca.Dispatcher.OffStream(streamID)
+		if rpcRes.Error != nil {
+			return nil, nil, errors.New(rpcRes.Error.Message)
+		}
+		return nil, nil, errors.New("logs subscribe failed")
+	}
+
+	pumpCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		defer close(outCh)
+		for {
+			select {
+			case <-pumpCtx.Done():
+				return
+			case env, ok := <-rawCh:
+				if !ok {
+					return
+				}
+				var line protocol.LogLinePayload
+				if err := protocol.DecodePayload(env, &line); err == nil {
+					select {
+					case outCh <- line:
+					default:
+					}
+				}
+			}
+		}
+	}()
+
+	cleanup := func() {
+		cancel()
+		ca.Dispatcher.OffStream(streamID)
+		unsubCtx, uCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer uCancel()
+		if unsub, err := protocol.NewEnvelope("hub", agentID, protocol.TypeLogsUnsubscribe, protocol.LogsUnsubscribePayload{StreamID: streamID}); err == nil {
+			unsub.StreamID = streamID
+			_ = ca.Dispatcher.Send(unsubCtx, unsub)
+		}
+	}
+	return outCh, cleanup, nil
+}
+
+func MarshalJSONRaw(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+const maxTunnelChunkSize = 256 * 1024
+
+type proxyTunnelResponseWriter struct {
+	ctx      context.Context
+	proxyID  string
+	streamID string
+	hdr      http.Header
+	sendFn   func(context.Context, protocol.Envelope) error
+	headSent bool
+	seq      uint64
+	sendErr  error
+}
+
+func (w *proxyTunnelResponseWriter) Header() http.Header {
+	return w.hdr
+}
+
+func (w *proxyTunnelResponseWriter) WriteHeader(statusCode int) {
+	if w.headSent || w.sendErr != nil {
+		return
+	}
+	w.headSent = true
+	flat := make(map[string]string, len(w.hdr))
+	for k, vals := range w.hdr {
+		if len(vals) > 0 {
+			flat[k] = vals[0]
+		}
+	}
+	headEnv, err := protocol.NewEnvelope("hub", w.proxyID, protocol.TypeProxyHTTPHead, protocol.ProxyHTTPHeadPayload{
+		StatusCode: statusCode,
+		Headers:    flat,
+	})
+	if err != nil {
+		w.sendErr = err
+		return
+	}
+	headEnv.StreamID = w.streamID
+	w.sendErr = w.sendFn(w.ctx, headEnv)
+}
+
+func (w *proxyTunnelResponseWriter) Write(p []byte) (int, error) {
+	if !w.headSent {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.sendErr != nil {
+		return 0, w.sendErr
+	}
+	written := 0
+	for len(p) > 0 {
+		n := len(p)
+		if n > maxTunnelChunkSize {
+			n = maxTunnelChunkSize
+		}
+		chunkEnv, err := protocol.NewEnvelope("hub", w.proxyID, protocol.TypeProxyHTTPChunk, protocol.ProxyHTTPChunkPayload{
+			Seq:  w.seq,
+			Data: append([]byte(nil), p[:n]...),
+		})
+		if err != nil {
+			w.sendErr = err
+			return written, err
+		}
+		chunkEnv.StreamID = w.streamID
+		if err := w.sendFn(w.ctx, chunkEnv); err != nil {
+			w.sendErr = err
+			return written, err
+		}
+		w.seq++
+		written += n
+		p = p[n:]
+	}
+	return written, nil
+}
+
+// Compile-time check that proxyTunnelResponseWriter implements http.ResponseWriter.
+var _ http.ResponseWriter = (*proxyTunnelResponseWriter)(nil)
+var _ = io.Discard
