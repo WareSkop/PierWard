@@ -29,7 +29,7 @@ flowchart LR
 
 - **Hub & Agent Architecture (Outbound-Only):** Agents always connect outbound via `wss://` to the Hub or a Proxy-Agent. Zero inbound ports need to be opened on container hosts.
 - **Docker & Podman Support:** Unified `RuntimeAdapter` supporting Rootful Docker as well as Rootful and Rootless Podman (`podman.sock` + `podman compose`).
-- **Proxy-Agent for Isolated / Air-Gapped Networks:** Single static binary (`linux/amd64`, `linux/arm64`, `windows/amd64`, `darwin/arm64`) that relays agent RPCs and tunnels read-only `/v2/` OCI pulls over the existing outbound WSS connection—requiring **no Docker daemon** and **no direct internet access** on the proxy host.
+- **Proxy-Agent for Isolated / Air-Gapped Networks:** Single static binary (`linux/amd64`, `linux/arm64`, `windows/amd64`, `darwin/arm64`) that relays agent RPCs and tunnels read-only `/v2/` OCI pulls over the existing outbound WSS connection—requiring **no Docker daemon** and **no direct internet access** on the proxy host. Native **Windows Setup installers** (`pierward-hub-setup-windows-amd64.exe` and `pierward-proxy-setup-windows-amd64.exe`) are published with every GitHub Release.
 - **Air-Gapped Image Delivery (`hub_push` & Offline Upload):**
   - Central OCI registry credentials stored in Hub (`age`-encrypted).
   - Detect outdated images per agent, pull from upstream OCI registries on the Hub, and push chunked TAR streams through the Proxy-Agent directly into Docker/Podman (`POST /images/load`).

@@ -12,8 +12,12 @@ permissions:
 
 jobs:
   release-binaries:
-    name: Build & Publish Release Binaries
+    name: Build Cross-Platform Binaries
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      numeric_version: ${{ steps.ver.outputs.numeric_version }}
+      tag: ${{ steps.ver.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -46,7 +50,12 @@ jobs:
             RAW_VER="$(tr -d '[:space:]' < VERSION)"
             TAG_NAME="v${RAW_VER}"
           fi
+          NUMERIC_VER="$(echo "${RAW_VER}" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+          if [[ ! "${NUMERIC_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            NUMERIC_VER="0.0.0"
+          fi
           echo "version=${RAW_VER}" >> "$GITHUB_OUTPUT"
+          echo "numeric_version=${NUMERIC_VER}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Build cross-platform binaries
@@ -68,14 +77,103 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o bin/dist/pierward-proxy-windows-amd64.exe ./cmd/proxy
           CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o bin/dist/pierward-proxy-darwin-arm64 ./cmd/proxy
 
-          (cd bin/dist && sha256sum pierward-* > checksums.txt)
+      - name: Upload binary artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-binaries
+          path: bin/dist/pierward-*
+
+  release-windows-setups:
+    name: Build Windows Setup Installers
+    needs: release-binaries
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download binary artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-binaries
+          path: bin/dist
+
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe not found after installation"
+          }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build Hub and Proxy Windows Setup packages
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.release-binaries.outputs.version }}"
+          $numVer = "${{ needs.release-binaries.outputs.numeric_version }}"
+
+          & $env:ISCC `
+            "/DAppVersion=$ver" `
+            "/DAppNumericVersion=$numVer" `
+            "/DBinaryPath=..\..\bin\dist\pierward-hub-windows-amd64.exe" `
+            "/DOutputDir=..\..\bin\dist" `
+            "deploy\windows\pierward-hub.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $env:ISCC `
+            "/DAppVersion=$ver" `
+            "/DAppNumericVersion=$numVer" `
+            "/DBinaryPath=..\..\bin\dist\pierward-proxy-windows-amd64.exe" `
+            "/DOutputDir=..\..\bin\dist" `
+            "deploy\windows\pierward-proxy.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          foreach ($f in @(
+            "bin\dist\pierward-hub-setup-windows-amd64.exe",
+            "bin\dist\pierward-proxy-setup-windows-amd64.exe"
+          )) {
+            if (-not (Test-Path $f)) {
+              throw "Expected installer not found: $f"
+            }
+          }
+
+      - name: Upload Windows Setup artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-setups
+          path: bin/dist/*-setup-windows-amd64.exe
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [release-binaries, release-windows-setups]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download binary artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-binaries
+          path: release-assets
+
+      - name: Download Windows Setup artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-setups
+          path: release-assets
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum pierward-* > checksums.txt)
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
+          tag_name: ${{ needs.release-binaries.outputs.tag }}
           generate_release_notes: true
-          files: bin/dist/*
+          files: release-assets/*
 
   release-images:
     name: Build & Push Multi-Arch GHCR Images

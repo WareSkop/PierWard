@@ -54,7 +54,7 @@ pierward/
 ├── Makefile / Taskfile.yml         # Build-, Test-, Release- und Docker-Tasks
 ├── Dockerfile.hub                  # Multi-Stage-Image für den Hub (inkl. UI-Build)
 ├── Dockerfile.agent                # Multi-Stage-Image für den Container-Agent
-├── deploy/                         # Compose-Dateien, install.sh und systemd-Units (hub/agent/proxy)
+├── deploy/                         # Compose-Dateien, install.sh, systemd-Units und Windows-Setup (deploy/windows/)
 ├── cmd/
 │   ├── hub/                        # Hub-Binary (Control Plane + embedded Web-UI)
 │   ├── agent/                      # Agent-Binary (Docker/Podman, Backup, Telemetry, Self-Update)

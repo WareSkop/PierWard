@@ -1,6 +1,7 @@
 GO ?= /home/ingo/.local/bin/go
 NPM ?= /home/ingo/.local/bin/npm
 DOCKER ?= docker
+ISCC ?= iscc
 PATH_WITH_LOCAL := /home/ingo/.local/bin:$(PATH)
 IMAGE_PREFIX ?= ghcr.io/wareskop
 IMAGE_TAG ?= latest
@@ -8,7 +9,7 @@ PLATFORMS ?= linux/amd64,linux/arm64
 VERSION ?= $(shell cat VERSION)
 GO_BUILD_FLAGS := -trimpath -ldflags="-s -w -X pierward/internal/version.Version=$(VERSION)"
 
-.PHONY: build-ui build-hub build-agent build-proxy build build-release docker-hub docker-agent docker-all test clean
+.PHONY: build-ui build-hub build-agent build-proxy build build-release build-windows-setup docker-hub docker-agent docker-all test clean
 
 build-ui:
 	cd web && PATH="$(PATH_WITH_LOCAL)" $(NPM) run build
@@ -39,6 +40,10 @@ build-release: build-ui
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build $(GO_BUILD_FLAGS) -o bin/dist/pierward-proxy-linux-arm64 ./cmd/proxy
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build $(GO_BUILD_FLAGS) -o bin/dist/pierward-proxy-windows-amd64.exe ./cmd/proxy
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) build $(GO_BUILD_FLAGS) -o bin/dist/pierward-proxy-darwin-arm64 ./cmd/proxy
+
+build-windows-setup: build-release
+	$(ISCC) /DAppVersion=$(VERSION) /DAppNumericVersion=$(VERSION) /DBinaryPath=..\..\bin\dist\pierward-hub-windows-amd64.exe /DOutputDir=..\..\bin\dist deploy/windows/pierward-hub.iss
+	$(ISCC) /DAppVersion=$(VERSION) /DAppNumericVersion=$(VERSION) /DBinaryPath=..\..\bin\dist\pierward-proxy-windows-amd64.exe /DOutputDir=..\..\bin\dist deploy/windows/pierward-proxy.iss
 
 docker-hub:
 	$(DOCKER) buildx build --platform $(PLATFORMS) --build-arg VERSION=$(VERSION) -f Dockerfile.hub -t $(IMAGE_PREFIX)/pierward-hub:$(IMAGE_TAG) .

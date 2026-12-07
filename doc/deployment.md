@@ -8,9 +8,9 @@ This document specifies the target deployment architecture for **PierWard**, con
 
 | Component | Primary Deployment | Alternatives | Target Platforms |
 | :--- | :--- | :--- | :--- |
-| **Hub (`cmd/hub`)** | Docker/Podman container (behind TLS reverse proxy) | Static single binary (`systemd`), optional `--standalone` | `linux/amd64`, `linux/arm64` |
+| **Hub (`cmd/hub`)** | Docker/Podman container (behind TLS reverse proxy) | Static single binary (`systemd`), Windows Setup (`pierward-hub-setup-windows-amd64.exe`), optional `--standalone` | `linux/amd64`, `linux/arm64`, `windows/amd64` |
 | **Agent (`cmd/agent`)** | **Docker/Podman container** (small multi-arch image, ~30–60 MB) | Static single binary (`systemd` / `systemd --user` for Rootless Podman) | `linux/amd64`, `linux/arm64` |
-| **Proxy-Agent (`cmd/proxy`)** | **Native static single binary** (`CGO_ENABLED=0`, zero external DLLs/libs) | — | `windows/amd64`, `linux/amd64`, `linux/arm64`, `darwin/arm64` |
+| **Proxy-Agent (`cmd/proxy`)** | **Native static single binary** (`CGO_ENABLED=0`, zero external DLLs/libs) | Windows Setup (`pierward-proxy-setup-windows-amd64.exe`) | `windows/amd64`, `linux/amd64`, `linux/arm64`, `darwin/arm64` |
 
 ```mermaid
 flowchart LR
@@ -42,6 +42,11 @@ The **Hub** bundles the Go backend and compiled Svelte 5 web UI (`go:embed` in `
   - Multi-arch builds (`linux/amd64`, `linux/arm64`) via `make build-release` (`CGO_ENABLED=0`) or `make docker-hub` / `make docker-agent` in [Makefile](../Makefile).
 - **Standalone Mode (`--standalone`):**
   - Starts a local agent in the same process over an in-memory pipe transport (`protocol.NewPipePair`), ideal for single-server setups without separate agent provisioning.
+- **Windows Setup Installer (`pierward-hub-setup-windows-amd64.exe`):**
+  - Built automatically on every GitHub Release (`deploy/windows/pierward-hub.iss`), available at `https://github.com/WareSkop/PierWard/releases/latest/download/pierward-hub-setup-windows-amd64.exe`.
+  - Installs `pierward-hub.exe` into `%ProgramFiles%\PierWard\Hub`, optionally registers and starts the `PierWardHub` Windows Service, and adds a Windows Firewall rule.
+  - Supports interactive configuration as well as silent/unattended installation (`/VERYSILENT /LISTEN=:8090 /DATADIR=C:\ProgramData\PierWard\Hub /PUBLICURL=https://hub.example.org /RELEASEREPO=https://github.com/WareSkop/PierWard /LOGLEVEL=info`).
+  - On in-place upgrade, automatically stops `PierWardHub`, updates the binary, preserves `%ProgramData%\PierWard\Hub`, and restarts the service.
 
 ---
 
@@ -203,6 +208,7 @@ The **Proxy-Agent** acts as a lightweight relay in DMZs, branch offices, or isol
 - **Windows:**
   - Runs interactively or as a native **Windows Service** (`golang.org/x/sys/windows/svc`):
     `pierward-proxy.exe service install` / `pierward-proxy.exe service uninstall`.
+  - **Windows Setup Installer (`pierward-proxy-setup-windows-amd64.exe`):** Built automatically on every GitHub Release (`deploy/windows/pierward-proxy.iss`), available at `https://github.com/WareSkop/PierWard/releases/latest/download/pierward-proxy-setup-windows-amd64.exe`. Installs into `%ProgramFiles%\PierWard\Proxy`, registers/starts `PierWardProxy`, and adds a Windows Firewall rule. Supports silent installation (`/VERYSILENT /HUBURL=wss://hub.example.org/api/v1/proxy/ws /TOKEN=<token> /LISTEN=:8443 /DATADIR=C:\ProgramData\PierWard\Proxy`). On upgrade, leaving `/TOKEN` blank preserves the existing service registration and credentials.
 - **Linux:**
   - Managed via [pierward-proxy.service](../deploy/systemd/pierward-proxy.service) under an unprivileged system user.
 - **Networking & Security:**
@@ -230,7 +236,7 @@ For target hosts without internet or upstream registry access (directly or behin
 PierWard includes an end-to-end release update orchestrator driven from a single setting in the Hub UI (**Updates → PierWard System-Updates**):
 
 1. **GitHub Releases Workflow ([.github/workflows/release.yml](../.github/workflows/release.yml)):**
-   Pushing a tag (`vX.Y.Z`) automatically builds cross-platform static binaries (`linux/amd64`, `linux/arm64`, `windows/amd64`, `darwin/arm64`) with `checksums.txt` and pushes multi-arch container images to `ghcr.io/<owner>/pierward-hub` and `ghcr.io/<owner>/pierward-agent`.
+   Pushing a tag (`vX.Y.Z`) automatically builds cross-platform static binaries (`linux/amd64`, `linux/arm64`, `windows/amd64`, `darwin/arm64`), compiles the Inno Setup Windows installers (`pierward-hub-setup-windows-amd64.exe` and `pierward-proxy-setup-windows-amd64.exe`), generates `checksums.txt`, and pushes multi-arch container images to `ghcr.io/<owner>/pierward-hub` and `ghcr.io/<owner>/pierward-agent`.
 2. **Hub Repository Setting:**
    Enter only the GitHub repository URL (e.g. `https://github.com/WareSkop/PierWard`, or set `--release-repo` / `PIERWARD_RELEASE_REPO`). The Hub automatically checks GitHub Releases, compares versions across Hub, Proxies, and Agents, caches verified binaries locally, and exposes `/api/v1/system/release-assets/{name}` (including through the Proxy-Agent HTTP tunnel for air-gapped nodes).
 3. **1-Click Chain Execution (`Hub → Proxy → Agents`):**

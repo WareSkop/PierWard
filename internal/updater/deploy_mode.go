@@ -40,7 +40,8 @@ func DetectDeployModeFrom(envMode, envCID string, hasMarker bool, cgroupContent,
 		return "binary", ""
 	}
 
-	inContainer := envMode == "container" || hasMarker || containsContainerMarker(cgroupContent) || containsContainerMarker(mountinfoContent)
+	mountCID := mountinfoContainerID(mountinfoContent)
+	inContainer := envMode == "container" || hasMarker || containsContainerMarker(cgroupContent) || mountCID != ""
 	if !inContainer {
 		return "binary", ""
 	}
@@ -48,8 +49,8 @@ func DetectDeployModeFrom(envMode, envCID string, hasMarker bool, cgroupContent,
 	if envCID != "" {
 		return "container", envCID
 	}
-	if m := mountContainerIDRe.FindStringSubmatch(mountinfoContent); len(m) == 2 {
-		return "container", m[1]
+	if mountCID != "" {
+		return "container", mountCID
 	}
 	if m := hex64Re.FindStringSubmatch(cgroupContent); len(m) == 2 {
 		return "container", m[1]
@@ -59,6 +60,23 @@ func DetectDeployModeFrom(envMode, envCID string, hasMarker bool, cgroupContent,
 		return "container", hostname
 	}
 	return "container", ""
+}
+
+func mountinfoContainerID(mountinfoContent string) string {
+	for _, line := range strings.Split(mountinfoContent, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		mountPoint := fields[4]
+		if mountPoint != "/etc/hostname" && mountPoint != "/etc/hosts" && mountPoint != "/etc/resolv.conf" {
+			continue
+		}
+		if m := mountContainerIDRe.FindStringSubmatch(fields[3]); len(m) == 2 {
+			return m[1]
+		}
+	}
+	return ""
 }
 
 func containsContainerMarker(s string) bool {

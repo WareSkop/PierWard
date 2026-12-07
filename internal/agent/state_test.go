@@ -82,6 +82,14 @@ func TestDetectDeployMode(t *testing.T) {
 			wantCID:  "",
 		},
 		{
+			name:      "linux systemd host with docker installed",
+			cgroup:    "0::/system.slice/pierward-hub.service\n",
+			mountinfo: "120 25 259:2 / /var/lib/docker/overlay2/abc/merged rw\n121 25 0:4 / /run/docker/netns/default rw\n",
+			hostname:  "dockertest",
+			wantMode:  "binary",
+			wantCID:   "",
+		},
+		{
 			name:      "dockerenv with cgroup 64-hex id",
 			hasMarker: true,
 			cgroup:    "0::/system.slice/docker-" + id64 + ".scope\n",
