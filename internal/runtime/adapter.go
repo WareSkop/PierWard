@@ -38,3 +38,20 @@ type RuntimeAdapter interface {
 	ListHostInterfaces(ctx context.Context) ([]HostInterface, error)
 	RenderEffectiveCompose(ctx context.Context, stackName string) (string, error)
 }
+
+// StreamingDeployer is an optional RuntimeAdapter extension that streams compose output line by line.
+type StreamingDeployer interface {
+	DeployStackStream(ctx context.Context, req DeployStackRequest, onLine func(line string)) (DeployStackResult, error)
+	StopStackStream(ctx context.Context, stackName string, timeout time.Duration, onLine func(line string)) error
+}
+
+// ExecSession represents an attached interactive TTY exec session inside a container.
+type ExecSession interface {
+	io.ReadWriteCloser
+	Resize(ctx context.Context, rows, cols int) error
+}
+
+// InteractiveExecAdapter is an optional RuntimeAdapter extension for interactive container shells.
+type InteractiveExecAdapter interface {
+	ExecInteractive(ctx context.Context, containerID string, cmd []string, rows, cols int) (ExecSession, error)
+}

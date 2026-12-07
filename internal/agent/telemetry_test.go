@@ -128,3 +128,74 @@ func TestAgentTelemetryOfflineBufferingAndDrain(t *testing.T) {
 		t.Fatalf("unexpected collected metrics: count=%d load1=%.2f containers=%d", gotMetrics, gotHostLoad1, gotContainers)
 	}
 }
+
+func TestAgentBackgroundLogCollector(t *testing.T) {
+	mock := runtime.NewMockAdapter()
+	_, err := mock.DeployStack(context.Background(), runtime.DeployStackRequest{
+		StackName:   "web",
+		ComposeYAML: "services:\n  app:\n    image: nginx:alpine\n",
+	})
+	if err != nil {
+		t.Fatalf("DeployStack: %v", err)
+	}
+
+	ag := New(Config{
+		AgentID:             "agent-log-1",
+		AgentName:           "log-node",
+		Token:               "tok",
+		Adapter:             mock,
+		TelemetryInterval:   5 * time.Second,
+		LogDiscoverInterval: 50 * time.Millisecond,
+		LogFlushInterval:    50 * time.Millisecond,
+	})
+
+	aTr, hTr := protocol.NewPipePair(64)
+	defer aTr.Close()
+	defer hTr.Close()
+
+	var mu sync.Mutex
+	var collected []protocol.LogBatchEntry
+
+	hDisp := protocol.NewDispatcher("hub", hTr)
+	hDisp.Handle(protocol.TypeAgentHello, func(context.Context, protocol.Envelope) (any, error) {
+		return protocol.AgentWelcomePayload{
+			AgentID:             "agent-log-1",
+			HeartbeatIntervalMs: 60000,
+		}, nil
+	})
+	hDisp.Handle(protocol.TypeLogsBatch, func(_ context.Context, env protocol.Envelope) (any, error) {
+		var p protocol.LogsBatchPayload
+		if err := protocol.DecodePayload(env, &p); err == nil {
+			mu.Lock()
+			collected = append(collected, p.Entries...)
+			mu.Unlock()
+		}
+		return nil, nil
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() { _ = hDisp.Run(ctx) }()
+	go func() { _ = ag.RunWithTransport(ctx, aTr) }()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(collected)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(collected) == 0 {
+		t.Fatalf("expected background log collector to ship at least one log entry")
+	}
+	if collected[0].StackName != "web" || collected[0].ContainerName == "" || collected[0].Line == "" {
+		t.Fatalf("unexpected log entry: %+v", collected[0])
+	}
+}

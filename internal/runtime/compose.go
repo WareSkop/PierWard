@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -82,17 +83,107 @@ func (a *LocalAdapter) composeArgs(dir string, extra ...string) []string {
 }
 
 func (a *LocalAdapter) runCompose(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, a.composeBin, args...)
+	return a.runComposeStream(ctx, dir, nil, args...)
+}
+
+func splitComposeLines(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	for i, b := range data {
+		if b == '\n' || b == '\r' {
+			return i + 1, data[:i], nil
+		}
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
+func (a *LocalAdapter) runComposeStream(ctx context.Context, dir string, onLine func(string), args ...string) (string, error) {
+	effectiveArgs := make([]string, 0, len(args)+2)
+	if a.kind == RuntimeDocker && len(args) > 0 && args[0] == a.composeSub {
+		effectiveArgs = append(effectiveArgs, args[0], "--progress", "plain")
+		effectiveArgs = append(effectiveArgs, args[1:]...)
+	} else {
+		effectiveArgs = append(effectiveArgs, args...)
+	}
+
+	cmd := exec.CommandContext(ctx, a.composeBin, effectiveArgs...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "DOCKER_HOST=unix://"+a.socketPath)
+	cmd.Env = append(os.Environ(), "DOCKER_HOST=unix://"+a.socketPath, "COMPOSE_ANSI=never")
+
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+
 	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		scanner := bufio.NewScanner(pr)
+		scanner.Buffer(make([]byte, 0, 16*1024), 512*1024)
+		scanner.Split(splitComposeLines)
+		for scanner.Scan() {
+			line := strings.TrimRight(scanner.Text(), " \t\r\n")
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			out.WriteString(line)
+			out.WriteByte('\n')
+			if onLine != nil {
+				onLine(line)
+			}
+		}
+	}()
+
 	err := cmd.Run()
+	_ = pw.Close()
+	<-doneCh
+	_ = pr.Close()
+
 	if err != nil {
-		return out.String(), fmt.Errorf("%s %s failed: %w: %s", a.composeBin, strings.Join(args, " "), err, strings.TrimSpace(out.String()))
+		return out.String(), fmt.Errorf("%s %s failed: %w: %s", a.composeBin, strings.Join(effectiveArgs, " "), err, strings.TrimSpace(out.String()))
 	}
 	return out.String(), nil
+}
+
+func normalizeComposeProject(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func containerMatchesStack(c ContainerInfo, stackName, stacksDir string) bool {
+	if stackName == "" {
+		return false
+	}
+	if c.Stack == stackName || strings.EqualFold(c.Stack, stackName) {
+		return true
+	}
+	if normStack := normalizeComposeProject(stackName); normStack != "" {
+		if normC := normalizeComposeProject(c.Stack); normC != "" && normC == normStack {
+			return true
+		}
+	}
+	if c.WorkingDir != "" && stacksDir != "" {
+		expectedDir := filepath.Clean(filepath.Join(stacksDir, stackName))
+		if filepath.Clean(c.WorkingDir) == expectedDir {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *LocalAdapter) ListStacks(ctx context.Context) ([]StackSummary, error) {
@@ -101,12 +192,6 @@ func (a *LocalAdapter) ListStacks(ctx context.Context) ([]StackSummary, error) {
 		return nil, err
 	}
 	containers, _ := a.client.ListContainers(ctx, true)
-	byStack := make(map[string][]ContainerInfo)
-	for _, c := range containers {
-		if c.Stack != "" {
-			byStack[c.Stack] = append(byStack[c.Stack], c)
-		}
-	}
 
 	out := make([]StackSummary, 0, len(entries))
 	for _, entry := range entries {
@@ -117,7 +202,12 @@ func (a *LocalAdapter) ListStacks(ctx context.Context) ([]StackSummary, error) {
 		if _, err := os.Stat(filepath.Join(dir, "compose.yaml")); err != nil {
 			continue
 		}
-		cs := byStack[entry.Name()]
+		var cs []ContainerInfo
+		for _, c := range containers {
+			if containerMatchesStack(c, entry.Name(), a.stacksDir) {
+				cs = append(cs, c)
+			}
+		}
 		running := 0
 		for _, c := range cs {
 			if c.State == "running" {
@@ -143,6 +233,10 @@ func (a *LocalAdapter) ListStacks(ctx context.Context) ([]StackSummary, error) {
 }
 
 func (a *LocalAdapter) DeployStack(ctx context.Context, req DeployStackRequest) (DeployStackResult, error) {
+	return a.DeployStackStream(ctx, req, nil)
+}
+
+func (a *LocalAdapter) DeployStackStream(ctx context.Context, req DeployStackRequest, onLine func(string)) (DeployStackResult, error) {
 	start := time.Now()
 	dir, err := a.stackDir(req.StackName)
 	if err != nil {
@@ -175,13 +269,13 @@ func (a *LocalAdapter) DeployStack(ctx context.Context, req DeployStackRequest) 
 
 	var combined bytes.Buffer
 	if req.PullBeforeUp {
-		out, err := a.runCompose(ctx, dir, a.composeArgs(dir, "pull")...)
+		out, err := a.runComposeStream(ctx, dir, onLine, a.composeArgs(dir, "pull")...)
 		combined.WriteString(out)
 		if err != nil {
 			return DeployStackResult{StackName: req.StackName, Output: combined.String()}, err
 		}
 	}
-	out, err := a.runCompose(ctx, dir, a.composeArgs(dir, "up", "-d", "--remove-orphans")...)
+	out, err := a.runComposeStream(ctx, dir, onLine, a.composeArgs(dir, "up", "-d", "--remove-orphans")...)
 	combined.WriteString(out)
 	if err != nil {
 		return DeployStackResult{StackName: req.StackName, Output: combined.String()}, err
@@ -194,6 +288,10 @@ func (a *LocalAdapter) DeployStack(ctx context.Context, req DeployStackRequest) 
 }
 
 func (a *LocalAdapter) StopStack(ctx context.Context, stackName string, timeout time.Duration) error {
+	return a.StopStackStream(ctx, stackName, timeout, nil)
+}
+
+func (a *LocalAdapter) StopStackStream(ctx context.Context, stackName string, timeout time.Duration, onLine func(string)) error {
 	dir, err := a.stackDir(stackName)
 	if err != nil {
 		return err
@@ -202,7 +300,7 @@ func (a *LocalAdapter) StopStack(ctx context.Context, stackName string, timeout 
 	if timeout > 0 {
 		extra = append(extra, "-t", fmt.Sprintf("%d", int(timeout.Seconds())))
 	}
-	_, err = a.runCompose(ctx, dir, a.composeArgs(dir, extra...)...)
+	_, err = a.runComposeStream(ctx, dir, onLine, a.composeArgs(dir, extra...)...)
 	return err
 }
 
@@ -232,7 +330,7 @@ func (a *LocalAdapter) ListContainers(ctx context.Context, stackFilter string) (
 	}
 	filtered := make([]ContainerInfo, 0)
 	for _, c := range all {
-		if c.Stack == stackFilter {
+		if containerMatchesStack(c, stackFilter, a.stacksDir) {
 			filtered = append(filtered, c)
 		}
 	}
@@ -251,12 +349,16 @@ func (a *LocalAdapter) Exec(_ context.Context, _ ExecRequest) (ExecResult, error
 	return ExecResult{}, errors.New("exec not implemented in phase 1")
 }
 
+func (a *LocalAdapter) ExecInteractive(ctx context.Context, containerID string, cmd []string, rows, cols int) (ExecSession, error) {
+	return a.client.ExecInteractive(ctx, containerID, cmd, rows, cols)
+}
+
 func (a *LocalAdapter) StreamLogs(ctx context.Context, req LogStreamRequest) (io.ReadCloser, error) {
 	return a.client.StreamLogs(ctx, req)
 }
 
-func (a *LocalAdapter) ContainerStats(_ context.Context, _ string) (ContainerStatsSample, error) {
-	return ContainerStatsSample{}, errors.New("stats not implemented in phase 1")
+func (a *LocalAdapter) ContainerStats(ctx context.Context, containerID string) (ContainerStatsSample, error) {
+	return a.client.ContainerStats(ctx, containerID)
 }
 
 func (a *LocalAdapter) ListVolumes(ctx context.Context, _ string) ([]VolumeInfo, error) {
@@ -267,8 +369,8 @@ func (a *LocalAdapter) ListImages(ctx context.Context) ([]ImageInfo, error) {
 	return a.client.ListImages(ctx)
 }
 
-func (a *LocalAdapter) PullImage(_ context.Context, _ string, _ *RegistryAuth) error {
-	return errors.New("pull image not implemented in phase 1")
+func (a *LocalAdapter) PullImage(ctx context.Context, imageRef string, auth *RegistryAuth) error {
+	return a.client.PullImage(ctx, imageRef, auth)
 }
 
 func (a *LocalAdapter) LoadImage(ctx context.Context, archive io.Reader) (ImageLoadResult, error) {

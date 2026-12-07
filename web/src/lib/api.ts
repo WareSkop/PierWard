@@ -67,6 +67,17 @@ export interface ContainerInfo {
   health?: string;
 }
 
+export interface ContainerStats {
+  container_id: string;
+  container_name?: string;
+  stack_name?: string;
+  ts: string;
+  cpu_percent: number;
+  mem_usage_bytes: number;
+  mem_limit_bytes: number;
+  pids: number;
+}
+
 export interface NetworkRecord {
   id: string;
   name: string;
@@ -476,7 +487,10 @@ export const api = {
     }),
 
   listStacks: () => req<{ stacks: Stack[] }>('/api/v1/stacks'),
-  getStack: (id: string) => req<{ stack: Stack; containers: ContainerInfo[] }>(`/api/v1/stacks/${encodeURIComponent(id)}`),
+  getStack: (id: string) =>
+    req<{ stack: Stack; containers: ContainerInfo[]; container_stats?: Record<string, ContainerStats> }>(
+      `/api/v1/stacks/${encodeURIComponent(id)}`,
+    ),
   createStack: (payload: {
     name: string;
     agent_id: string;

@@ -3,7 +3,9 @@ package agent
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand"
 	"net/http"
@@ -38,9 +40,11 @@ type Config struct {
 	Adapter            runtime.RuntimeAdapter
 	BackupRunner       *backup.ResticRunner
 	RegistryClient     *updater.RegistryClient
-	HealthPollInterval time.Duration
-	TelemetryInterval  time.Duration
-	OfflineBufferBytes int
+	HealthPollInterval  time.Duration
+	TelemetryInterval   time.Duration
+	LogDiscoverInterval time.Duration
+	LogFlushInterval    time.Duration
+	OfflineBufferBytes  int
 	ProcRoot           string
 	// OnTokenUpdated is called if an enrollment token is exchanged for a persistent agent token.
 	OnTokenUpdated func(newToken string)
@@ -228,6 +232,11 @@ func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) err
 				}
 			}
 		})
+		if a.cfg.Adapter != nil {
+			logging.SafeGo(slog.Default(), "agent-log-collector", func() {
+				a.runLogCollector(runCtx)
+			})
+		}
 	}
 
 	for {
@@ -260,13 +269,41 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		if err := protocol.DecodePayload(req, &p); err != nil {
 			return nil, err
 		}
-		return a.cfg.Adapter.DeployStack(ctx, runtime.DeployStackRequest{
+		deployReq := runtime.DeployStackRequest{
 			StackName:    p.StackName,
 			ComposeYAML:  p.ComposeYAML,
 			OverrideYAML: p.OverrideYAML,
 			EnvContent:   p.EnvContent,
 			PullBeforeUp: p.Pull,
-		})
+		}
+		var (
+			res runtime.DeployStackResult
+			err error
+		)
+		if sd, ok := a.cfg.Adapter.(runtime.StreamingDeployer); ok && req.StreamID != "" {
+			res, err = sd.DeployStackStream(ctx, deployReq, func(line string) {
+				env, eErr := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeStackOutput, protocol.StackOutputPayload{
+					StackName: p.StackName,
+					Stream:    "compose",
+					Line:      line,
+					Timestamp: time.Now().UTC(),
+				})
+				if eErr == nil {
+					env.StreamID = req.StreamID
+					_ = disp.Send(ctx, env)
+				}
+			})
+		} else {
+			res, err = a.cfg.Adapter.DeployStack(ctx, deployReq)
+		}
+		if err == nil {
+			logging.SafeGo(slog.Default(), "post-deploy-metrics", func() {
+				mCtx, cancel := context.WithTimeout(rootCtx, 15*time.Second)
+				defer cancel()
+				_ = a.CollectAndSendMetrics(mCtx)
+			})
+		}
+		return res, err
 	})
 
 	disp.Handle(protocol.TypeStackStop, func(ctx context.Context, req protocol.Envelope) (any, error) {
@@ -274,7 +311,23 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		if err := protocol.DecodePayload(req, &p); err != nil {
 			return nil, err
 		}
-		return map[string]any{"stopped": true}, a.cfg.Adapter.StopStack(ctx, p.StackName, time.Duration(p.TimeoutSec)*time.Second)
+		timeout := time.Duration(p.TimeoutSec) * time.Second
+		if sd, ok := a.cfg.Adapter.(runtime.StreamingDeployer); ok && req.StreamID != "" {
+			err := sd.StopStackStream(ctx, p.StackName, timeout, func(line string) {
+				env, eErr := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeStackOutput, protocol.StackOutputPayload{
+					StackName: p.StackName,
+					Stream:    "compose",
+					Line:      line,
+					Timestamp: time.Now().UTC(),
+				})
+				if eErr == nil {
+					env.StreamID = req.StreamID
+					_ = disp.Send(ctx, env)
+				}
+			})
+			return map[string]any{"stopped": err == nil}, err
+		}
+		return map[string]any{"stopped": true}, a.cfg.Adapter.StopStack(ctx, p.StackName, timeout)
 	})
 
 	disp.Handle(protocol.TypeStackRemove, func(ctx context.Context, req protocol.Envelope) (any, error) {
@@ -397,6 +450,41 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		}
 		a.mu.Unlock()
 		return map[string]any{"ok": true}, nil
+	})
+
+	disp.Handle(protocol.TypeExecStart, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ExecStartPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		execAdapter, ok := a.cfg.Adapter.(runtime.InteractiveExecAdapter)
+		if !ok {
+			return nil, fmt.Errorf("interactive exec is not supported by this runtime adapter")
+		}
+		streamID := strings.TrimSpace(req.StreamID)
+		if streamID == "" {
+			return nil, fmt.Errorf("stream_id is required for exec.start")
+		}
+		sess, err := execAdapter.ExecInteractive(ctx, p.ContainerID, p.Cmd, p.Rows, p.Cols)
+		if err != nil {
+			return nil, err
+		}
+
+		execCtx, cancel := context.WithCancel(rootCtx)
+		inCh := make(chan protocol.Envelope, 64)
+		disp.OnStream(streamID, inCh)
+
+		a.mu.Lock()
+		if old, exists := a.streams[streamID]; exists {
+			old()
+		}
+		a.streams[streamID] = cancel
+		a.mu.Unlock()
+
+		logging.SafeGo(slog.Default(), "agent-exec-"+streamID, func() {
+			a.pumpExec(execCtx, cancel, disp, streamID, sess, inCh)
+		})
+		return map[string]string{"stream_id": streamID}, nil
 	})
 
 	disp.Handle(protocol.TypeBackupTest, func(ctx context.Context, req protocol.Envelope) (any, error) {
@@ -662,6 +750,81 @@ func (a *Agent) pumpLogs(ctx context.Context, disp *protocol.Dispatcher, streamI
 		env.StreamID = streamID
 		if err := disp.Send(ctx, env); err != nil {
 			return
+		}
+	}
+}
+
+func (a *Agent) pumpExec(ctx context.Context, cancel context.CancelFunc, disp *protocol.Dispatcher, streamID string, sess runtime.ExecSession, inCh <-chan protocol.Envelope) {
+	defer func() {
+		cancel()
+		_ = sess.Close()
+		disp.OffStream(streamID)
+		a.mu.Lock()
+		delete(a.streams, streamID)
+		a.mu.Unlock()
+	}()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer cancel()
+		buf := make([]byte, 4096)
+		for {
+			n, err := sess.Read(buf)
+			if n > 0 {
+				env, eErr := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeExecOutput, protocol.ExecOutputPayload{
+					Data: string(buf[:n]),
+				})
+				if eErr == nil {
+					env.StreamID = streamID
+					if sErr := disp.Send(ctx, env); sErr != nil {
+						return
+					}
+				}
+			}
+			if err != nil {
+				outPayload := protocol.ExecOutputPayload{Closed: true}
+				if ctx.Err() == nil && !errors.Is(err, io.EOF) {
+					outPayload.Error = err.Error()
+				}
+				if env, eErr := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeExecOutput, outPayload); eErr == nil {
+					env.StreamID = streamID
+					_ = disp.Send(context.Background(), env)
+				}
+				return
+			}
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			_ = sess.Close()
+			wg.Wait()
+			return
+		case env, ok := <-inCh:
+			if !ok {
+				_ = sess.Close()
+				wg.Wait()
+				return
+			}
+			switch env.Type {
+			case protocol.TypeExecInput:
+				var p protocol.ExecInputPayload
+				if err := protocol.DecodePayload(env, &p); err == nil && p.Data != "" {
+					if _, wErr := sess.Write([]byte(p.Data)); wErr != nil {
+						cancel()
+					}
+				}
+			case protocol.TypeExecResize:
+				var p protocol.ExecResizePayload
+				if err := protocol.DecodePayload(env, &p); err == nil {
+					_ = sess.Resize(ctx, p.Rows, p.Cols)
+				}
+			case protocol.TypeExecClose:
+				cancel()
+			}
 		}
 	}
 }

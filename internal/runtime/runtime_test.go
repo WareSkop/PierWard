@@ -185,3 +185,114 @@ func TestDiscoverSocketAndSocketClient(t *testing.T) {
 		t.Fatalf("RemoveImage failed: %v", err)
 	}
 }
+
+func TestContainerMatchesStack(t *testing.T) {
+	stacksDir := "/opt/pierward/stacks"
+	if !containerMatchesStack(ContainerInfo{Stack: "MyApp"}, "myapp", stacksDir) {
+		t.Fatalf("expected case-insensitive match")
+	}
+	if !containerMatchesStack(ContainerInfo{Stack: "myapp-1"}, "My.App-1", stacksDir) {
+		t.Fatalf("expected normalized compose project match")
+	}
+	if !containerMatchesStack(ContainerInfo{Stack: "custom", WorkingDir: "/opt/pierward/stacks/myapp/"}, "myapp", stacksDir) {
+		t.Fatalf("expected working_dir fallback match")
+	}
+	if containerMatchesStack(ContainerInfo{Stack: "other", WorkingDir: "/opt/pierward/stacks/other"}, "myapp", stacksDir) {
+		t.Fatalf("did not expect unrelated container to match")
+	}
+}
+
+func TestSocketClientContainerStats(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "stats.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/containers/c1/stats", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"read":"2026-12-07T21:00:00Z",
+			"cpu_stats":{"cpu_usage":{"total_usage":300000000,"percpu_usage":[150000000,150000000]},"system_cpu_usage":1000000000,"online_cpus":2},
+			"precpu_stats":{"cpu_usage":{"total_usage":100000000},"system_cpu_usage":0},
+			"memory_stats":{"usage":104857600,"limit":536870912,"stats":{"inactive_file":4194304}},
+			"networks":{"eth0":{"rx_bytes":1200,"tx_bytes":800}},
+			"blkio_stats":{"io_service_bytes_recursive":[{"op":"Read","value":4096},{"op":"Write","value":2048}]},
+			"pids_stats":{"current":12}
+		}`))
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	client := NewSocketClient(sock)
+	sample, err := client.ContainerStats(context.Background(), "c1")
+	if err != nil {
+		t.Fatalf("ContainerStats failed: %v", err)
+	}
+	// (200M / 1000M) * 2 * 100 = 40.0%
+	if sample.CPUPercent < 39.9 || sample.CPUPercent > 40.1 {
+		t.Fatalf("unexpected CPUPercent: %.2f", sample.CPUPercent)
+	}
+	if sample.MemUsageBytes != 100663296 || sample.MemLimitBytes != 536870912 {
+		t.Fatalf("unexpected memory stats: usage=%d limit=%d", sample.MemUsageBytes, sample.MemLimitBytes)
+	}
+	if sample.NetRxBytes != 1200 || sample.NetTxBytes != 800 || sample.BlkReadBytes != 4096 || sample.BlkWriteBytes != 2048 || sample.PIDs != 12 {
+		t.Fatalf("unexpected io/pids stats: %+v", sample)
+	}
+}
+
+func TestSocketClientPullImage(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "pull.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	var gotAuthHeader string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/images/create", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		gotAuthHeader = r.Header.Get("X-Registry-Auth")
+		img := r.URL.Query().Get("fromImage")
+		switch img {
+		case "ghcr.io/wareskop/pierward-agent:0.2.6":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"Pulling from wareskop/pierward-agent","id":"0.2.6"}` + "\n" + `{"status":"Status: Downloaded newer image"}` + "\n"))
+		case "ghcr.io/wareskop/fail:bad":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"errorDetail":{"message":"manifest unknown"}}` + "\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+		}
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	client := NewSocketClient(sock)
+	if err := client.PullImage(context.Background(), "ghcr.io/wareskop/pierward-agent:0.2.6", &RegistryAuth{
+		Username: "alice",
+		Password: "secret",
+	}); err != nil {
+		t.Fatalf("PullImage failed: %v", err)
+	}
+	if gotAuthHeader == "" {
+		t.Fatalf("expected X-Registry-Auth header to be set")
+	}
+
+	if err := client.PullImage(context.Background(), "ghcr.io/wareskop/fail:bad", nil); err == nil || !strings.Contains(err.Error(), "manifest unknown") {
+		t.Fatalf("expected manifest unknown error, got: %v", err)
+	}
+
+	if err := client.PullImage(context.Background(), "ghcr.io/wareskop/missing:1.0", nil); err == nil {
+		t.Fatalf("expected error on 404 from /images/create")
+	}
+}

@@ -54,15 +54,16 @@ type DeployStackResult struct {
 }
 
 type ContainerInfo struct {
-	ID      string            `json:"id"`
-	Name    string            `json:"name"`
-	Image   string            `json:"image"`
-	Stack   string            `json:"stack,omitempty"`
-	Service string            `json:"service,omitempty"`
-	State   string            `json:"state"`
-	Status  string            `json:"status"`
-	Health  string            `json:"health,omitempty"`
-	Ports   []HostPortBinding `json:"ports,omitempty"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Image      string            `json:"image"`
+	Stack      string            `json:"stack,omitempty"`
+	Service    string            `json:"service,omitempty"`
+	WorkingDir string            `json:"working_dir,omitempty"`
+	State      string            `json:"state"`
+	Status     string            `json:"status"`
+	Health     string            `json:"health,omitempty"`
+	Ports      []HostPortBinding `json:"ports,omitempty"`
 }
 
 type MountInfo struct {
@@ -117,6 +118,7 @@ type LogStreamRequest struct {
 	Follow      bool   `json:"follow"`
 	Timestamps  bool   `json:"timestamps"`
 	Tail        int    `json:"tail,omitempty"`
+	Since       string `json:"since,omitempty"`
 }
 
 type ContainerStatsSample struct {

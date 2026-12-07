@@ -1871,6 +1871,48 @@ func (s *Store) LatestTelemetrySnapshots(ctx context.Context) ([]telemetry.Prome
 	return hosts, containers, rows.Err()
 }
 
+type ContainerMetricSnapshot struct {
+	ContainerID   string  `json:"container_id"`
+	ContainerName string  `json:"container_name"`
+	StackName     string  `json:"stack_name,omitempty"`
+	Timestamp     string  `json:"ts"`
+	CPUPercent    float64 `json:"cpu_percent"`
+	MemUsageBytes int64   `json:"mem_usage_bytes"`
+	MemLimitBytes int64   `json:"mem_limit_bytes"`
+	PIDs          int64   `json:"pids"`
+}
+
+func (s *Store) LatestContainerMetricsForAgent(ctx context.Context, agentID string) (map[string]ContainerMetricSnapshot, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.target_id, m.container_name, m.stack_name, m.ts,
+		       m.cpu_percent, m.mem_used_bytes, m.mem_total_bytes, m.pids
+		FROM metric_samples_raw m
+		INNER JOIN (
+			SELECT target_id, MAX(id) AS max_id
+			FROM metric_samples_raw
+			WHERE agent_id = ? AND scope = 'container'
+			GROUP BY target_id
+		) latest ON m.id = latest.max_id
+	`, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[string]ContainerMetricSnapshot)
+	for rows.Next() {
+		var snap ContainerMetricSnapshot
+		if err := rows.Scan(
+			&snap.ContainerID, &snap.ContainerName, &snap.StackName, &snap.Timestamp,
+			&snap.CPUPercent, &snap.MemUsageBytes, &snap.MemLimitBytes, &snap.PIDs,
+		); err != nil {
+			return nil, err
+		}
+		out[snap.ContainerID] = snap
+	}
+	return out, rows.Err()
+}
+
 // ListLogRetentionPolicies returns all saved per-agent log retention policies plus "*" default.
 func (s *Store) ListLogRetentionPolicies(ctx context.Context) ([]telemetry.RetentionPolicy, error) {
 	rows, err := s.db.QueryContext(ctx, `

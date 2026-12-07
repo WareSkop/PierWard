@@ -35,7 +35,6 @@ build-release: build-ui
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build $(GO_BUILD_FLAGS) -o bin/dist/pierward-hub-windows-amd64.exe ./cmd/hub
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(GO_BUILD_FLAGS) -o bin/dist/pierward-agent-linux-amd64 ./cmd/agent
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build $(GO_BUILD_FLAGS) -o bin/dist/pierward-agent-linux-arm64 ./cmd/agent
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build $(GO_BUILD_FLAGS) -o bin/dist/pierward-agent-windows-amd64.exe ./cmd/agent
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(GO_BUILD_FLAGS) -o bin/dist/pierward-proxy-linux-amd64 ./cmd/proxy
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build $(GO_BUILD_FLAGS) -o bin/dist/pierward-proxy-linux-arm64 ./cmd/proxy
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build $(GO_BUILD_FLAGS) -o bin/dist/pierward-proxy-windows-amd64.exe ./cmd/proxy

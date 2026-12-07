@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -293,6 +294,8 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	// UI WebSockets
 	mux.HandleFunc("GET /api/v1/ws/events", s.requireAuth(s.handleUIEventsWS))
 	mux.HandleFunc("GET /api/v1/ws/logs/{agentId}/{containerId}", s.requireAuth(s.handleUILogsWS))
+	mux.HandleFunc("GET /api/v1/ws/stacks/{id}/action", s.requireAuth(s.handleUIStackActionWS))
+	mux.HandleFunc("GET /api/v1/ws/exec/{agentId}/{containerId}", s.requireAuth(s.handleUIExecWS))
 
 	// OCI v2 Pull-Through Registry Proxy (read-only)
 	mux.HandleFunc("/v2/", s.handleRegistryV2)
@@ -925,7 +928,12 @@ func (s *Server) handleGetStack(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		_ = s.agents.CallAgent(callCtx, st.AgentID, protocol.TypeContainerList, protocol.ContainerListPayload{StackName: st.Name}, &containers)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"stack": st, "containers": containers})
+	stats, _ := s.store.LatestContainerMetricsForAgent(r.Context(), st.AgentID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stack":           st,
+		"containers":      containers,
+		"container_stats": stats,
+	})
 }
 
 func (s *Server) handleUpdateStack(w http.ResponseWriter, r *http.Request) {
@@ -1460,6 +1468,285 @@ func (s *Server) handleUILogsWS(w http.ResponseWriter, r *http.Request) {
 				"stream": line.Stream,
 				"line":   line.Line,
 			}); err != nil {
+				return
+			}
+		}
+	}
+}
+
+type stackActionEnsureErr struct {
+	code string
+	err  error
+}
+
+func (s *Server) ensureStackIPAMNetworks(ctx context.Context, st StackRecord, ag AgentRecord, onStatus func(string)) *stackActionEnsureErr {
+	ensuredNets := make(map[string]bool)
+	for _, alloc := range st.Allocations {
+		if ensuredNets[alloc.NetworkID] {
+			continue
+		}
+		netRec, nErr := s.store.GetNetwork(ctx, alloc.NetworkID)
+		if nErr != nil {
+			return &stackActionEnsureErr{code: "NETWORK_NOT_FOUND", err: nErr}
+		}
+		if (netRec.Driver == "macvlan" || netRec.Driver == "ipvlan") && ag.Rootless {
+			return &stackActionEnsureErr{
+				code: "ROOTLESS_INCOMPATIBLE",
+				err:  fmt.Errorf("Netzwerk %q (%s) erfordert Rootful Docker/Podman, Agent %q läuft aber rootless.", netRec.Name, netRec.Driver, ag.Name),
+			}
+		}
+		parentIface := netRec.AgentBindings[st.AgentID]
+		if (netRec.Driver == "macvlan" || netRec.Driver == "ipvlan") && parentIface == "" {
+			return &stackActionEnsureErr{
+				code: "MISSING_INTERFACE_BINDING",
+				err:  fmt.Errorf("Für Netzwerk %q fehlt das Host-Interface-Binding für Agent %q.", netRec.Name, ag.Name),
+			}
+		}
+		if onStatus != nil {
+			onStatus(fmt.Sprintf("Stelle IPAM-Netzwerk %q (%s) sicher...", netRec.Name, netRec.Driver))
+		}
+		var netRes map[string]any
+		if err := s.agents.CallAgent(ctx, st.AgentID, protocol.TypeNetworkEnsure, protocol.NetworkEnsurePayload{
+			Name:            netRec.Name,
+			Driver:          netRec.Driver,
+			IPvLANMode:      netRec.IPvLANMode,
+			Subnet:          netRec.Subnet,
+			Gateway:         netRec.Gateway,
+			IPRange:         netRec.IPRange,
+			ParentInterface: parentIface,
+			VLANID:          netRec.VLANID,
+			Internal:        netRec.Internal,
+		}, &netRes); err != nil {
+			return &stackActionEnsureErr{code: "NETWORK_ENSURE_FAILED", err: err}
+		}
+		ensuredNets[alloc.NetworkID] = true
+	}
+	return nil
+}
+
+func (s *Server) handleUIStackActionWS(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	action := strings.TrimSpace(r.URL.Query().Get("action"))
+	if action == "" {
+		action = "deploy"
+	}
+	pull := r.URL.Query().Get("pull") == "true"
+	actor := "system"
+	if u := userFromContext(r); u.Username != "" {
+		actor = u.Username
+	}
+
+	conn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	var writeMu sync.Mutex
+	sendJSON := func(v any) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.WriteJSON(v)
+	}
+	sendDone := func(ok bool, st *StackRecord, errMsg string, durationMs int64) {
+		sendJSON(map[string]any{
+			"type":        "done",
+			"ok":          ok,
+			"stack":       st,
+			"error":       errMsg,
+			"duration_ms": durationMs,
+		})
+	}
+	sendLine := func(line string) {
+		sendJSON(map[string]any{
+			"type": "output",
+			"ts":   time.Now().UTC().Format("15:04:05"),
+			"line": line,
+		})
+	}
+
+	if action != "deploy" && action != "stop" && action != "restart" {
+		sendDone(false, nil, fmt.Sprintf("Unbekannte Aktion: %s", action), 0)
+		return
+	}
+
+	st, err := s.store.GetStack(r.Context(), id)
+	if err != nil {
+		sendDone(false, nil, "Stack nicht gefunden", 0)
+		return
+	}
+	ag, err := s.store.GetAgent(r.Context(), st.AgentID)
+	if err != nil {
+		sendDone(false, nil, err.Error(), 0)
+		return
+	}
+
+	opCtx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+
+	// Detect browser disconnect
+	go func() {
+		for {
+			if _, _, rErr := conn.ReadMessage(); rErr != nil {
+				cancel()
+				return
+			}
+		}
+	}()
+
+	onOutput := func(p protocol.StackOutputPayload) {
+		ts := p.Timestamp
+		if ts.IsZero() {
+			ts = time.Now().UTC()
+		}
+		sendJSON(map[string]any{
+			"type": "output",
+			"ts":   ts.Format("15:04:05"),
+			"line": p.Line,
+		})
+	}
+
+	switch action {
+	case "stop":
+		sendJSON(map[string]any{"type": "status", "message": fmt.Sprintf("Stoppe Stack %q...", st.Name)})
+		var stopRes map[string]any
+		if err := s.agents.CallAgentWithOutput(opCtx, st.AgentID, protocol.TypeStackStop, protocol.StackStopPayload{
+			StackName:  st.Name,
+			TimeoutSec: 15,
+		}, &stopRes, onOutput); err != nil {
+			sendDone(false, nil, err.Error(), 0)
+			return
+		}
+		_ = s.store.UpdateStackDeploymentState(r.Context(), st.ID, "stopped", st.LastDeployedAt)
+		s.agents.Broadcast("stack.status", map[string]any{"stack_id": st.ID, "state": "stopped"})
+		updated, _ := s.store.GetStack(r.Context(), st.ID)
+		sendDone(true, &updated, "", 0)
+
+	case "deploy", "restart":
+		if err := s.decryptStackEnv(&st); err != nil {
+			sendDone(false, nil, err.Error(), 0)
+			return
+		}
+		if action == "restart" {
+			sendJSON(map[string]any{"type": "status", "message": fmt.Sprintf("Stoppe Stack %q vor Neustart...", st.Name)})
+			var stopRes map[string]any
+			_ = s.agents.CallAgentWithOutput(opCtx, st.AgentID, protocol.TypeStackStop, protocol.StackStopPayload{
+				StackName:  st.Name,
+				TimeoutSec: 10,
+			}, &stopRes, onOutput)
+		}
+		if eErr := s.ensureStackIPAMNetworks(opCtx, st, ag, sendLine); eErr != nil {
+			sendDone(false, nil, eErr.err.Error(), 0)
+			return
+		}
+		if pull {
+			sendJSON(map[string]any{"type": "status", "message": fmt.Sprintf("Lade Images für %q herunter und deploye Stack...", st.Name)})
+		} else {
+			sendJSON(map[string]any{"type": "status", "message": fmt.Sprintf("Deploye Stack %q...", st.Name)})
+		}
+		var result runtime.DeployStackResult
+		if err := s.agents.CallAgentWithOutput(opCtx, st.AgentID, protocol.TypeStackDeploy, protocol.StackDeployPayload{
+			StackName:    st.Name,
+			ComposeYAML:  st.ComposeYAML,
+			OverrideYAML: st.OverrideYAML,
+			EnvContent:   st.EnvPlaintext,
+			Pull:         pull,
+		}, &result, onOutput); err != nil {
+			_ = s.store.UpdateStackDeploymentState(r.Context(), st.ID, "error", st.LastDeployedAt)
+			sendDone(false, nil, err.Error(), 0)
+			return
+		}
+		nowStr := time.Now().UTC().Format(time.RFC3339)
+		_ = s.store.UpdateStackDeploymentState(r.Context(), st.ID, "running", nowStr)
+		s.agents.Broadcast("stack.status", map[string]any{"stack_id": st.ID, "state": "running"})
+		s.store.RecordAudit(r.Context(), actor, "stack."+action, st.Name, nil)
+		updated, _ := s.store.GetStack(r.Context(), st.ID)
+		sendDone(true, &updated, "", result.DurationMs)
+	}
+}
+
+func (s *Server) handleUIExecWS(w http.ResponseWriter, r *http.Request) {
+	agentID := r.PathValue("agentId")
+	containerID := r.PathValue("containerId")
+	q := r.URL.Query()
+	shell := strings.TrimSpace(q.Get("shell"))
+	rows, _ := strconv.Atoi(q.Get("rows"))
+	cols, _ := strconv.Atoi(q.Get("cols"))
+	if rows <= 0 {
+		rows = 24
+	}
+	if cols <= 0 {
+		cols = 80
+	}
+
+	var cmd []string
+	switch shell {
+	case "bash", "/bin/bash":
+		cmd = []string{"/bin/bash"}
+	case "sh", "/bin/sh":
+		cmd = []string{"/bin/sh"}
+	}
+
+	conn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	outCh, sendInput, resize, cleanup, err := s.agents.OpenContainerExec(r.Context(), agentID, containerID, cmd, rows, cols)
+	if err != nil {
+		_ = conn.WriteJSON(map[string]any{"type": "error", "error": err.Error()})
+		return
+	}
+	defer cleanup()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			var msg struct {
+				Type string `json:"type"`
+				Data string `json:"data"`
+				Rows int    `json:"rows"`
+				Cols int    `json:"cols"`
+			}
+			if err := conn.ReadJSON(&msg); err != nil {
+				return
+			}
+			switch msg.Type {
+			case "input":
+				if msg.Data != "" {
+					_ = sendInput(msg.Data)
+				}
+			case "resize":
+				if msg.Rows > 0 && msg.Cols > 0 {
+					_ = resize(msg.Rows, msg.Cols)
+				}
+			}
+		}
+	}()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-r.Context().Done():
+			return
+		case out, ok := <-outCh:
+			if !ok {
+				_ = conn.WriteJSON(map[string]any{"type": "closed"})
+				return
+			}
+			if out.Data != "" {
+				if err := conn.WriteJSON(map[string]any{"type": "output", "data": out.Data}); err != nil {
+					return
+				}
+			}
+			if out.Error != "" {
+				_ = conn.WriteJSON(map[string]any{"type": "error", "error": out.Error})
+			}
+			if out.Closed {
+				_ = conn.WriteJSON(map[string]any{"type": "closed"})
 				return
 			}
 		}

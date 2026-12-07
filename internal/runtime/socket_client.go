@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -122,6 +123,10 @@ func (c *SocketClient) ListContainers(ctx context.Context, all bool) ([]Containe
 		if service == "" {
 			service = rc.Labels["io.podman.compose.service"]
 		}
+		workingDir := rc.Labels["com.docker.compose.project.working_dir"]
+		if workingDir == "" {
+			workingDir = rc.Labels["io.podman.compose.project.working_dir"]
+		}
 		ports := make([]HostPortBinding, 0, len(rc.Ports))
 		for _, p := range rc.Ports {
 			if p.PublicPort > 0 {
@@ -135,14 +140,15 @@ func (c *SocketClient) ListContainers(ctx context.Context, all bool) ([]Containe
 			}
 		}
 		out = append(out, ContainerInfo{
-			ID:      rc.ID,
-			Name:    name,
-			Image:   rc.Image,
-			Stack:   stack,
-			Service: service,
-			State:   strings.ToLower(rc.State),
-			Status:  rc.Status,
-			Ports:   ports,
+			ID:         rc.ID,
+			Name:       name,
+			Image:      rc.Image,
+			Stack:      stack,
+			Service:    service,
+			WorkingDir: workingDir,
+			State:      strings.ToLower(rc.State),
+			Status:     rc.Status,
+			Ports:      ports,
 		})
 	}
 	return out, nil
@@ -225,6 +231,9 @@ func (c *SocketClient) StreamLogs(ctx context.Context, req LogStreamRequest) (io
 	}
 	if req.Tail > 0 {
 		q.Set("tail", fmt.Sprintf("%d", req.Tail))
+	}
+	if req.Since != "" {
+		q.Set("since", req.Since)
 	}
 	path := fmt.Sprintf("/containers/%s/logs?%s", url.PathEscape(req.ContainerID), q.Encode())
 	resp, err := c.do(ctx, http.MethodGet, path, nil)
@@ -494,4 +503,286 @@ func (c *SocketClient) RemoveImage(ctx context.Context, imageID string, force bo
 		path += "?force=1"
 	}
 	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+func (c *SocketClient) PullImage(ctx context.Context, imageRef string, auth *RegistryAuth) error {
+	imageRef = strings.TrimSpace(imageRef)
+	if imageRef == "" {
+		return errors.New("imageRef is required")
+	}
+
+	endpoint := "http://unix/images/create?fromImage=" + url.QueryEscape(imageRef)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	if auth != nil {
+		authMap := map[string]string{}
+		if auth.Username != "" {
+			authMap["username"] = auth.Username
+		}
+		if auth.Password != "" {
+			authMap["password"] = auth.Password
+		}
+		if auth.Token != "" {
+			authMap["identitytoken"] = auth.Token
+		}
+		if len(authMap) > 0 {
+			if raw, mErr := json.Marshal(authMap); mErr == nil {
+				req.Header.Set("X-Registry-Auth", base64.StdEncoding.EncodeToString(raw))
+			}
+		}
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("engine api POST /images/create failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 16*1024), 512*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var ev struct {
+			Error       string `json:"error"`
+			ErrorDetail *struct {
+				Message string `json:"message"`
+			} `json:"errorDetail"`
+		}
+		if jErr := json.Unmarshal([]byte(line), &ev); jErr != nil {
+			continue
+		}
+		if ev.ErrorDetail != nil && strings.TrimSpace(ev.ErrorDetail.Message) != "" {
+			return errors.New(strings.TrimSpace(ev.ErrorDetail.Message))
+		}
+		if strings.TrimSpace(ev.Error) != "" {
+			return errors.New(strings.TrimSpace(ev.Error))
+		}
+	}
+	if sErr := scanner.Err(); sErr != nil {
+		return fmt.Errorf("read /images/create response: %w", sErr)
+	}
+	return nil
+}
+
+type engineContainerStatsResp struct {
+	Read     time.Time `json:"read"`
+	CPUStats struct {
+		CPUUsage struct {
+			TotalUsage  uint64   `json:"total_usage"`
+			PercpuUsage []uint64 `json:"percpu_usage"`
+		} `json:"cpu_usage"`
+		SystemCPUUsage uint64 `json:"system_cpu_usage"`
+		OnlineCPUs     uint64 `json:"online_cpus"`
+	} `json:"cpu_stats"`
+	PreCPUStats struct {
+		CPUUsage struct {
+			TotalUsage uint64 `json:"total_usage"`
+		} `json:"cpu_usage"`
+		SystemCPUUsage uint64 `json:"system_cpu_usage"`
+	} `json:"precpu_stats"`
+	MemoryStats struct {
+		Usage uint64            `json:"usage"`
+		Limit uint64            `json:"limit"`
+		Stats map[string]uint64 `json:"stats"`
+	} `json:"memory_stats"`
+	Networks map[string]struct {
+		RxBytes uint64 `json:"rx_bytes"`
+		TxBytes uint64 `json:"tx_bytes"`
+	} `json:"networks"`
+	BlkioStats struct {
+		IoServiceBytesRecursive []struct {
+			Op    string `json:"op"`
+			Value uint64 `json:"value"`
+		} `json:"io_service_bytes_recursive"`
+	} `json:"blkio_stats"`
+	PidsStats struct {
+		Current uint64 `json:"current"`
+	} `json:"pids_stats"`
+}
+
+func (c *SocketClient) ContainerStats(ctx context.Context, id string) (ContainerStatsSample, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ContainerStatsSample{}, errors.New("container id is required")
+	}
+	var raw engineContainerStatsResp
+	path := fmt.Sprintf("/containers/%s/stats?stream=false", url.PathEscape(id))
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw); err != nil {
+		return ContainerStatsSample{}, err
+	}
+
+	var cpuPercent float64
+	if raw.CPUStats.CPUUsage.TotalUsage > raw.PreCPUStats.CPUUsage.TotalUsage &&
+		raw.CPUStats.SystemCPUUsage > raw.PreCPUStats.SystemCPUUsage {
+		cpuDelta := float64(raw.CPUStats.CPUUsage.TotalUsage - raw.PreCPUStats.CPUUsage.TotalUsage)
+		sysDelta := float64(raw.CPUStats.SystemCPUUsage - raw.PreCPUStats.SystemCPUUsage)
+		onlineCPUs := raw.CPUStats.OnlineCPUs
+		if onlineCPUs == 0 {
+			onlineCPUs = uint64(len(raw.CPUStats.CPUUsage.PercpuUsage))
+		}
+		if onlineCPUs == 0 {
+			onlineCPUs = 1
+		}
+		cpuPercent = (cpuDelta / sysDelta) * float64(onlineCPUs) * 100.0
+		if cpuPercent < 0 {
+			cpuPercent = 0
+		}
+	}
+
+	var cache uint64
+	if v, ok := raw.MemoryStats.Stats["inactive_file"]; ok {
+		cache = v
+	} else if v, ok := raw.MemoryStats.Stats["cache"]; ok {
+		cache = v
+	}
+	memUsage := uint64(0)
+	if raw.MemoryStats.Usage > cache {
+		memUsage = raw.MemoryStats.Usage - cache
+	}
+
+	var netRx, netTx uint64
+	for _, n := range raw.Networks {
+		netRx += n.RxBytes
+		netTx += n.TxBytes
+	}
+
+	var blkRead, blkWrite uint64
+	for _, entry := range raw.BlkioStats.IoServiceBytesRecursive {
+		switch strings.ToLower(entry.Op) {
+		case "read":
+			blkRead += entry.Value
+		case "write":
+			blkWrite += entry.Value
+		}
+	}
+
+	ts := raw.Read
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	return ContainerStatsSample{
+		ContainerID:   id,
+		Timestamp:     ts.UTC(),
+		CPUPercent:    cpuPercent,
+		MemUsageBytes: memUsage,
+		MemLimitBytes: raw.MemoryStats.Limit,
+		NetRxBytes:    netRx,
+		NetTxBytes:    netTx,
+		BlkReadBytes:  blkRead,
+		BlkWriteBytes: blkWrite,
+		PIDs:          raw.PidsStats.Current,
+	}, nil
+}
+
+type socketExecSession struct {
+	client *SocketClient
+	execID string
+	conn   net.Conn
+	reader *bufio.Reader
+}
+
+func (s *socketExecSession) Read(p []byte) (int, error) {
+	return s.reader.Read(p)
+}
+
+func (s *socketExecSession) Write(p []byte) (int, error) {
+	return s.conn.Write(p)
+}
+
+func (s *socketExecSession) Close() error {
+	return s.conn.Close()
+}
+
+func (s *socketExecSession) Resize(ctx context.Context, rows, cols int) error {
+	if rows <= 0 || cols <= 0 {
+		return nil
+	}
+	path := fmt.Sprintf("/exec/%s/resize?h=%d&w=%d", url.PathEscape(s.execID), rows, cols)
+	return s.client.doJSON(ctx, http.MethodPost, path, nil, nil)
+}
+
+func (c *SocketClient) ExecInteractive(ctx context.Context, containerID string, cmd []string, rows, cols int) (ExecSession, error) {
+	containerID = strings.TrimSpace(containerID)
+	if containerID == "" {
+		return nil, errors.New("container id is required")
+	}
+	if len(cmd) == 0 {
+		cmd = []string{"/bin/sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"}
+	}
+	var createResp struct {
+		ID string `json:"Id"`
+	}
+	createBody := map[string]any{
+		"AttachStdin":  true,
+		"AttachStdout": true,
+		"AttachStderr": true,
+		"Tty":          true,
+		"Cmd":          cmd,
+	}
+	if err := c.doJSON(ctx, http.MethodPost, fmt.Sprintf("/containers/%s/exec", url.PathEscape(containerID)), createBody, &createResp); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(createResp.ID) == "" {
+		return nil, errors.New("engine returned empty exec id")
+	}
+
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(ctx, "unix", c.socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("dial engine socket for exec: %w", err)
+	}
+
+	startPayload, _ := json.Marshal(map[string]any{
+		"Detach": false,
+		"Tty":    true,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/exec/"+url.PathEscape(createResp.ID)+"/start", bytes.NewReader(startPayload))
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	req.Host = "localhost"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "tcp")
+	req.ContentLength = int64(len(startPayload))
+
+	if err := req.Write(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("write exec start request: %w", err)
+	}
+
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("read exec start response: %w", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols && resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		_ = resp.Body.Close()
+		_ = conn.Close()
+		return nil, fmt.Errorf("exec start failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+
+	sess := &socketExecSession{
+		client: c,
+		execID: createResp.ID,
+		conn:   conn,
+		reader: br,
+	}
+	if rows > 0 && cols > 0 {
+		_ = sess.Resize(ctx, rows, cols)
+	}
+	return sess, nil
 }

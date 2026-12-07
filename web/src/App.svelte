@@ -8,11 +8,19 @@
   import BackupsView from './components/BackupsView.svelte';
   import UpdatesView from './components/UpdatesView.svelte';
   import ObservabilityView from './components/ObservabilityView.svelte';
+  import ContainerConsole from './components/ContainerConsole.svelte';
+
+  const urlParams = new URLSearchParams(location.search);
+  const consoleMode = urlParams.get('console') === '1';
+  const consoleAgentId = urlParams.get('agent') ?? '';
+  const consoleContainerId = urlParams.get('container') ?? '';
+  const consoleStackName = urlParams.get('stack') ?? '';
+  const consoleContainerName = urlParams.get('name') ?? '';
 
   let loading = $state(true);
   let setupRequired = $state(false);
   let user = $state<User | null>(null);
-  let version = $state('0.2.6');
+  let version = $state('0.2.7');
 
   let view = $state<'stacks' | 'agents' | 'networks' | 'backups' | 'updates' | 'observability' | 'git'>('stacks');
   let agents = $state<Agent[]>([]);
@@ -82,6 +90,13 @@
   <div class="min-h-screen flex items-center justify-center text-sm text-slate-400">Lade PierWard...</div>
 {:else if !user}
   <AuthView {setupRequired} {onAuthenticated} />
+{:else if consoleMode}
+  <ContainerConsole
+    agentId={consoleAgentId}
+    containerId={consoleContainerId}
+    stackName={consoleStackName}
+    containerName={consoleContainerName}
+  />
 {:else}
   <div class="min-h-screen flex flex-col">
     <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur">

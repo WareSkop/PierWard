@@ -14,9 +14,15 @@ const (
 	TypeStackStop        = "stack.stop"
 	TypeStackRemove      = "stack.remove"
 	TypeStackEffective   = "stack.effective"
+	TypeStackOutput      = "stack.output"
 	TypeContainerList    = "container.list"
 	TypeContainerAction  = "container.action"
 	TypeContainerInspect = "container.inspect"
+	TypeExecStart        = "exec.start"
+	TypeExecInput        = "exec.input"
+	TypeExecOutput       = "exec.output"
+	TypeExecResize       = "exec.resize"
+	TypeExecClose        = "exec.close"
 	TypeHostPorts        = "host.ports"
 	TypeHostInterfaces   = "host.interfaces"
 	TypeNetworkList      = "network.list"
@@ -521,4 +527,43 @@ type ProxyHTTPEndPayload struct {
 // ProxyHTTPAbortPayload cancels an in-flight tunneled /v2/ response when the downstream client disconnects.
 type ProxyHTTPAbortPayload struct {
 	Reason string `json:"reason,omitempty"`
+}
+
+// StackOutputPayload streams a single compose stdout/stderr line during stack deploy or stop.
+type StackOutputPayload struct {
+	StackName string    `json:"stack_name"`
+	Stream    string    `json:"stream,omitempty"`
+	Line      string    `json:"line"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// ExecStartPayload initiates an interactive TTY shell session inside a container.
+type ExecStartPayload struct {
+	ContainerID string   `json:"container_id"`
+	Cmd         []string `json:"cmd,omitempty"`
+	Rows        int      `json:"rows,omitempty"`
+	Cols        int      `json:"cols,omitempty"`
+}
+
+// ExecInputPayload sends raw stdin bytes to an active interactive exec session.
+type ExecInputPayload struct {
+	Data string `json:"data"`
+}
+
+// ExecOutputPayload streams stdout/stderr bytes or completion state from an active exec session.
+type ExecOutputPayload struct {
+	Data   string `json:"data,omitempty"`
+	Closed bool   `json:"closed,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// ExecResizePayload resizes the TTY of an active interactive exec session.
+type ExecResizePayload struct {
+	Rows int `json:"rows"`
+	Cols int `json:"cols"`
+}
+
+// ExecClosePayload closes an active interactive exec session.
+type ExecClosePayload struct {
+	StreamID string `json:"stream_id"`
 }

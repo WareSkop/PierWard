@@ -539,6 +539,186 @@ func (m *AgentManager) CallAgent(ctx context.Context, agentID, msgType string, p
 	return ca.Dispatcher.CallRPC(ctx, agentID, msgType, payload, out)
 }
 
+func (m *AgentManager) CallAgentWithOutput(
+	ctx context.Context,
+	agentID, msgType string,
+	payload any,
+	out any,
+	onLine func(protocol.StackOutputPayload),
+) error {
+	ca, ok := m.GetConnected(agentID)
+	if !ok {
+		return fmt.Errorf("agent %q is offline", agentID)
+	}
+
+	streamID := uuid.NewString()
+	rawCh := make(chan protocol.Envelope, 256)
+	ca.Dispatcher.OnStream(streamID, rawCh)
+
+	pumpDone := make(chan struct{})
+	go func() {
+		defer close(pumpDone)
+		for env := range rawCh {
+			if env.Type != protocol.TypeStackOutput || onLine == nil {
+				continue
+			}
+			var line protocol.StackOutputPayload
+			if err := protocol.DecodePayload(env, &line); err == nil {
+				onLine(line)
+			}
+		}
+	}()
+
+	reqEnv, err := protocol.NewEnvelope("hub", agentID, msgType, payload)
+	if err != nil {
+		ca.Dispatcher.OffStream(streamID)
+		close(rawCh)
+		<-pumpDone
+		return err
+	}
+	reqEnv.StreamID = streamID
+
+	resp, err := ca.Dispatcher.Call(ctx, reqEnv)
+	ca.Dispatcher.OffStream(streamID)
+	close(rawCh)
+	<-pumpDone
+	if err != nil {
+		return err
+	}
+
+	var res protocol.RPCResult
+	if err := protocol.DecodePayload(resp, &res); err != nil {
+		return err
+	}
+	if !res.Success {
+		if res.Error != nil {
+			return fmt.Errorf("%s: %s", res.Error.Code, res.Error.Message)
+		}
+		return errors.New("rpc failed")
+	}
+	if out != nil && len(res.Data) > 0 {
+		if err := json.Unmarshal(res.Data, out); err != nil {
+			return fmt.Errorf("decode rpc data: %w", err)
+		}
+	}
+	return nil
+}
+
+func (m *AgentManager) OpenContainerExec(
+	ctx context.Context,
+	agentID, containerID string,
+	cmd []string,
+	rows, cols int,
+) (<-chan protocol.ExecOutputPayload, func(string) error, func(int, int) error, func(), error) {
+	ca, ok := m.GetConnected(agentID)
+	if !ok {
+		return nil, nil, nil, nil, fmt.Errorf("agent %q is offline", agentID)
+	}
+
+	streamID := uuid.NewString()
+	rawCh := make(chan protocol.Envelope, 128)
+	outCh := make(chan protocol.ExecOutputPayload, 128)
+	ca.Dispatcher.OnStream(streamID, rawCh)
+
+	reqEnv, err := protocol.NewEnvelope("hub", agentID, protocol.TypeExecStart, protocol.ExecStartPayload{
+		ContainerID: containerID,
+		Cmd:         cmd,
+		Rows:        rows,
+		Cols:        cols,
+	})
+	if err != nil {
+		ca.Dispatcher.OffStream(streamID)
+		return nil, nil, nil, nil, err
+	}
+	reqEnv.StreamID = streamID
+
+	resp, err := ca.Dispatcher.Call(ctx, reqEnv)
+	if err != nil {
+		ca.Dispatcher.OffStream(streamID)
+		return nil, nil, nil, nil, err
+	}
+	var rpcRes protocol.RPCResult
+	if err := protocol.DecodePayload(resp, &rpcRes); err != nil {
+		ca.Dispatcher.OffStream(streamID)
+		return nil, nil, nil, nil, err
+	}
+	if !rpcRes.Success {
+		ca.Dispatcher.OffStream(streamID)
+		if rpcRes.Error != nil {
+			return nil, nil, nil, nil, errors.New(rpcRes.Error.Message)
+		}
+		return nil, nil, nil, nil, errors.New("exec start failed")
+	}
+
+	pumpCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		defer close(outCh)
+		for {
+			select {
+			case <-pumpCtx.Done():
+				return
+			case env, ok := <-rawCh:
+				if !ok {
+					return
+				}
+				if env.Type != protocol.TypeExecOutput {
+					continue
+				}
+				var out protocol.ExecOutputPayload
+				if err := protocol.DecodePayload(env, &out); err == nil {
+					select {
+					case outCh <- out:
+					case <-pumpCtx.Done():
+						return
+					}
+					if out.Closed {
+						return
+					}
+				}
+			}
+		}
+	}()
+
+	sendInput := func(data string) error {
+		env, err := protocol.NewEnvelope("hub", agentID, protocol.TypeExecInput, protocol.ExecInputPayload{
+			Data: data,
+		})
+		if err != nil {
+			return err
+		}
+		env.StreamID = streamID
+		return ca.Dispatcher.Send(ctx, env)
+	}
+
+	resize := func(r, c int) error {
+		env, err := protocol.NewEnvelope("hub", agentID, protocol.TypeExecResize, protocol.ExecResizePayload{
+			Rows: r,
+			Cols: c,
+		})
+		if err != nil {
+			return err
+		}
+		env.StreamID = streamID
+		return ca.Dispatcher.Send(ctx, env)
+	}
+
+	var closeOnce sync.Once
+	cleanup := func() {
+		closeOnce.Do(func() {
+			cancel()
+			ca.Dispatcher.OffStream(streamID)
+			closeCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cCancel()
+			if env, err := protocol.NewEnvelope("hub", agentID, protocol.TypeExecClose, protocol.ExecClosePayload{StreamID: streamID}); err == nil {
+				env.StreamID = streamID
+				_ = ca.Dispatcher.Send(closeCtx, env)
+			}
+		})
+	}
+
+	return outCh, sendInput, resize, cleanup, nil
+}
+
 func (m *AgentManager) SubscribeContainerLogs(ctx context.Context, agentID, containerID string, tail int) (<-chan protocol.LogLinePayload, func(), error) {
 	ca, ok := m.GetConnected(agentID)
 	if !ok {

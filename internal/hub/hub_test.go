@@ -2156,3 +2156,113 @@ func TestRegistryPullThroughProxyDirectAndViaProxyAgent(t *testing.T) {
 		t.Fatalf("expected agent %s to enroll successfully after registry pull used enrollment token", agentID)
 	}
 }
+
+func TestGetStackIncludesContainerStatsAndStreamingOutput(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "hub-data")
+	store, err := OpenStore(filepath.Join(dataDir, "pierward.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewAgentManager(store)
+	handler := NewServer(ServerConfig{
+		DataDir: dataDir,
+	}, store, mgr, nil)
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	cl := &http.Client{Timeout: 5 * time.Second}
+	setupResp, err := cl.Post(ts.URL+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"supersecretpassword"}`))
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	cookies := setupResp.Cookies()
+	setupResp.Body.Close()
+
+	doJSON := func(method, path, body string) (*http.Response, map[string]any) {
+		t.Helper()
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp, out
+	}
+
+	_, enOut := doJSON(http.MethodPost, "/api/v1/agents/enroll-token", `{"agent_name":"stats-node"}`)
+	agentID := enOut["agent_id"].(string)
+	token := enOut["token"].(string)
+
+	ag := agent.New(agent.Config{
+		AgentID:   agentID,
+		AgentName: "stats-node",
+		HubURL:    strings.Replace(ts.URL, "http://", "ws://", 1) + "/api/v1/agent/ws",
+		Token:     token,
+		StacksDir: filepath.Join(tmp, "stacks"),
+		Adapter:   runtime.NewMockAdapter(),
+	})
+	agCtx, agCancel := context.WithCancel(context.Background())
+	defer agCancel()
+	go func() { _ = ag.Run(agCtx) }()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		_, gOut := doJSON(http.MethodGet, "/api/v1/agents/"+agentID, "")
+		if m, ok := gOut["agent"].(map[string]any); ok && m["status"] == "online" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	_, stOut := doJSON(http.MethodPost, "/api/v1/stacks", `{"name":"demo","agent_id":"`+agentID+`","compose_yaml":"services:\n  web:\n    image: nginx:alpine\n"}`)
+	stackID := stOut["stack"].(map[string]any)["id"].(string)
+
+	// Deploy via CallAgentWithOutput
+	var depRes runtime.DeployStackResult
+	if err := mgr.CallAgentWithOutput(context.Background(), agentID, protocol.TypeStackDeploy, protocol.StackDeployPayload{
+		StackName:   "demo",
+		ComposeYAML: "services:\n  web:\n    image: nginx:alpine\n",
+	}, &depRes, func(protocol.StackOutputPayload) {}); err != nil {
+		t.Fatalf("CallAgentWithOutput failed: %v", err)
+	}
+
+	// Send container metric sample
+	if err := ag.SendMetricsBatch(agCtx, protocol.MetricsBatchPayload{
+		Host: protocol.HostMetricSample{Timestamp: time.Now().UTC().Format(time.RFC3339Nano), CPUPercent: 10},
+		Containers: []protocol.ContainerMetricSample{
+			{
+				ContainerID:   "mock-demo-web",
+				ContainerName: "demo-web-1",
+				StackName:     "demo",
+				Timestamp:     time.Now().UTC().Format(time.RFC3339Nano),
+				CPUPercent:    12.5,
+				MemUsageBytes: 64 * 1024 * 1024,
+				MemLimitBytes: 512 * 1024 * 1024,
+				PIDs:          4,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SendMetricsBatch: %v", err)
+	}
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_, stackResp := doJSON(http.MethodGet, "/api/v1/stacks/"+stackID, "")
+		if statsMap, ok := stackResp["container_stats"].(map[string]any); ok {
+			if _, hasC := statsMap["mock-demo-web"]; hasC {
+				return
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("expected GET /api/v1/stacks/%s to include container_stats for mock-demo-web", stackID)
+}
