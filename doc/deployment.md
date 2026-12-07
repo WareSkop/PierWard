@@ -1,24 +1,24 @@
 # PierWard — Deployment, Installation & Self-Update
 
-Dieses Dokument spezifiziert die Ziel-Deployment-Architektur von **PierWard**, die Container-Anforderungen für den **Agent**, das native Cross-Plattform-Deployment des **Proxy-Agents** (inkl. Windows) sowie den automatischen **Agent-Self-Update-Ablauf (Variante A: Ephemeral One-Shot-Helper)**.
+This document specifies the target deployment architecture for **PierWard**, container requirements for the **Agent**, native cross-platform deployment for the **Proxy-Agent** (including Windows), the automated **Agent Self-Update flow (Variant A: Ephemeral One-Shot Helper)**, and **Air-Gapped / Proxy image distribution**.
 
 ---
 
-## 1. Ziel-Deployment-Matrix
+## 1. Deployment Matrix
 
-| Komponente | Primäres Deployment | Alternativen | Zielplattformen |
+| Component | Primary Deployment | Alternatives | Target Platforms |
 | :--- | :--- | :--- | :--- |
-| **Hub (`cmd/hub`)** | Docker-/Podman-Container (hinter TLS-Reverse-Proxy) | Statisches Single-Binary (`systemd`), optional `--standalone` | `linux/amd64`, `linux/arm64` |
-| **Agent (`cmd/agent`)** | **Docker-/Podman-Container** (kleines Multi-Arch-Image, ~30–60 MB) | Statisches Single-Binary (`systemd` / `systemd --user` für Rootless Podman) | `linux/amd64`, `linux/arm64` |
-| **Proxy-Agent (`cmd/proxy`, Phase 6)** | **Natives statisches Single-Binary** (`CGO_ENABLED=0`, keine externen Bibliotheken/DLLs) | — | `windows/amd64`, `linux/amd64`, `linux/arm64`, `darwin/arm64` |
+| **Hub (`cmd/hub`)** | Docker/Podman container (behind TLS reverse proxy) | Static single binary (`systemd`), optional `--standalone` | `linux/amd64`, `linux/arm64` |
+| **Agent (`cmd/agent`)** | **Docker/Podman container** (small multi-arch image, ~30–60 MB) | Static single binary (`systemd` / `systemd --user` for Rootless Podman) | `linux/amd64`, `linux/arm64` |
+| **Proxy-Agent (`cmd/proxy`)** | **Native static single binary** (`CGO_ENABLED=0`, zero external DLLs/libs) | — | `windows/amd64`, `linux/amd64`, `linux/arm64`, `darwin/arm64` |
 
 ```mermaid
 flowchart LR
-    Hub["Hub (Container oder Binary)"]
-    ProxyWin["Proxy-Agent (Windows-Dienst .exe)"]
+    Hub["Hub (Container or Binary)"]
+    ProxyWin["Proxy-Agent (Windows Service .exe)"]
     ProxyLin["Proxy-Agent (Linux systemd Binary)"]
     AgentDocker["Agent (Docker/Podman Container)"]
-    AgentRootless["Agent (Rootless Podman Optional-Binary)"]
+    AgentRootless["Agent (Rootless Podman Binary)"]
 
     AgentDocker -->|"Outbound WSS"| Hub
     AgentRootless -->|"Outbound WSS"| ProxyLin
@@ -28,44 +28,44 @@ flowchart LR
 
 ---
 
-## 2. Hub-Deployment (`cmd/hub`)
+## 2. Hub Deployment (`cmd/hub`)
 
-Der **Hub** bündelt das Go-Backend und die kompilierte Svelte-5-Web-UI (`go:embed` in `web/dist/`) in einem einzigen Binary bzw. Container-Image.
+The **Hub** bundles the Go backend and compiled Svelte 5 web UI (`go:embed` in `web/dist/`) into a single binary or container image.
 
-- **Container-Betrieb ([Dockerfile.hub](../Dockerfile.hub), [deploy/compose.hub.yaml](../deploy/compose.hub.yaml)):**
-  - Persistentes Volume auf `/data` für `pierward.db` (SQLite WAL), komprimierte Logs (`data/logs/`) und den Git-Arbeitsklon.
-  - Betrieb hinter einem Reverse Proxy (Caddy, Traefik, Nginx) mit **TLS 1.3 / HTTPS** und WebSocket-Upgrade (`wss://`) auf Port `8090`.
-  - Konfiguration über Flags oder Umgebungsvariablen: `PIERWARD_LISTEN` (`:8090`), `PIERWARD_DATA_DIR` (`./data` bzw. `/data` im Container), `PIERWARD_PUBLIC_URL`, `PIERWARD_AGENT_IMAGE`, `PIERWARD_STANDALONE`, `PIERWARD_STACKS_DIR`, `PIERWARD_SOCKET`, `PIERWARD_MOCK_RUNTIME`, `PIERWARD_MAX_IMAGE_UPLOAD_MB` (Default `10240`), `PIERWARD_REGISTRY_PROXY_MODE` (`agent-only|auth|open|off`, Default `agent-only`), `PIERWARD_LOG_LEVEL` (`debug|info|warn|error`), `PIERWARD_LOG_FILE` (Default `<data-dir>/hub.log`, `none` deaktiviert Datei-Logging), `PIERWARD_LOG_FORMAT` (`text|json`).
-  - Konfiguration von `--public-url` / `PIERWARD_PUBLIC_URL=https://hub.example.org`, damit generierte Enrollment-Befehle direkt die externe `wss://`-Adresse (`wss://hub.example.org/api/v1/agent/ws`) verwenden.
-- **Single-Binary (`systemd`):**
-  - Geplantes Template `pierward-hub.service` (Phase 6) mit dediziertem Systembenutzer und Schreibrechten auf `/var/lib/pierward`.
-  - Multi-Arch-Builds (`linux/amd64`, `linux/arm64`) über `make build-release` (`CGO_ENABLED=0`) oder `make docker-hub` / `make docker-agent` im [Makefile](../Makefile).
-- **Standalone-Modus (`--standalone`):**
-  - Startet einen lokalen Agent im selben Prozess über einen In-Memory-Pipe-Transport (`protocol.NewPipePair`), ideal für einzelne Server ohne separates Agent-Setup.
+- **Container Operation ([Dockerfile.hub](../Dockerfile.hub), [deploy/compose.hub.yaml](../deploy/compose.hub.yaml)):**
+  - Persistent volume at `/data` for `pierward.db` (SQLite WAL), compressed logs (`data/logs/`), `age.key`, and the Git working clone.
+  - Run behind a reverse proxy (Caddy, Traefik, Nginx) with **TLS 1.3 / HTTPS** and WebSocket upgrades (`wss://`) forwarding to port `8090`.
+  - Configuration via CLI flags or environment variables: `PIERWARD_LISTEN` (`:8090`), `PIERWARD_DATA_DIR` (`./data` or `/data` in container), `PIERWARD_PUBLIC_URL`, `PIERWARD_AGENT_IMAGE`, `PIERWARD_STANDALONE`, `PIERWARD_STACKS_DIR`, `PIERWARD_SOCKET`, `PIERWARD_MOCK_RUNTIME`, `PIERWARD_MAX_IMAGE_UPLOAD_MB` (default `10240`), `PIERWARD_REGISTRY_PROXY_MODE` (`agent-only|auth|open|off`, default `agent-only`), `PIERWARD_LOG_LEVEL` (`debug|info|warn|error`), `PIERWARD_LOG_FILE` (default `<data-dir>/hub.log`, `none` disables file logging), `PIERWARD_LOG_FORMAT` (`text|json`).
+  - Set `--public-url` / `PIERWARD_PUBLIC_URL=https://hub.example.org` so generated enrollment commands automatically use the external `wss://` address (`wss://hub.example.org/api/v1/agent/ws`).
+- **Single Binary (`systemd`):**
+  - Template [pierward-hub.service](../deploy/systemd/pierward-hub.service) with dedicated system user and write access to `/var/lib/pierward/hub`.
+  - Multi-arch builds (`linux/amd64`, `linux/arm64`) via `make build-release` (`CGO_ENABLED=0`) or `make docker-hub` / `make docker-agent` in [Makefile](../Makefile).
+- **Standalone Mode (`--standalone`):**
+  - Starts a local agent in the same process over an in-memory pipe transport (`protocol.NewPipePair`), ideal for single-server setups without separate agent provisioning.
 
 ---
 
-## 3. Agent-Deployment (`cmd/agent`)
+## 3. Agent Deployment (`cmd/agent`)
 
-### 3.1 Primäres Deployment: Docker-/Podman-Container
+### 3.1 Primary Deployment: Docker / Podman Container
 
-Auf Container-Hosts ist Docker oder Podman bereits vorhanden. Der Agent wird daher standardmäßig als schlanker Alpine-basierter Multi-Arch-Container (`linux/amd64`, `linux/arm64`) ausgeliefert, der neben `pierward-agent` die benötigten CLI-Werkzeuge (`docker-cli` + `compose`-Plugin bzw. Podman-CLI-Anbindung sowie `restic` für Phase 3) enthält.
+Docker or Podman is already installed on container hosts. Therefore, the Agent is primarily delivered as a slim Alpine-based multi-arch container (`linux/amd64`, `linux/arm64`) bundling `pierward-agent` along with `docker-cli` + `compose` plugin and `restic`.
 
-#### Die 4 zwingenden Container-Anforderungen
+#### The 4 Mandatory Container Requirements
 
-1. **Identischer `STACKS_DIR`-Pfad auf Host und im Container:**
-   Führt der Agent im Container `docker compose up` gegen den gemounteten Host-Socket aus, löst der Host-Daemon relative Bind-Mounts (`./data/...`) anhand des übergebenen Pfades auf dem Host auf. Deshalb muss `STACKS_DIR` im Container **exakt denselben Pfad** wie auf dem Host besitzen (z. B. `/opt/pierward/stacks:/opt/pierward/stacks`).
-2. **`network_mode: host` (empfohlen):**
-   Der Agent öffnet **keine** eingehenden Ports (ausschließlich Outbound-WSS zum Hub). Mit `network_mode: host` sieht `ListHostInterfaces()` direkt die realen Host-Netzwerkschnittstellen (z. B. `eth0`, `enp3s0`, VLANs) für `macvlan`/`ipvlan`-Netzwerke statt nur der isolierten Container-Bridge.
-3. **Persistentes Agent-Daten-Volume (`/data`):**
-   Das beim Enrollment vom Hub ausgestellte dauerhafte Agent-Token wird mit Dateirechten `0600` im Volume abgelegt (z. B. `/data/agent-state.json`). Dadurch überlebt der Agent Container-Neustarts und Self-Updates ohne erneutes Enrollment.
-4. **Sockets, Host-Metriken & Restic-Backups:**
-   - **Container-Socket:** Mount von `/var/run/docker.sock:/var/run/docker.sock` (bzw. `/run/podman/podman.sock`).
-   - **Host-Metriken (`gopsutil`):** Optionale Read-Only-Mounts `/proc:/host/proc:ro` und `/sys:/host/sys:ro`.
-   - **Lokale/SMB/NFS-Backup-Mounts:** Einbindung mit Mount-Propagation `:rslave` (z. B. `/mnt/backups:/mnt/backups:rslave`), damit der Pflicht-Mountpoint-Check (`/proc/self/mountinfo`) ein ausgefallenes Netzlaufwerk zuverlässig erkennt.
-   - **Named-Volume-Backups (Phase 3):** Entweder über den Volume-Root-Mount oder bevorzugt portabel (auch für Rootless Podman) über einen vom Agent kurzzeitig gestarteten Backup-Helper-Container mit dem jeweiligen Ziel-Volume.
+1. **Identical `STACKS_DIR` Path on Host and in Container:**
+   When the containerized agent executes `docker compose up` against the mounted host socket, the host daemon resolves relative bind mounts (`./data/...`) using the path passed from the container. Therefore, `STACKS_DIR` inside the container **must match the exact path** on the host (e.g. `/opt/pierward/stacks:/opt/pierward/stacks`).
+2. **`network_mode: host` (Recommended):**
+   The agent opens **no** inbound ports (outbound WSS only). Running with `network_mode: host` lets `ListHostInterfaces()` observe real host NICs (e.g., `eth0`, `enp3s0`, VLANs) for `macvlan`/`ipvlan` networks instead of an isolated bridge interface.
+3. **Persistent Agent Data Volume (`/data`):**
+   The persistent agent token issued during enrollment is saved with mode `0600` inside `/data/agent-state.json`. This allows the agent to survive container restarts and self-updates without re-enrollment.
+4. **Sockets, Host Metrics & Restic Backups:**
+   - **Container Socket:** Mount `/var/run/docker.sock:/var/run/docker.sock` (or `/run/podman/podman.sock`).
+   - **Host Metrics (`gopsutil`):** Optional read-only mounts `/proc:/host/proc:ro` and `/sys:/host/sys:ro`.
+   - **Local/SMB/NFS Backup Mounts:** Mount with `:rslave` propagation (e.g., `/mnt/backups:/mnt/backups:rslave`) so the mandatory mountpoint check (`/proc/self/mountinfo`) reliably detects unmounted network shares.
+   - **Named Volume Backups:** Uses discovered volume mountpoints or portable backup helper containers.
 
-#### Referenz-`compose.yaml` für den Container-Agent
+#### Reference `compose.yaml` for Container Agent
 
 ```yaml
 services:
@@ -78,7 +78,7 @@ services:
       PIERWARD_HUB_URL: "wss://hub.example.org/api/v1/agent/ws"
       PIERWARD_AGENT_ID: "agent-xxxxxxxx"
       PIERWARD_AGENT_NAME: "homeserver-01"
-      PIERWARD_ENROLL_TOKEN: "<einmal-enrollment-token>" # Nach Erststart in /data persistiert
+      PIERWARD_ENROLL_TOKEN: "<one-time-enrollment-token>" # Persisted into /data on first start
       PIERWARD_DATA_DIR: "/data"
       PIERWARD_STACKS_DIR: "/opt/pierward/stacks"
     volumes:
@@ -87,16 +87,16 @@ services:
       - /opt/pierward/stacks:/opt/pierward/stacks
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
-      # Optional für SMB/NFS-Backup-Ziele:
+      # Optional for SMB/NFS backup targets:
       # - /mnt/backups:/mnt/backups:rslave
 
 volumes:
   pierward_agent_data:
 ```
 
-#### Enrollment-One-Liner (`docker run`)
+#### Enrollment One-Liner (`docker run`)
 
-In der Web-UI (*Agents → Enrollment-Befehl erzeugen*) bzw. über `POST /api/v1/agents/enroll-token` erzeugt der Hub ein einmaliges, 24 Stunden gültiges Enrollment-Token und einen fertigen Startbefehl für die Container-Installation:
+In the web UI (*Agents → Generate Enrollment Command*) or via `POST /api/v1/agents/enroll-token`, the Hub generates a single-use 24-hour enrollment token and ready-to-run commands:
 
 ```bash
 docker run -d \
@@ -109,121 +109,116 @@ docker run -d \
   -e PIERWARD_HUB_URL="wss://hub.example.org/api/v1/agent/ws" \
   -e PIERWARD_AGENT_ID="agent-xxxxxxxx" \
   -e PIERWARD_AGENT_NAME="homeserver-01" \
-  -e PIERWARD_ENROLL_TOKEN="<einmal-enrollment-token>" \
+  -e PIERWARD_ENROLL_TOKEN="<one-time-enrollment-token>" \
   ghcr.io/pierward/pierward-agent:latest
 ```
 
-- **Hub-Flags & Umgebungsvariablen (Observability):**
-  - `--prometheus` / `PIERWARD_PROMETHEUS` (Default `false`): Schaltet `GET /metrics` frei.
-  - `--prometheus-token` / `PIERWARD_PROMETHEUS_TOKEN`: Optionales Bearer-Token für `/metrics`.
-  - `--otlp-logs-url` / `PIERWARD_OTLP_LOGS_URL` & `--otlp-metrics-url` / `PIERWARD_OTLP_METRICS_URL`: Optionale OTLP/HTTP-JSON-Exportziele.
-- **Agent-Flag:** `--telemetry-interval` / `PIERWARD_TELEMETRY_INTERVAL` (Default `15s`, `0s` zum Deaktivieren).
+- **Hub Observability Flags & Env Vars:**
+  - `--prometheus` / `PIERWARD_PROMETHEUS` (default `false`): Enables `GET /metrics`.
+  - `--prometheus-token` / `PIERWARD_PROMETHEUS_TOKEN`: Optional Bearer token for `/metrics`.
+  - `--otlp-logs-url` / `PIERWARD_OTLP_LOGS_URL` & `--otlp-metrics-url` / `PIERWARD_OTLP_METRICS_URL`: Optional OTLP/HTTP JSON forwarding endpoints.
+- **Agent Flag:** `--telemetry-interval` / `PIERWARD_TELEMETRY_INTERVAL` (default `15s`, `0s` disables).
 
-> **Umsetzungsstand:** Alle Bestandteile von Phase 5 & Phase 6 sind implementiert: Token-Persistierung (`/data/agent-state.json`, `0600`), alle `PIERWARD_*`-Variablen, `Dockerfile.hub` / `Dockerfile.agent`, **Variante A Container-Self-Update** (`pierward-agent self-update-container` inkl. `<name>-rollback` Auto-Rollback) und atomares Binary-Self-Update mit SHA256-Prüfung, der **Proxy-Agent (`cmd/proxy`)** inkl. Windows-Dienst (`service install` / `service uninstall`) sowie die Systemd-Templates unter [deploy/systemd/](../deploy/systemd/) und das Installationsskript [deploy/install.sh](../deploy/install.sh). Web-UI-Tabs: **Docker Container**, **Docker Compose**, **Natives Binary** und **Proxy-Agent (DMZ / Windows)**.
+### 3.2 Optional Native Binary (`systemd` / Rootless Podman)
 
-### 3.2 Optionales natives Binary (`systemd` / Rootless Podman)
-
-Für Hosts, auf denen kein Container für den Agent gewünscht ist (z. B. **Rootless Podman** ohne Root-Socket-Freigabe), steht `pierward-agent` weiterhin als einzelnes statisches Go-Binary bereit:
-- Systemweiter Betrieb über `pierward-agent.service` (`systemd`) oder benutzerbezogen via `systemctl --user enable --now pierward-agent`.
-- Automatische Socket-Discovery für `$XDG_RUNTIME_DIR/podman/podman.sock` und lokales `STACKS_DIR` unter `~/.local/share/pierward/stacks`.
+For hosts where running the agent in a container is undesirable (such as **Rootless Podman** without root socket exposure), `pierward-agent` is available as a single static Go binary:
+- System-wide operation via `pierward-agent.service` (`systemd`) or per-user via `systemctl --user enable --now pierward-agent`.
+- Automatic socket discovery for `$XDG_RUNTIME_DIR/podman/podman.sock` and default `STACKS_DIR` under `~/.local/share/pierward/stacks`.
 
 ---
 
-## 4. Automatische Agent-Updates — Variante A (Ephemeral One-Shot-Helper)
+## 4. Automated Agent Self-Updates — Variant A (Ephemeral One-Shot Helper)
 
-Für containerisierte Agents wird bewusst **kein dauerhaft laufender zweiter Updater-Container** eingesetzt. Stattdessen nutzt PierWard **Variante A (Ephemeral One-Shot-Helper)**: Der laufende Agent zieht bei einem Update das neue Agent-Image und startet genau dieses neue Image kurzzeitig als Wegwerf-Container (`--rm`), um den laufenden Agent sicher auszutauschen.
+Containerized agents intentionally avoid a second permanently running updater container. Instead, PierWard uses **Variant A (Ephemeral One-Shot Helper)**: the running agent pulls the new agent image and launches that new image as a temporary `--rm` helper container to safely swap itself out.
 
-### Vorteile von Variante A
-- **Kein dauerhafter Ressourcen-Overhead:** Kein zweiter ständig laufender Container/Prozess im Hintergrund.
-- **Keine separate Updater-Wartung:** Es gibt keine zweite Codebasis bzw. kein zweites Image, das unabhängig aktuell gehalten werden müsste.
-- **Immer aktuelle Update-Logik:** Die Austausch- und Migrationslogik (`self-update-container`) stammt direkt aus dem neuen Ziel-Image.
+### Benefits of Variant A
+- **Zero Persistent Overhead:** No permanent second updater container/process.
+- **No Separate Updater Maintenance:** Only one image and codebase to maintain.
+- **Always Up-to-Date Update Logic:** The swap and migration logic (`self-update-container`) ships directly inside the new target image.
 
-### Update-Policy für Agents
-
-Jeder Agent kann im Hub einer Update-Policy zugeordnet werden:
-- `mode`: `off` | `notify` | `auto`
-- `maintenance_window`: Optionales Zeitfenster (Cron / Uhrzeit) für automatische Agent-Updates
-- `rollback_timeout_sec`: Wartezeit bis zur Bestätigung der neuen Agent-Version (Standard: `60 s`)
-
-### Ablauf des Container-Self-Updates
+### Container Self-Update Flow
 
 ```mermaid
 sequenceDiagram
     participant Hub as "Hub"
-    participant Old as "Alter Agent-Container"
-    participant Reg as "Registry / Hub Image-Mirror"
-    participant Helper as "One-Shot-Helper (neues Image, --rm)"
-    participant New as "Neuer Agent-Container"
+    participant Old as "Old Agent Container"
+    participant Reg as "Registry / Hub Pull-Through"
+    participant Helper as "One-Shot Helper (New Image, --rm)"
+    participant New as "New Agent Container"
 
     Hub->>Old: agent.self_update (target_version, image_ref, expected_digest)
-    Old->>Reg: Image pullen (oder Tar-Stream über Hub/Proxy)
-    Old->>Old: expected_digest verifizieren
-    Old->>Helper: Container starten (--rm, Socket + /data Mount)
-    Helper->>Old: Container-Config per Inspect sichern
-    Helper->>Old: Umbenennen in "<name>-rollback" & stoppen
-    Helper->>New: Neuen Container mit identischer Config & neuem Image starten
-    New->>Hub: WSS Connect + agent.hello (neue agent_version)
-    New->>Helper: Ready-Marker in /data schreiben
-    alt Start & Reconnect innerhalb rollback_timeout_sec erfolgreich
-        Helper->>Old: "<name>-rollback" entfernen
-        Helper-->>Helper: Sauber beenden (--rm räumt auf)
-    else Timeout, Startfehler oder Crash-Loop
-        Helper->>New: Defekten Container stoppen & entfernen
-        Helper->>Old: "<name>-rollback" zurückbenennen & starten
-        Old->>Hub: agent.hello + Update-Status "rolled_back"
+    Old->>Reg: Pull new image
+    Old->>Old: Verify expected_digest
+    Old->>Helper: Start container (--rm, Socket + /data Mount)
+    Helper->>Old: Inspect and save container config
+    Helper->>Old: Rename to "<name>-rollback" & stop
+    Helper->>New: Start new container with identical config & new image
+    New->>Hub: WSS Connect + agent.hello (new agent_version)
+    New->>Helper: Write ready marker in /data
+    alt Reconnect within rollback_timeout_sec succeeds
+        Helper->>Old: Remove "<name>-rollback"
+        Helper-->>Helper: Exit cleanly (--rm cleans up)
+    else Timeout, startup error, or crash loop
+        Helper->>New: Stop & remove broken container
+        Helper->>Old: Rename "<name>-rollback" back & start
+        Old->>Hub: agent.hello + status "rolled_back"
     end
 ```
 
-### Schrittweise Spezifikation (`self-update-container`)
-1. **Erkennung / Auslösung:** Der Hub erkennt anhand von `agent.hello` (`agent_version`, `deploy_mode`, `os`, `arch`) eine veraltete Agent-Version (oder ein Admin startet das Update in der Web-UI über `POST /api/v1/agents/{id}/self-update`).
-2. **RPC-Auftrag (`agent.self_update`):** Der Hub sendet `target_version`, `image_ref`, `expected_digest`, `rollback_timeout_sec` sowie optional eine über den Hub bzw. Proxy-Agent erreichbare Image-Tar-URL (`image_tar_url`) für isolierte Netze ohne direkten Registry-Zugriff.
-3. **Pull & Digest-Prüfung:** Der laufende Agent prüft `deploy_mode == "container"`, ermittelt seine eigene Container-ID, lädt das neue Image und verifiziert exakt den `expected_digest`.
-4. **Start des One-Shot-Helpers:** Der Agent startet aus dem **neuen** Image einen kurzlebigen Container (`--rm`, Name `pierward-agent-updater-<shortid>`) mit gemountetem Container-Socket und demselben `/data`-Volume:
+### Step-by-Step Specification (`self-update-container`)
+1. **Detection / Trigger:** Hub detects an outdated `agent_version` from `agent.hello` or an admin invokes `POST /api/v1/agents/{id}/self-update`.
+2. **RPC Dispatch (`agent.self_update`):** Hub sends `target_version`, `image_ref`, `expected_digest`, and `rollback_timeout_sec`.
+3. **Pull & Digest Verification:** Running agent verifies `deploy_mode == "container"`, detects its container ID, pulls the new image, and verifies `expected_digest`.
+4. **Launch One-Shot Helper:** Agent launches a short-lived container (`--rm`, named `pierward-agent-updater-<shortid>`) from the **new** image with the container socket and `/data` volume mounted:
    ```text
    pierward-agent self-update-container \
      --target-container <agent-container-id> \
      --new-image <image@sha256:...> \
      --timeout 60
    ```
-5. **Konfigurationsübernahme & Umschaltung:** Der Helper liest via Runtime-Inspect alle Parameter des laufenden Agents aus (Mounts inkl. `STACKS_DIR` & `/data`, Umgebungsvariablen, `network_mode`, Labels, Restart-Policy, User/Group), benennt den alten Container in `<name>-rollback` um, stoppt ihn und erzeugt mit exakt derselben Konfiguration den neuen Container aus `<image@sha256:...>`. Laufende Stack-Container bleiben dabei unberührt.
-6. **Health- & Reconnect-Prüfung:** Der Helper wartet bis `rollback_timeout_sec`, ob der neue Container ohne Crash-Loop läuft und sich erfolgreich beim Hub zurückmeldet (signalisiert über Status-/Heartbeat-Datei im gemeinsamen `/data`-Volume sowie Container-Status).
-7. **Abschluss oder Rollback:**
-   - **Erfolg:** Der Helper entfernt `<name>-rollback` und beendet sich (`--rm` löscht den Helper-Container automatisch).
-   - **Fehler:** Der Helper stoppt und löscht den neuen Container, benennt `<name>-rollback` wieder in `<name>` um und startet die alte Version. Diese meldet dem Hub den Status `rolled_back` inkl. Fehlerursache.
+5. **Config Preservation & Cutover:** Helper inspects all parameters of the running agent (mounts incl. `STACKS_DIR` & `/data`, env vars, `network_mode`, labels, restart policy, user/group), renames the old container to `<name>-rollback`, stops it, and recreates `<name>` with the exact same configuration using the new image. Running stack containers remain untouched.
+6. **Health & Reconnect Verification:** Helper waits up to `rollback_timeout_sec` for the new container to stay running and write its ready marker upon successful Hub handshake.
+7. **Finalize or Rollback:**
+   - **Success:** Helper removes `<name>-rollback` and exits (`--rm` removes the helper).
+   - **Failure:** Helper stops/removes the broken new container, renames `<name>-rollback` back to `<name>`, and restarts the previous version.
 
-### Self-Update für native Binaries (Proxy-Agent & nativer Agent)
-
-Für native Single-Binary-Installationen (`deploy_mode == "binary"`, also insbesondere den **Proxy-Agent** unter Windows/Linux sowie optionale native Agents) greift ebenfalls `agent.self_update`:
-1. Download des Plattform-Binaries direkt über den Hub (funktioniert auch ohne direkten Internetzugang) oder ein signiertes Release.
-2. Prüfung der **SHA256-Prüfsumme** und einer **Ed25519-Signatur**.
-3. Sicherung des laufenden Binaries als `.prev` und atomarer Austausch auf Disk (unter Windows via temporärer Umbenennung des laufenden `.exe`-Handles).
-4. Geordneter Dienst-Neustart durch `systemd` (`Restart=always`) bzw. den Windows Service Manager; bei ausbleibendem Reconnect innerhalb des Rollback-Timeouts Zurücksetzen auf `.prev`.
+### Self-Update for Native Binaries (Proxy-Agent & Native Agent)
+For native binary installations (`deploy_mode == "binary"`):
+1. Downloads the platform binary from `binary_url` (reachable via Hub if isolated).
+2. Verifies the **SHA-256 checksum**.
+3. Backs up the running binary as `.prev` and atomically replaces it on disk (handling Windows executable locking via temporary rename).
+4. Triggers an orderly restart via `systemd` (`Restart=always`) or Windows Service Control Manager.
 
 ---
 
-## 5. Proxy-Agent-Deployment (`cmd/proxy`, Phase 6)
+## 5. Proxy-Agent Deployment (`cmd/proxy`)
 
-Der **Proxy-Agent** vermittelt als schlanker Relay in DMZs, Außenstellen oder isolierten VLANs zwischen lokalen Agents und dem zentralen Hub.
+The **Proxy-Agent** acts as a lightweight relay in DMZs, branch offices, or isolated VLANs connecting local agents to the central Hub.
 
-### Eigenschaften als natives Go-Binary
-- **Zero-Dependencies:** Kompiliert mit `CGO_ENABLED=0` zu einem einzigen statischen Binary ohne externe Bibliotheken, Laufzeitumgebungen oder DLLs.
-- **Unterstützte Ziele:** `windows/amd64` (`pierward-proxy.exe`), `linux/amd64`, `linux/arm64`, `darwin/arm64`.
+### Native Go Binary Properties
+- **Zero Dependencies:** Compiled with `CGO_ENABLED=0` into a single static binary without runtime libraries or DLLs.
+- **Supported Targets:** `windows/amd64` (`pierward-proxy.exe`), `linux/amd64`, `linux/arm64`, `darwin/arm64`.
 
-### Betrieb unter Windows & Linux
+### Running on Windows & Linux
 - **Windows:**
-  - Läuft wahlweise interaktiv oder als nativer **Windows-Dienst** (über `golang.org/x/sys/windows/svc`).
-  - Geplante Dienst-Kommandos: `pierward-proxy service install` / `pierward-proxy service uninstall` sowie Konfiguration per YAML-Datei oder Umgebungsvariablen.
+  - Runs interactively or as a native **Windows Service** (`golang.org/x/sys/windows/svc`):
+    `pierward-proxy.exe service install` / `pierward-proxy.exe service uninstall`.
 - **Linux:**
-  - Betrieb über das Systemd-Template `pierward-proxy.service` mit dediziertem unprivilegiertem Benutzer.
-- **Netzwerk & Sicherheit:**
-  - Baut ausschließlich eine **ausgehende `wss://`-Verbindung** zum Hub auf (keine eingehende Port-Öffnung am Hub-Standort nötig).
-  - Akzeptiert im lokalen/isolierten Netz ausgehende `wss://`-Verbindungen von Agents und leitet `Envelope`-Nachrichten anhand von `target_id`/`source_id` weiter; die Agent-Authentifizierung erfolgt Ende-zu-Ende am Hub ([Hub-Agent-Protokoll](interfaces/hub-agent-protocol.md)).
+  - Managed via [pierward-proxy.service](../deploy/systemd/pierward-proxy.service) under an unprivileged system user.
+- **Networking & Security:**
+  - Establishes **only an outbound `wss://` connection** to the Hub (no inbound ports needed at the Hub site).
+  - Accepts local outbound `wss://` connections from isolated agents and forwards `Envelope` messages by `target_id`/`source_id`; agent authentication remains end-to-end at the Hub ([Hub-Agent Protocol](interfaces/hub-agent-protocol.md)).
 
 ---
 
-## 6. Air-Gapped / Offline Image-Transfer (inkl. Proxy-Agent)
+## 6. Air-Gapped / Offline Image Delivery (incl. Proxy-Agent)
 
-Auf Ziel-Hosts ohne Internet- oder Registry-Zugang (direkt oder hinter einem Proxy-Agent) stehen folgende Wege zur Verfügung:
-1. **Eingebauter OCI v2 Pull-Through Registry-Proxy (`/v2/...`) für das Agent-Bootstrap:** Sowohl der Hub als auch der Proxy-Agent (über seinen bestehenden WSS-Tunnel zum Hub — **ohne Docker-Daemon auf Hub oder Proxy**) stellen eine read-only OCI v2 Registry bereit. Im Standardmodus `agent-only` (`--registry-proxy-mode agent-only`) lässt sich das Agent-Image direkt ohne `docker login` vom Proxy bzw. Hub ziehen (`docker run -d ... <proxy-host>:8443/pierward-agent:latest`), während beliebige weitere Images (`<proxy-host>:8443/<upstream>/<repo>:<tag>`) ein gültiges Enrollment-/Agent-Token per `docker login` erfordern. *Hinweis für Docker-Daemons ohne TLS:* Läuft der Proxy im LAN per Plain HTTP oder selbstsigniertem Zertifikat, muss auf dem Docker-Host in `/etc/docker/daemon.json` einmalig `"insecure-registries": ["<proxy-host>:8443"]` (bzw. die interne CA) eingetragen werden.
-2. **Hub-Registry-Push (manuell & automatisch):** Der Hub greift zentral auf konfigurierte OCI-Registries zu (`GET/POST /api/v1/registries`), erkennt veraltete Images auf jedem Agent (`POST /api/v1/agents/{id}/images/check-updates`), lädt neue Images als `docker load`-TAR-Stream (`PullImageTar`) und pusht sie gechunkt über `Envelope` (transparent über den Proxy-Agent) direkt in `POST /images/load` des Ziel-Daemons (`POST /api/v1/agents/{id}/images/push` oder automatisch via Update-Policy `image_delivery: "hub_push"`).
-3. **Manueller Archiv-Upload:** `.tar`, `.tar.gz`, `.tgz` oder `.tar.zst` (aus `docker save` / `podman save`) lassen sich über die Web-UI oder `POST /api/v1/agents/{id}/images/load` ohne Zwischenspeicherung durch Hub und Proxy auf den Agent streamen (Limit konfigurierbar über `--max-image-upload-mb` / `PIERWARD_MAX_IMAGE_UPLOAD_MB`).
+For target hosts without internet or upstream registry access (directly or behind a Proxy-Agent), three mechanisms are available:
+
+1. **Built-in OCI v2 Pull-Through Registry Proxy (`/v2/...`) for Agent Bootstrapping:**
+   Both the Hub and the Proxy-Agent (tunneled over its existing outbound WSS connection to the Hub—**without Docker on Hub or Proxy**) expose a read-only OCI v2 registry. In default `agent-only` mode (`--registry-proxy-mode agent-only`), Docker hosts can pull the agent image without `docker login` (`docker run -d ... <proxy-host>:8443/pierward-agent:latest`), while any other upstream image (`<proxy-host>:8443/<upstream>/<repo>:<tag>`) requires a valid enrollment or agent token via `docker login`.
+   *Docker TLS note:* If the Proxy-Agent runs on plain HTTP or a self-signed certificate inside an isolated LAN, add `"insecure-registries": ["<proxy-host>:8443"]` to `/etc/docker/daemon.json` on the Docker host (or install your internal CA) and reload Docker.
+2. **Hub Registry Push (Manual & Automated):**
+   The Hub manages central OCI registry credentials (`GET/POST /api/v1/registries`), detects outdated images per agent (`POST /api/v1/agents/{id}/images/check-updates`), streams images from upstream registries via `PullImageTar`, and pushes them chunked over `Envelope` (transparently through the Proxy-Agent) directly into `POST /images/load` on the target daemon (`POST /api/v1/agents/{id}/images/push` or automatically via update policy `image_delivery: "hub_push"`).
+3. **Manual Archive Upload:**
+   `.tar`, `.tar.gz`, `.tgz`, or `.tar.zst` archives (from `docker save` / `podman save`) can be streamed through the Hub (and Proxy-Agent) into Docker/Podman via the web UI or `POST /api/v1/agents/{id}/images/load` without disk buffering (max size configurable via `--max-image-upload-mb` / `PIERWARD_MAX_IMAGE_UPLOAD_MB`).

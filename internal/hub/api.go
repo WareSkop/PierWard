@@ -25,7 +25,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const HubVersion = "0.2.2"
+const HubVersion = "0.2.3"
 
 const defaultAgentImage = "ghcr.io/pierward/pierward-agent:latest"
 

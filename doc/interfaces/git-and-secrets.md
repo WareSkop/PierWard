@@ -1,43 +1,43 @@
-# Schnittstelle: Git-Versionierung, `age`-Secrets & 1-Key-Recovery
+# Interface: Git Versioning, `age` Secrets & 1-Key Recovery
 
-Dieses Dokument beschreibt die Struktur des Git-Repositories, die native **`age`-Verschlüsselung** (`filippo.io/age`) sowie den Ablauf für Auto-Commits, Rollbacks und 1-Key-Disaster-Recovery (`internal/gitstore`).
+This document describes the Git repository layout, native **`age` encryption** (`filippo.io/age`), and workflows for auto-commits, rollbacks, and 1-key disaster recovery (`internal/gitstore`).
 
 ---
 
-## 1. Struktur des Git-Repositories
+## 1. Git Repository Structure
 
-Alle Konfigurationen von PierWard liegen deklarativ und versioniert in einem gemeinsamen Git-Repository:
+All PierWard configurations are stored declaratively and versioned in a shared Git repository:
 
 ```text
 pierward-config-repo/
-├── .gitignore                  # Blockiert *.env, *.key, *.pem, data/, *.db
-├── pierward.yaml              # Globale Hub-Einstellungen (Telemetry-Retention, Alerts)
-├── age-recipients.txt          # Öffentliche age-Schlüssel (age1...) für Verschlüsselung
+├── .gitignore                  # Blocks *.env, *.key, *.pem, data/, *.db
+├── pierward.yaml               # Global Hub settings (telemetry retention, alerts)
+├── age-recipients.txt          # Public age keys (age1...) for encryption
 ├── agents/
-│   ├── homeserver-01.yaml      # Agent-Metadaten (Name, Runtime, Labels — keine Tokens)
+│   ├── homeserver-01.yaml      # Agent metadata (name, runtime, labels — no tokens)
 │   └── nas-backup.yaml
 ├── networks/
-│   ├── lan_net.yaml            # Logische Netzwerke (Driver, Subnetz, IP-Pool, Agent-Bindings)
+│   ├── lan_net.yaml            # Logical networks (driver, subnet, IP pool, agent bindings)
 │   └── apps_internal.yaml
 ├── stacks/
 │   ├── nextcloud/
-│   │   ├── stack.yaml          # Ziel-Agent, Netzwerk-/IP-Zuweisung, Backup- & Update-Policy
-│   │   ├── compose.yaml        # Docker/Podman Compose-Definition (unverändert)
-│   │   └── .env.age            # Mit age verschlüsselte .env-Datei
+│   │   ├── stack.yaml          # Target agent, network/IP assignments, backup & update policies
+│   │   ├── compose.yaml        # Docker/Podman Compose definition (unmodified)
+│   │   └── .env.age            # age-encrypted .env file
 │   └── caddy/
 │       ├── stack.yaml
 │       ├── compose.yaml
 │       └── .env.age
 └── backup-targets/
-    └── nas-restic.yaml.age     # Verschlüsselte Restic-Target-Definition inkl. Repo-Passwort
+    └── nas-restic.yaml.age     # Encrypted Restic target definition incl. repo password
 ```
 
-### Beispiel `stacks/<name>/stack.yaml`
+### Example `stacks/<name>/stack.yaml`
 ```yaml
 schema_version: 1
 name: nextcloud
 agent_id: homeserver-01
-network_assignments:            # Grundlage für deterministisch generiertes compose.pierward.yaml
+network_assignments:            # Basis for deterministically generated compose.pierward.yaml
   app:
     - network: lan_net
       ipv4_address: "192.168.1.201"
@@ -57,62 +57,62 @@ updates:
   auto_rollback: true
 ```
 
-> **Hinweis:** `compose.pierward.yaml` wird im Git-Repo nicht eingecheckt (`.gitignore`), da sie jederzeit deterministisch aus `stack.yaml` und `networks/*.yaml` neu erzeugt wird.
+> **Note:** `compose.pierward.yaml` is excluded from Git (`.gitignore`) because it is deterministically regenerated from `stack.yaml` and `networks/*.yaml`.
 
 ---
 
-## 2. Verschlüsselungs-Spezifikation (`age`)
+## 2. Encryption Specification (`age`)
 
-### Prinzip
-- Eingesetzt wird ausschließlich die native Go-Bibliothek `filippo.io/age` (X25519).
-- **Public Key (`age1...`):** Wird in `age-recipients.txt` im Git gespeichert. Jeder Hub kann damit jederzeit neue oder geänderte Secrets verschlüsseln.
-- **Private Key (`AGE-SECRET-KEY-1...`):** Wird **niemals** ins Git-Repository geschrieben. Der Administrator sichert diesen einzigen Schlüssel im Passwortmanager (z. B. KeePassXC, Bitwarden).
-- **Laufzeit im Hub:** Für automatische Deploys und Restores ohne manuelle Eingabe nach Neustarts speichert der Hub den Schlüssel optional in einer geschützten lokalen Datei (`<data-dir>/age.key`, Dateirechte `0600`, außerhalb des Git-Repos) — oder der Admin entsperrt ihn nach Hub-Start einmalig im RAM über `POST /api/v1/secrets/import-key`. Ist der Private Key gesperrt, schlägt ein Deploy von Stacks mit verschlüsselten Secrets sauber mit `423 AGE_KEY_LOCKED` fehl.
+### Principle
+- Uses only native Go `filippo.io/age` (X25519).
+- **Public Key (`age1...`):** Stored in `age-recipients.txt` in Git. The Hub can encrypt new or updated secrets at any time.
+- **Private Key (`AGE-SECRET-KEY-1...`):** **Never** written to the Git repository. Store this single key securely in a password manager (e.g., KeePassXC, Bitwarden).
+- **Hub Runtime:** For unattended deploys and backups across restarts, the Hub optionally persists the key in a protected local file (`<data-dir>/age.key`, mode `0600`, outside the Git repo), or the admin unlocks it in RAM after startup via `POST /api/v1/secrets/import-key`. If the private key is locked, deploying stacks with encrypted secrets cleanly fails with `423 AGE_KEY_LOCKED`.
 
-### Was wird verschlüsselt?
-1. Alle `.env`-Dateien der Stacks → `stacks/<name>/.env.age` (ASCII-armored PEM oder binär; empfohlen **ASCII-armored**, um saubere Git-Diffs zu behalten).
-2. Alle Restic-Backup-Ziele & Zugangsdaten (Repo-Passwort, SFTP-Key/Passwort, REST-Credentials) → `backup-targets/<name>.yaml.age`.
-3. Private Registry-Credentials und Alert-Webhook-Secrets → `secrets.yaml.age`.
+### What Gets Encrypted?
+1. All stack `.env` files → `stacks/<name>/.env.age` (ASCII-armored for clean Git diffs).
+2. All Restic backup targets & credentials (repo password, SFTP key/password, REST credentials) → `backup-targets/<name>.yaml.age`.
+3. Private OCI registry credentials (`registries.secret_age_blob`) and alert webhook secrets.
 
-### Pre-Commit-Secret-Guard (Invarianten-Schutz)
-Bevor `internal/gitstore` einen `git commit` ausführt, läuft verpflichtend ein lokaler Validator:
-- Prüft auf verbotene Dateinamen (`.env`, `*.key`, `id_rsa`, `id_ed25519`, `*.pem`).
-- Scannt geänderte Klartext-Dateien (z. B. `compose.yaml`) heuristisch auf verdächtige Muster (`AGE-SECRET-KEY-`, unreferenzierte Passwort-Literals) und warnt bzw. blockiert bei Verstößen.
-- Verifiziert, dass `.gitignore` alle Ausschlussregeln enthält.
+### Pre-Commit Secret Guard (Invariant Protection)
+Before `internal/gitstore` runs `git commit`, a mandatory local validator:
+- Rejects forbidden filenames (`.env`, `*.key`, `id_rsa`, `id_ed25519`, `*.pem`).
+- Heuristically scans modified plaintext files (e.g., `compose.yaml`) for suspicious patterns (`AGE-SECRET-KEY-`, unreferenced credential literals) and blocks violations.
+- Verifies `.gitignore` retains all exclusion rules.
 
 ---
 
-## 3. Git-Workflows & Commit-Konventionen
+## 3. Git Workflows & Commit Conventions
 
-- **Auto-Commit:** Jede Änderung über die Web-UI (Stack anlegen/bearbeiten, Policy ändern, Target anlegen) schreibt die Dateien in das lokale Arbeitsverzeichnis des Repos, führt den Pre-Commit-Guard aus, erstellt einen Commit und pusht (wenn Auto-Push aktiv ist) zum Remote.
-- **Commit-Message-Format:**
+- **Auto-Commit:** Every change in the web UI (create/edit stack, update policy, backup target) writes files to the Hub's local repo clone, runs the pre-commit guard, commits, and pushes to remote if auto-push is enabled.
+- **Commit Message Format:**
   - `stack(nextcloud): update compose.yaml and .env.age [by admin]`
   - `policy(caddy): enable auto-update with pre-backup [by admin]`
   - `agent(homeserver-01): register metadata`
-- **Rollback:** Über `/api/v1/git/rollback` lädt der Hub den Zustand eines ausgewählten Commits (gesamter Stack oder nur `compose.yaml`/`.env.age`), erstellt einen **neuen Vorwärts-Commit** (`revert(nextcloud): restore from <short-sha>`), damit die Git-Historie linear bleibt, und bietet direkt das erneute `stack.deploy` an.
-- **Konfliktbehandlung:** Schlägt `git pull --rebase` vor einem Push wegen externer Änderungen fehl, bricht der Hub den Rebase sauber via `git rebase --abort` ab, markiert den Git-Status in der UI als `conflict` und zeigt die betroffenen Dateien an.
+- **Rollback:** Via `/api/v1/git/rollback`, the Hub loads a selected commit state, creates a **new forward commit** (`revert(nextcloud): restore from <short-sha>`) to keep history linear, and allows immediate re-deployment.
+- **Conflict Handling:** If `git pull --rebase` encounters external edits, the Hub aborts the rebase cleanly (`git rebase --abort`), marks Git status as `conflict`, and lists the conflicting files in the UI.
 
 ---
 
-## 4. 1-Key-Disaster-Recovery-Ablauf
+## 4. 1-Key Disaster Recovery Flow
 
-Wenn der alte Server komplett ausfällt, reicht ein frisches System + Git-Repo-URL + **ein einziger `age`-Private-Key**:
+If the old server is completely lost, all you need is a fresh host, the Git repo URL, and **one `age` private key**:
 
 ```mermaid
 sequenceDiagram
     participant Admin as "Administrator"
-    participant NewHub as "Neuer Hub"
-    participant Git as "Git-Repository"
-    participant Agent as "Neuer Agent"
-    participant Restic as "Restic Backup-Storage"
+    participant NewHub as "New Hub"
+    participant Git as "Git Repository"
+    participant Agent as "New Agent"
+    participant Restic as "Restic Backup Storage"
 
-    Admin->>NewHub: Startet frischen Hub und öffnet Recovery-Wizard
-    Admin->>NewHub: Gibt Git-URL (+ SSH/PAT) und AGE-SECRET-KEY ein
-    NewHub->>Git: Klont Konfig-Repository
-    NewHub->>NewHub: Entschlüsselt backup-targets/*.yaml.age und stacks/*/.env.age
-    NewHub->>NewHub: Stellt Stacks, Policies & Targets in SQLite wieder her
-    Admin->>Agent: Startet Agent auf Ersatz-Hardware & verbindet mit Hub
-    NewHub->>Agent: Spielt Stack-Konfigs + letzten Restic-Snapshot ein
-    Restic->>Agent: Stellt Volumes & DB-Dumps wieder her
-    Agent-->>NewHub: Stacks laufen wieder
+    Admin->>NewHub: Start fresh Hub and open Recovery Wizard
+    Admin->>NewHub: Provide Git URL (+ SSH/PAT) and AGE-SECRET-KEY
+    NewHub->>Git: Clone config repository
+    NewHub->>NewHub: Decrypt backup-targets/*.yaml.age and stacks/*/.env.age
+    NewHub->>NewHub: Restore stacks, policies & targets into SQLite
+    Admin->>Agent: Start Agent on replacement host & connect to Hub
+    NewHub->>Agent: Deploy stack configs + restore latest Restic snapshot
+    Restic->>Agent: Restore volumes & DB dumps
+    Agent-->>NewHub: Stacks are back online
 ```

@@ -23,7 +23,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const AgentVersion = "0.2.2"
+const AgentVersion = "0.2.3"
 
 type Config struct {
 	AgentID            string

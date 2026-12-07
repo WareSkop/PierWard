@@ -1,12 +1,12 @@
-# Schnittstelle: Runtime-Adapter, Docker/Podman & Migration
+# Interface: Runtime Adapter, Docker/Podman & Migration
 
-Dieses Dokument definiert die Abstraktionsschicht `internal/runtime` für **Docker** und **Podman** sowie die Schnittstellen und Regeln für Stack-Portabilität, geplante Migration und 1-Klick-Failover.
+This document defines the `internal/runtime` abstraction layer for **Docker** and **Podman** as well as stack portability, planned migration, and 1-click failover.
 
 ---
 
-## 1. Go-Interface `RuntimeAdapter`
+## 1. Go Interface `RuntimeAdapter`
 
-Alle Container- und Compose-Operationen auf dem Agent laufen ausschließlich über dieses Interface (`internal/runtime/adapter.go`):
+All container and Compose operations on an agent go exclusively through this interface (`internal/runtime/adapter.go`):
 
 ```go
 package runtime
@@ -25,16 +25,16 @@ const (
 )
 
 type RuntimeAdapter interface {
-    // Info liefert Capabilities, Socket-Pfad, Version und Rootless-Status.
+    // Info returns capabilities, socket path, version, and rootless status.
     Info(ctx context.Context) (RuntimeInfo, error)
 
-    // Stack-Operationen (basierend auf STACKS_DIR/<stackName>/compose.yaml)
+    // Stack operations (based on STACKS_DIR/<stackName>/compose.yaml)
     ListStacks(ctx context.Context) ([]StackSummary, error)
     DeployStack(ctx context.Context, req DeployStackRequest) (DeployStackResult, error)
     StopStack(ctx context.Context, stackName string, timeout time.Duration) error
     RemoveStack(ctx context.Context, stackName string, removeVolumes bool) error
 
-    // Container-Operationen
+    // Container operations
     ListContainers(ctx context.Context, stackFilter string) ([]ContainerInfo, error)
     InspectContainer(ctx context.Context, containerID string) (ContainerInspect, error)
     ContainerAction(ctx context.Context, containerID string, action ContainerAction) error
@@ -42,7 +42,7 @@ type RuntimeAdapter interface {
     StreamLogs(ctx context.Context, req LogStreamRequest) (io.ReadCloser, error)
     ContainerStats(ctx context.Context, containerID string) (ContainerStatsSample, error)
 
-    // Volumes, Images, Netzwerke & Host-Informationen
+    // Volumes, Images, Networks & Host Information
     ListVolumes(ctx context.Context, stackFilter string) ([]VolumeInfo, error)
     ListImages(ctx context.Context) ([]ImageInfo, error)
     PullImage(ctx context.Context, imageRef string, auth *RegistryAuth) error
@@ -57,105 +57,95 @@ type RuntimeAdapter interface {
 }
 ```
 
-### Wichtige Datenstrukturen
-- `DeployStackRequest`: `StackName`, `ComposeYAML`, `OverrideYAML` (optional für `compose.pierward.yaml`), `EnvContent` (im RAM übergeben, mit `0600` geschrieben), `PullBeforeUp bool`, `WaitHealthyTimeout time.Duration`.
-- `ContainerInspect`: Enthält `ID`, `Name`, `Image`, `ImageID` (lokaler Config-Digest `sha256:...`), `RepoDigests []string`, `State` (`running`, `exited`, `restarting`), `HealthStatus` (`healthy`, `unhealthy`, `none`), `Mounts []MountInfo` (Name, Type `volume|bind`, Source, Destination), `Labels map[string]string`.
-- `ImageInfo`: Enthält `ID`, `RepoTags []string`, `RepoDigests []string`, `Size int64`, `Created int64`.
-- `ImageLoadResult`: Enthält `LoadedImages []string`, `Output string`, `BytesTransferred int64`, `DurationMs int64`.
+### Key Data Structures
+- `DeployStackRequest`: `StackName`, `ComposeYAML`, `OverrideYAML` (optional for `compose.pierward.yaml`), `EnvContent` (passed in RAM, written `0600`), `PullBeforeUp bool`, `WaitHealthyTimeout time.Duration`.
+- `ContainerInspect`: `ID`, `Name`, `Image`, `ImageID` (local config digest `sha256:...`), `RepoDigests []string`, `State` (`running`, `exited`, `restarting`), `HealthStatus` (`healthy`, `unhealthy`, `none`), `Mounts []MountInfo` (Name, Type `volume|bind`, Source, Destination), `Labels map[string]string`.
+- `ImageInfo`: `ID`, `RepoTags []string`, `RepoDigests []string`, `Size int64`, `Created int64`.
+- `ImageLoadResult`: `LoadedImages []string`, `Output string`, `BytesTransferred int64`, `DurationMs int64`.
 - `HostPortBinding`: `Protocol` (`tcp`|`udp`), `HostIP`, `HostPort`, `ContainerName`.
 
 ---
 
-## 2. Docker vs. Podman — Besonderheiten & Auto-Discovery
+## 2. Docker vs. Podman — Differences & Auto-Discovery
 
-### Socket-Auto-Discovery (Reihenfolge, falls nicht explizit konfiguriert)
-1. Umgebungsvariable `DOCKER_HOST` bzw. Konfig-Wert `runtime.socket`
+### Socket Auto-Discovery Order (when not explicitly configured)
+1. `DOCKER_HOST` / `--socket`
 2. Docker Rootful: `/var/run/docker.sock`
 3. Podman Rootful: `/run/podman/podman.sock`
-4. Podman Rootless: `$XDG_RUNTIME_DIR/podman/podman.sock` (typisch `/run/user/1000/podman/podman.sock`)
+4. Podman Rootless: `$XDG_RUNTIME_DIR/podman/podman.sock` (typically `/run/user/1000/podman/podman.sock`)
 
-### Behandeln von Runtime-Unterschieden
-| Thema | Docker | Podman (Rootful & Rootless) |
+### Runtime Comparison
+| Topic | Docker | Podman (Rootful & Rootless) |
 | :--- | :--- | :--- |
-| **API-Zugriff** | Docker Engine API über Unix-Socket | Docker-kompatible REST-API über `podman.sock` |
-| **Compose-Aufruf** | `docker compose -f compose.yaml ...` | `podman compose -f compose.yaml ...` (alternativ `podman-compose`) |
-| **Netzwerk / Privilegierte Ports** | Ports `< 1024` standardmäßig möglich | Rootless: Ports `< 1024` erfordern `net.ipv4.ip_unprivileged_port_start` |
-| **Volume-Pfade** | `/var/lib/docker/volumes/<name>/_data` | Rootless: `~/.local/share/containers/storage/volumes/<name>/_data` |
-| **UID/GID & SELinux** | Standard Host-UIDs (sofern kein userns-remap) | User-Namespaces (`subuid`/`subgid`); `:Z` / `:z` Mount-Labels bei SELinux |
-
-> **Hinweis:** Für Volume-Backups ermittelt der Adapter den tatsächlichen Host-Pfad eines Volumes per `Inspect` (`Mountpoint`), sodass Restic und File-Checks ohne hartcodierte Docker-Pfade funktionieren.
+| **API Access** | Docker Engine API via Unix socket | Docker-compatible REST API via `podman.sock` |
+| **Compose CLI** | `docker compose -f compose.yaml ...` | `podman compose -f compose.yaml ...` |
+| **Privileged Ports** | Ports `< 1024` allowed by default | Rootless: ports `< 1024` require `net.ipv4.ip_unprivileged_port_start` |
+| **Volume Paths** | `/var/lib/docker/volumes/<name>/_data` | Rootless: `~/.local/share/containers/storage/volumes/<name>/_data` |
+| **UID/GID & SELinux** | Standard host UIDs | User namespaces (`subuid`/`subgid`); `:Z` / `:z` mount labels on SELinux |
 
 ---
 
-## 3. Stack-Dateisystem-Konventionen (Portabilität)
+## 3. Stack Filesystem Conventions (Portability)
 
-Um Stacks nahtlos zwischen Servern bewegen zu können, gilt auf jedem Agent ein einheitliches Layout unterhalb von `STACKS_DIR`:
-- Docker / Rootful: Standard `/opt/pierward/stacks/`
-- Rootless Podman: Standard `~/.local/share/pierward/stacks/`
+To move stacks seamlessly across hosts, every agent uses a uniform layout under `STACKS_DIR`:
+- Docker / Rootful: default `/opt/pierward/stacks/`
+- Rootless Podman: default `~/.local/share/pierward/stacks/`
 
 ```text
 <STACKS_DIR>/
 └── <stack-name>/
-    ├── compose.yaml            # Vom Hub bereitgestellt (Benutzerdatei, bleibt unangetastet)
-    ├── compose.pierward.yaml  # Optional: automatisch generierte Netzwerk-/IP-/Label-Overrides
-    ├── .env                    # Nur lokal zur Laufzeit, Modus 0600, nie in Git
-    └── data/                   # Empfohlenes Verzeichnis für relative Bind-Mounts (./data/...)
+    ├── compose.yaml            # Hub-delivered user file (untouched)
+    ├── compose.pierward.yaml   # Optional: auto-generated network/IP/label overrides
+    ├── .env                    # Runtime-only, mode 0600, never in Git
+    └── data/                   # Recommended directory for relative bind mounts (./data/...)
 ```
 
-Beim Deploy und Stop führt der Agent Compose immer mit `-f compose.yaml` (und falls vorhanden `-f compose.pierward.yaml`) aus (siehe [Netzwerkverwaltung & IPAM](networking.md)).
-
-### Portabilitäts-Linter
-Vor dem Speichern oder Ausrollen prüft der Hub (und warnt in der Web-UI) folgende Punkte:
-- **Absolute Host-Pfade** in `volumes:` (z. B. `/mnt/disk1/media:/media`) → Warnung `ABS_HOST_PATH` (*„Erschwert Migration/Failover; relative Pfade `./data/...` oder Named Volumes bevorzugen“*).
-- **Feste Host-IP-Bindings** (z. B. `192.168.1.10:8080:80`) → Warnung `HOST_IP_BINDING`.
-- **Hardware-Devices** (`/dev/dri`, USB-Passthrough) → Hinweis `DEVICE_PASSTHROUGH` beim Migrations-Check.
+### Portability Linter
+Before saving or deploying, the Hub checks and warns in the web UI on:
+- **Absolute host paths** in `volumes:` (e.g., `/mnt/disk1/media:/media`) → warning `ABS_HOST_PATH`
+- **Fixed host IP bindings** (e.g., `192.168.1.10:8080:80`) → warning `HOST_IP_BINDING`
+- **Hardware devices** (`/dev/dri`, USB passthrough) → hint `DEVICE_PASSTHROUGH`
 
 ---
 
-## 4. Schnittstelle für Migration (A → B) & 1-Klick-Failover
+## 4. Planned Migration (A → B) & 1-Click Failover
 
-### 4.1 Geplante Migration (`Server A → Server B`)
+### 4.1 Planned Migration (`Server A → Server B`)
 
 ```mermaid
 sequenceDiagram
-    participant UI as "Web-UI / Hub"
-    participant A as "Agent A (Quelle)"
+    participant UI as "Web UI / Hub"
+    participant A as "Agent A (Source)"
     participant R as "Restic Storage"
-    participant B as "Agent B (Ziel)"
+    participant B as "Agent B (Target)"
 
-    UI->>B: Pre-Flight-Check (Arch, freie Ports, Runtime, UID/GID)
+    UI->>B: Pre-Flight Check (Arch, free ports, runtime, UID/GID)
     B-->>UI: Check OK
-    UI->>A: stack.stop (sauberes Herunterfahren)
-    A-->>UI: Gestoppt
-    UI->>A: backup.run (letzter inkrementeller Snapshot + DB-Dump)
-    A->>R: Snapshot schreiben
+    UI->>A: stack.stop (graceful shutdown)
+    A-->>UI: Stopped
+    UI->>A: backup.run (final incremental snapshot + DB dump)
+    A->>R: Write snapshot
     A-->>UI: Snapshot ID
-    UI->>B: stack.deploy (Konfig + .env anlegen, noch nicht starten)
-    UI->>B: backup.restore (Snapshot ID in Ziel-Volumes)
-    R->>B: Daten wiederherstellen
+    UI->>B: stack.deploy (stage config + .env)
+    UI->>B: backup.restore (Snapshot ID into target path/volumes)
+    R->>B: Restore data
     B-->>UI: Restore OK
-    UI->>B: stack.deploy (Start + Healthcheck)
+    UI->>B: stack.deploy (start + healthcheck)
     B-->>UI: Healthy
-    UI->>UI: Post-Migration-Webhook (z. B. DNS / Reverse Proxy)
-    UI->>A: stack.remove (altes Deployment deaktivieren)
+    UI->>UI: Post-Migration Webhook (optional)
+    UI->>A: stack.remove (deactivate old deployment)
 ```
 
-### 4.2 Pre-Flight-Check-Ergebnis
-Der Hub prüft vor Beginn einer Migration:
-1. **Architektur:** Stimmt `target.arch` mit `source.arch` überein (oder unterstützt das Image Multi-Arch)?
-2. **Port-Kollisionen:** Abgleich von `UsedHostPorts` auf Ziel-Agent B gegen alle veröffentlichten Ports des Stacks.
-3. **Netzwerk- & Runtime-Hinweise:** Prüfung aller zugewiesenen logischen Netzwerke auf vorhandene `agent_bindings` auf Agent B, Rootful-Prüfung bei `macvlan`/`ipvlan` sowie Wechsel `Docker ↔ Rootless Podman` (Warnung bei privilegierten Ports `< 1024`, automatische UID/GID-Korrektur beim Restore über `chown`/Podman `unshare`).
-4. **Backup-Ziel erreichbar:** Verifizierung, dass Agent B Zugriff auf dasselbe Restic-Repository hat.
+### 4.2 Pre-Flight Check Validations
+1. **Architecture:** Does `target.arch` match `source.arch`?
+2. **Port Collisions:** Compares `UsedHostPorts` on Agent B against published stack ports.
+3. **Network & Runtime Compatibility:** Checks all assigned logical networks have `agent_bindings` on Agent B, verifies rootful requirement for `macvlan`/`ipvlan`, and flags `Docker ↔ Rootless Podman` transitions.
+4. **Backup Target Reachability:** Verifies Agent B can access the shared Restic repository.
 
-### 4.3 1-Klick-Failover bei Ausfall von Server A
-Ist Agent A `offline`, überspringt der Workflow die Schritte auf Agent A:
-1. Pre-Flight-Check auf Ziel-Agent B.
-2. Ausrollen von `compose.yaml` + entschlüsselter `.env` aus dem Hub/Git-Stand.
-3. Einspielen des **letzten erfolgreichen Restic-Snapshots** (inkl. letztem DB-Dump) auf Agent B.
-4. Start + Healthcheck + optionaler Post-Migration-Webhook.
-5. Wird Agent A später wieder online, verhindert der Hub anhand des geänderten `stack_deployments.agent_id` automatisch ein unkontrolliertes Mitlaufen des alten Stacks (Hub weist Agent A an, den veralteten Stack zu stoppen, um Split-Brain auszuschließen).
+### 4.3 1-Click Failover on Server A Outage
+If Agent A is `offline`, the Hub skips Agent A steps, runs pre-flight checks on Agent B, deploys `compose.yaml` + decrypted `.env` from Hub/Git, restores the latest Restic snapshot onto Agent B, and starts the stack.
 
-### 4.4 Post-Migration-Webhook Payload
+### 4.4 Post-Migration Webhook Payload
 ```json
 {
   "event": "stack.migrated",

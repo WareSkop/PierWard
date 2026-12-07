@@ -1,29 +1,29 @@
-# Schnittstelle: Hub ↔ Agent ↔ Proxy-Agent Protokoll
+# Interface: Hub ↔ Agent ↔ Proxy-Agent Protocol
 
-Dieses Dokument spezifiziert das Transport-, Routing- und Nachrichtenprotokoll zwischen **Hub**, **Agent** und **Proxy-Agent** (`internal/protocol`, `internal/proxy`).
+This document specifies the transport, routing, and message protocol between **Hub**, **Agent**, and **Proxy-Agent** (`internal/protocol`, `internal/proxy`).
 
 ---
 
-## 1. Verbindungsaufbau & Authentifizierung
+## 1. Connection Setup & Authentication
 
 ### Transport
-- **Protokoll:** Ausgehende WebSocket-Verbindung über TLS (`wss://<hub-host>:<port>/api/v1/agent/ws` für Agents bzw. `/api/v1/proxy/ws` für Proxy-Agents).
-- **Richtung:** Immer **Agent → Hub** bzw. **Agent → Proxy-Agent → Hub**. Der Hub baut niemals ausgehende TCP-Verbindungen zu Agents auf.
-- **Standalone-Modus:** Nutzt dasselbe `Envelope`-Protokoll über einen In-Memory-Channel-Transport (kein TCP/TLS-Overhead nötig).
+- **Protocol:** Outbound WebSocket over TLS (`wss://<hub-host>:<port>/api/v1/agent/ws` for Agents or `/api/v1/proxy/ws` for Proxy-Agents).
+- **Direction:** Always **Agent → Hub** or **Agent → Proxy-Agent → Hub**. The Hub never initiates outbound TCP connections to Agents.
+- **Standalone Mode:** Uses the exact same `Envelope` protocol over an in-memory channel transport (`protocol.NewPipePair`).
 
-### Handshake-Header & Authentifizierung
-Beim WebSocket-Upgrade sendet der Agent bzw. Proxy:
-- `Authorization: Bearer <agent_token>` (bei Erstregistrierung über einmaliges `<enrollment_token>`)
-- `X-PierWard-Agent-ID: <uuid>` (bzw. `X-PierWard-Proxy-ID: <proxy_id>` auf `/api/v1/proxy/ws`)
+### Handshake Headers & Authentication
+During the WebSocket upgrade, the Agent or Proxy sends:
+- `Authorization: Bearer <agent_token>` (or one-time `<enrollment_token>` on initial registration)
+- `X-PierWard-Agent-ID: <id>` (or `X-PierWard-Proxy-ID: <proxy_id>` on `/api/v1/proxy/ws`)
 - `X-PierWard-Protocol-Version: 1`
-- Optional bei mTLS: Client-Zertifikat auf TLS-Ebene.
+- Optional with mTLS: TLS client certificate.
 
-Unmittelbar nach Verbindungsaufbau sendet der Agent `agent.hello` mit seinen Capabilities (inkl. optionalem `deploy_mode` (`"container"` | `"binary"`) und `container_id` für Self-Updates, siehe [Deployment & Self-Update](../deployment.md)):
+Immediately after connecting, the Agent sends `agent.hello` with its capabilities (including `deploy_mode` (`"container"` | `"binary"`) and `container_id` for self-updates; see [Deployment & Self-Update](../deployment.md)):
 
 ```json
 {
   "agent_name": "homeserver-01",
-  "agent_version": "0.1.0",
+  "agent_version": "0.2.3",
   "deploy_mode": "container",
   "container_id": "a1b2c3d4e5f6",
   "os": "linux",
@@ -37,17 +37,16 @@ Unmittelbar nach Verbindungsaufbau sendet der Agent `agent.hello` mit seinen Cap
 }
 ```
 
-### Reconnect-Verhalten
-- Exponential Backoff mit Jitter: Start bei `1 s`, Verdopplung bis max. `60 s`, ±20 % Jitter.
-- Heartbeat via `agent.heartbeat` alle `15 s`; bleiben `3` Heartbeats aus (`45 s`), markiert der Hub den Agent als `offline`.
+### Reconnect Behavior
+- Exponential backoff with jitter: starts at `1s`, doubles up to `60s`, ±20% jitter.
+- Heartbeat via `agent.heartbeat` every `15s`; if `3` heartbeats are missed (`45s`), the Hub marks the agent `offline`.
 
 ---
 
-## 2. Einheitliches Envelope-Format
+## 2. Unified Envelope Format
 
-Jede Nachricht im System — ob direkt oder über einen Proxy-Agent geleitet — wird in einem `Envelope` gekapselt:
+Every message in the system—whether direct or relayed through a Proxy-Agent—is wrapped in an `Envelope`:
 
-### Go-Struktur (`internal/protocol/envelope.go`)
 ```go
 package protocol
 
@@ -64,156 +63,135 @@ const (
 )
 
 type Envelope struct {
-    Version       int             `json:"version"`                  // Aktuell: 1
-    ID            string          `json:"id"`                       // Eindeutige UUIDv7 dieser Nachricht
-    CorrelationID string          `json:"correlation_id,omitempty"` // Verknüpft RPC-Response / Stream mit Request
-    StreamID      string          `json:"stream_id,omitempty"`      // Multiplex-ID für laufende Streams
-    SourceID      string          `json:"source_id"`                // "hub" oder agent_id / proxy_id
-    TargetID      string          `json:"target_id"`                // "hub" oder agent_id
-    HopCount      int             `json:"hop_count"`                // Schutz gegen Routing-Schleifen (Max: 4)
+    Version       int             `json:"version"`                  // Currently: 1
+    ID            string          `json:"id"`                       // Unique UUIDv7
+    CorrelationID string          `json:"correlation_id,omitempty"` // Links RPC response to request
+    StreamID      string          `json:"stream_id,omitempty"`      // Multiplex ID for active streams
+    SourceID      string          `json:"source_id"`                // "hub" or agent_id / proxy_id
+    TargetID      string          `json:"target_id"`                // "hub" or agent_id
+    HopCount      int             `json:"hop_count"`                // Loop guard (Max: 4)
     Timestamp     time.Time       `json:"timestamp"`                // UTC RFC3339Nano
-    Type          string          `json:"type"`                     // z. B. "stack.deploy"
-    Encoding      Encoding        `json:"encoding"`                 // "json" oder "zstd+json"
-    Payload       json.RawMessage `json:"payload"`                  // JSON-Objekt oder Base64-zstd-Payload
-}
-```
-
-### Beispiel (JSON)
-```json
-{
-  "version": 1,
-  "id": "01938a4f-7c10-7000-8000-000000000042",
-  "correlation_id": "01938a4f-7c00-7000-8000-000000000041",
-  "source_id": "agent-home-01",
-  "target_id": "hub",
-  "hop_count": 1,
-  "timestamp": "2026-12-02T20:20:00Z",
-  "type": "stack.deploy.result",
-  "encoding": "json",
-  "payload": {
-    "stack_name": "caddy",
-    "success": true,
-    "duration_ms": 1840
-  }
+    Type          string          `json:"type"`                     // e.g. "stack.deploy"
+    Encoding      Encoding        `json:"encoding"`                 // "json" or "zstd+json"
+    Payload       json.RawMessage `json:"payload"`                  // JSON object
 }
 ```
 
 ---
 
-## 3. Nachrichtentypen
+## 3. Message Types
 
 ### 3.1 Control & Lifecycle
-| Typ | Richtung | Beschreibung |
+| Type | Direction | Description |
 | :--- | :--- | :--- |
-| `agent.hello` | Agent → Hub | Capabilities, Runtime-Info, Host-Metadaten nach Connect |
-| `agent.welcome` | Hub → Agent | Bestätigung, zugewiesene Config (Telemetry-Intervall, Log-Level) |
-| `agent.heartbeat` | Bidirektional | Keepalive inkl. aktueller Zeit & Pufferfüllstand |
-| `agent.capabilities` | Agent → Hub | Update bei geänderter Runtime-/Restic-Version |
-| `proxy.register` | Proxy → Hub | Proxy-Agent meldet sich als Relay an |
-| `proxy.agent_status` | Proxy → Hub | Proxy meldet Connect/Disconnect eines nachgelagerten Agents |
-| `proxy.route_error` | Proxy → Sender | Ziel-Agent nicht erreichbar oder `hop_count` überschritten |
+| `agent.hello` | Agent → Hub | Capabilities, runtime info, host metadata after connect |
+| `agent.welcome` | Hub → Agent | Confirmation, assigned token (if enrolled) and heartbeat interval |
+| `agent.heartbeat` | Bidirectional | Keepalive including timestamp & offline buffer usage |
+| `proxy.register` | Proxy → Hub | Proxy-Agent registers as relay |
+| `proxy.agent_status` | Proxy → Hub | Proxy reports connect/disconnect of a downstream agent |
+| `proxy.route_error` | Proxy ↔ Hub | Target agent unreachable, unauthorized, or `hop_count` exceeded |
 
 ### 3.2 RPC Request / Response (`<action>` & `<action>.result`)
-Jeder Request enthält `id`; die Antwort setzt `correlation_id = request.id`. Bei Fehlern enthält das Result-Payload `{ "success": false, "error": { "code": "...", "message": "..." } }`.
+Every request carries `id`; the reply sets `correlation_id = request.id`. Errors return `{ "success": false, "error": { "code": "...", "message": "..." } }`.
 
-| Typ | Richtung | Kerninhalt / Zweck |
+| Type | Direction | Purpose |
 | :--- | :--- | :--- |
-| `stack.list` | Hub → Agent | Alle bekannten Compose-Stacks & Container-Zustände abfragen |
-| `stack.deploy` | Hub → Agent | `stack_name`, `compose_yaml`, optional `override_yaml` (`compose.pierward.yaml`), entschlüsselte `env_content`, `pull: bool` |
+| `stack.list` | Hub → Agent | List known Compose stacks & container states |
+| `stack.deploy` | Hub → Agent | `stack_name`, `compose_yaml`, optional `override_yaml` (`compose.pierward.yaml`), decrypted `env_content`, `pull: bool` |
 | `stack.stop` | Hub → Agent | `stack_name`, `timeout_sec` |
-| `stack.remove` | Hub → Agent | `stack_name`, `remove_volumes: bool` (Standard `false`) |
+| `stack.remove` | Hub → Agent | `stack_name`, `remove_volumes: bool` (default `false`) |
+| `stack.effective` | Hub → Agent | Render merged Compose config (`compose config`) |
+| `container.list` | Hub → Agent | List containers (optionally filtered by stack) |
 | `container.action` | Hub → Agent | `container_id`, `action` (`start`\|`stop`\|`restart`\|`pause`\|`unpause`) |
-| `container.inspect` | Hub → Agent | Liefert Runtime-Inspect-JSON inkl. `RepoDigests`, Mounts & Health |
-| `host.ports` | Hub → Agent | Alle aktuell belegten Host-TCP/UDP-Ports für Migrations-Checks |
-| `host.interfaces` | Hub → Agent | Verfügbare Host-Netzwerkschnittstellen für `macvlan`/`ipvlan`-Bindings |
-| `network.list` | Hub → Agent | Bestehende Container-Netzwerke inkl. Subnetz/Treiber abfragen |
-| `network.ensure` | Hub → Agent | Verwaltetes `bridge`/`macvlan`/`ipvlan`-Netzwerk mit IPAM-Parametern anlegen/abgleichen |
-| `network.remove` | Hub → Agent | Verwaltetes Netzwerk auf dem Host entfernen |
-| `backup.test` | Hub → Agent | Target-Mountpoint, Restic-Version und Repository-Init prüfen |
-| `backup.run` | Hub → Agent | Backup-Job-Definition (Target-Credentials, Strategie, DB-Hooks, Excludes) |
-| `backup.snapshots` | Hub → Agent | Restic-Snapshots für ein Target/Stack abfragen |
-| `backup.restore` | Hub → Agent | Snapshot-ID, Ziel-Stack-Pfad, optionale DB-Restore-Anweisung |
-| `backup.maintenance` | Hub → Agent | `forget --prune`, `check` oder `unlock` (nur explizit) |
-| `update.check` | Hub → Agent | Lokale Image-Digests melden oder Digest-Check auslösen |
-| `update.apply` | Hub → Agent | Stack/Service mit neuem Image neu ausrollen inkl. Healthcheck/Rollback (`skip_pull` optional für Hub-Push) |
-| `image.list` | Hub → Agent | Alle lokal auf dem Agent vorhandenen Container-Images inkl. Tags, Digests und Größe abfragen |
-| `image.remove` | Hub → Agent | Lokales Container-Image auf dem Agent entfernen (`image_id`, `force`) |
-| `image.upload.start` | Hub → Agent | Startet einen gechunkten Image-Stream (`upload_id`, `filename`, `total_bytes`, `chunk_size`, `archive_format`) in `POST /images/load` |
-| `image.upload.chunk` | Hub → Agent | Überträgt einen geordneten 256-KiB-Chunk (`upload_id`, `seq`, `data`, `sha256`, `compressed`) mit ACK-Backpressure |
-| `image.upload.finish` | Hub → Agent | Schließt die Upload-Pipe (`upload_id`, `total_chunks`, `expected_sha256`) und liefert `loaded_images` |
-| `image.upload.abort` | Hub → Agent | Bricht einen laufenden Image-Upload kontrolliert ab (`upload_id`, `reason`) |
-| `agent.self_update` | Hub → Agent | Agent-/Proxy-Self-Update auslösen (Variante A One-Shot-Helper bei Container-Agent bzw. signiertes Binary-Update; siehe [Deployment & Self-Update](../deployment.md)) |
+| `container.inspect` | Hub → Agent | Full runtime inspect JSON incl. `ImageID`, `RepoDigests`, mounts & health |
+| `host.ports` | Hub → Agent | Currently bound host TCP/UDP ports for migration checks |
+| `host.interfaces` | Hub → Agent | Available host network interfaces for `macvlan`/`ipvlan` bindings |
+| `network.list` | Hub → Agent | List container networks incl. subnet/driver |
+| `network.ensure` | Hub → Agent | Create/verify managed `bridge`/`macvlan`/`ipvlan` network |
+| `network.remove` | Hub → Agent | Remove managed network from host |
+| `backup.test` | Hub → Agent | Verify target mountpoint, Restic version & repo init |
+| `backup.run` | Hub → Agent | Execute backup job (target credentials, DB hooks, excludes, retention) |
+| `backup.snapshots` | Hub → Agent | List Restic snapshots for target/stack |
+| `backup.restore` | Hub → Agent | Restore snapshot ID to target path |
+| `backup.maintenance` | Hub → Agent | `forget --prune`, `check`, or `unlock` |
+| `update.check` | Hub → Agent | Check local digests against OCI registry |
+| `update.apply` | Hub → Agent | Redeploy stack/services with healthcheck & rollback (`skip_pull` optional for Hub-Push) |
+| `image.list` | Hub → Agent | List locally stored container images (`RepoTags`, `RepoDigests`, `Size`) |
+| `image.remove` | Hub → Agent | Remove local container image (`image_id`, `force`) |
+| `image.upload.start` | Hub → Agent | Start chunked image load stream (`upload_id`, `filename`, `total_bytes`, `chunk_size`, `archive_format`) into `POST /images/load` |
+| `image.upload.chunk` | Hub → Agent | Transfer ordered 256 KiB chunk (`upload_id`, `seq`, `data`, `sha256`, `compressed`) with ACK backpressure |
+| `image.upload.finish` | Hub → Agent | Close upload pipe (`upload_id`, `total_chunks`, `expected_sha256`) and return `loaded_images` |
+| `image.upload.abort` | Hub → Agent | Abort an active image upload (`upload_id`, `reason`) |
+| `agent.self_update` | Hub → Agent | Trigger Agent/Proxy self-update (Variant A one-shot helper or signed binary update) |
 
 ### 3.3 Streaming (`stream_id` Multiplexing)
-| Typ | Richtung | Beschreibung |
+| Type | Direction | Description |
 | :--- | :--- | :--- |
-| `logs.subscribe` / `logs.unsubscribe` | Hub → Agent | Live-Log-Stream für einen Container starten/beenden (`stream_id`) |
-| `logs.stream` | Agent → Hub | Echtzeit-Logzeilen für aktives Live-Tail in der Web-UI |
-| `logs.batch` | Agent → Hub | Periodisch gebündelte & zstd-komprimierte Logs zur Hub-Speicherung |
-| `metrics.batch` | Agent → Hub | Periodisch gebündelte Host- & Container-Metriken (`zstd+json`) |
-| `exec.open` / `exec.tty` / `exec.close` | Bidirektional | Optionales interaktives Web-Terminal (`stdin`/`stdout`/Resize) |
-| `task.progress` | Agent → Hub | Fortschrittsmeldungen langlaufender Jobs (Pull, Backup, Restore) |
-| `proxy.http.request` | Proxy → Hub | Read-only OCI-Registry-Tunnel-Anfrage (`GET`/`HEAD` auf `/v2/...`) über bestehende WSS-Verbindung (`stream_id`) |
-| `proxy.http.head` | Hub → Proxy | HTTP-Statuscode und Header der getunnelten Registry-Antwort (`stream_id`) |
-| `proxy.http.chunk` | Hub → Proxy | Geordneter 256-KiB-Response-Chunk (`seq`, `data`) für den Registry-Stream |
-| `proxy.http.end` | Hub → Proxy | Sauberes Ende (oder Fehler) des getunnelten HTTP-Response-Streams |
-| `proxy.http.abort` | Proxy → Hub | Abbruchsignal an den Hub, wenn der lokale HTTP-Client (z. B. Docker) den Pull abbricht |
+| `logs.subscribe` / `logs.unsubscribe` | Hub → Agent | Start/stop live container log stream (`stream_id`) |
+| `logs.stream` | Agent → Hub | Real-time log lines for live tailing in web UI |
+| `logs.batch` | Agent → Hub | Periodically batched container logs |
+| `metrics.batch` | Agent → Hub | Periodically batched host & container metrics |
+| `proxy.http.request` | Proxy → Hub | Read-only OCI registry tunnel request (`GET`/`HEAD` on `/v2/...`) over existing WSS (`stream_id`) |
+| `proxy.http.head` | Hub → Proxy | HTTP status code and headers for tunneled registry response (`stream_id`) |
+| `proxy.http.chunk` | Hub → Proxy | Ordered 256 KiB response body chunk (`seq`, `data`) |
+| `proxy.http.end` | Hub → Proxy | Clean end (or terminal error) of tunneled HTTP response stream |
+| `proxy.http.abort` | Proxy → Hub | Abort signal when downstream HTTP client (e.g., Docker) closes connection early |
 
 ---
 
-## 4. Proxy-/Relay-Agent-Architektur (Phase 6)
+## 4. Proxy/Relay Agent Architecture
 
-Der Proxy-Agent ermöglicht die Verwaltung von Agents in abgeschotteten Netzen ohne direkte Route zum Hub.
+The Proxy-Agent enables managing agents inside isolated networks without direct routing to the Hub:
 
 ```mermaid
 sequenceDiagram
-    participant A as "Agent C (Isoliertes Netz)"
-    participant P as "Proxy-Agent (DMZ / Brücke)"
+    participant A as "Agent C (Isolated Net)"
+    participant P as "Proxy-Agent (DMZ / Bridge)"
     participant H as "Hub (Control Plane)"
 
-    P->>H: WSS Connect + proxy.register (Proxy-Token)
-    A->>P: WSS Connect + Authorization (Agent-C-Token)
+    P->>H: WSS Connect + proxy.register (Proxy Token)
+    A->>P: WSS Connect + Authorization (Agent C Token)
     P->>H: Forward Envelope (agent.hello, source_id="agent-c", hop_count+1)
-    H->>H: Prüft Agent-C-Token Ende-zu-Ende
+    H->>H: Validate Agent C token end-to-end
     H-->>P: Envelope (agent.welcome, target_id="agent-c")
     P-->>A: Forward Envelope (target_id="agent-c")
-    Note over A,H: Ab hier transparentes RPC- & Stream-Routing
+    Note over A,H: Transparent RPC & stream routing
     H->>P: stack.deploy (target_id="agent-c")
     P->>A: Forward stack.deploy
     A-->>P: stack.deploy.result (target_id="hub")
     P-->>H: Forward stack.deploy.result
 ```
 
-### Routing-Regeln im Proxy-Agent
-1. Proxy verwaltet eine lokale Map `agent_id -> WebSocketConn`.
-2. Eingehende Nachricht von einem Agent mit `target_id == "hub"`: `hop_count` inkrementieren (`> 4` → `proxy.route_error` und verwerfen), unverändert über die Hub-WSS-Verbindung senden.
-3. Eingehende Nachricht vom Hub mit `target_id != "hub"`: `hop_count` inkrementieren, in lokaler Map nach `target_id` suchen und zustellen; fehlt der Agent, `proxy.route_error` an Hub senden.
-4. **Sicherheit:** Der Proxy terminiert zwar die Transport-TLS-Verbindung für Agents im LAN, **das Agent-Token wird jedoch vom Hub beim `agent.hello` geprüft**. Ein kompromittierter Proxy kann sich nicht als Agent ausgeben, solange mTLS oder signierte Agent-Challenges aktiv sind.
+### Proxy-Agent Routing Rules
+1. Proxy maintains a local map `agent_id -> downstreamTransport`.
+2. Inbound message from an agent with `target_id == "hub"`: increment `hop_count` (`> 4` → `proxy.route_error` and drop), forward unchanged over the Hub WSS connection.
+3. Inbound message from Hub with `target_id != "hub"`: increment `hop_count`, look up `target_id`, and deliver; if absent, send `proxy.route_error` to Hub.
+4. **Security:** Although the Proxy terminates transport TLS for local agents, **the agent token is verified end-to-end by the Hub**.
 
 ---
 
-## 5. Offline-Puffer & Backpressure
+## 5. Offline Buffer & Backpressure
 
-- **Ringpuffer im Agent:** Bei Verbindungsverlust zum Hub puffert der Agent `logs.batch` und `metrics.batch` im Speicher (konfigurierbares Limit, Standard: **32 MB** oder max. **15 Minuten**, älteste Batches werden nach FIFO verdrängt; Verdrängungen werden als `dropped_count` gezählt).
-- **Wiederverbindung:** Nach erfolgreichem `agent.welcome` leert der Agent den Ringpuffer gedrosselt (z. B. max. 10 Batches/s), um den Hub nach einem Massen-Reconnect nicht zu überlasten.
-- **RPC-Timeouts:** Jeder RPC-Call trägt ein Deadline-Limit (Standard `30 s` für Status/Inspect, `15 min` für Deploy/Pull, `2 h` für Backups).
-
----
-
-## 6. Gechunkter Binär-Image-Transfer (Air-Gapped & Proxy-fähig)
-
-Um Docker-/Podman-Images ohne direkten Internet- oder Registry-Zugang auf den Ziel-Agent (und transparent durch einen **Proxy-Agent**) zu laden, nutzt PierWard eine geordnete RPC-Pipeline auf Basis des `Envelope`-Formats:
-
-1. **Initialisierung (`image.upload.start`):** Der Agent öffnet eine `io.Pipe` gegen den lokalen Engine-Endpoint `POST /images/load?quiet=0` (mit automatischer On-the-Fly-`zstd`-Dekomprimierung bei `.tar.zst`-Archiven).
-2. **Sequentielle Chunks (`image.upload.chunk`):** Der Hub sendet `256 KiB` große Chunks mit monoton steigender Sequenznummer (`seq = 0, 1, ...`), Per-Chunk-SHA-256 sowie optionaler `zstd`-Transportkompression (`compressed: true` bei unkomprimierten `.tar`-Streams). Jeder Chunk wird per korreliertem `image.upload.chunk.result` (`ImageUploadAck`) bestätigt. Das garantiert strikte Byte-Reihenfolge, verlustfreies End-to-End-Backpressure und < 1 MB RAM-Puffer im Proxy-Agent, während `agent.heartbeat` (alle `15 s`) jederzeit ungestört bleibt.
-3. **Abschluss (`image.upload.finish`) / Abbruch (`image.upload.abort`):** Der Agent verifiziert `total_chunks` sowie die Gesamt-SHA-256-Prüfsumme, schließt die Pipe und liefert die geladenen Image-Tags (`loaded_images`) zurück. Bei WebSocket-Verlust oder HTTP-Client-Abbruch werden aktive Uploads über `AbortAll()`/`image.upload.abort` sofort bereinigt.
+- **Agent Ring Buffer:** When disconnected from the Hub, the agent buffers `logs.batch` and `metrics.batch` in memory (default limit **32 MB**, oldest batches dropped FIFO).
+- **Reconnect Drain:** After `agent.welcome`, the agent drains buffered batches paced to avoid saturating the control link.
+- **RPC Timeouts:** Every RPC carries a deadline (`30s` status/inspect, `15 min` deploy/pull, `30 min` image push/upload, `2 h` backups).
 
 ---
 
-## 7. OCI-Registry-Tunnel über Proxy-Agent (`proxy.http.*`)
+## 6. Chunked Binary Image Transfer (Air-Gapped & Proxy-Capable)
 
-Für das Agent-Erst-Bootstrap auf isolierten Docker-Hosts (ohne eigenen Docker-Daemon oder Internetzugang auf Proxy und Hub) tunnelt der Proxy-Agent eingehende read-only `GET`/`HEAD`-Anfragen auf `/v2/...` über seine bestehende ausgehende `wss://`-Verbindung an den Hub:
+To load Docker/Podman images onto target agents without direct internet or registry access (including through a **Proxy-Agent**), PierWard uses ordered RPCs over `Envelope`:
 
-1. Proxy sendet `proxy.http.request` (`method`, `path`, `raw_query`, `accept`, `authorization`) mit frischer `stream_id` an `"hub"`.
-2. Hub prüft strikt, dass ausschließlich `GET`/`HEAD` auf `/v2/...` zugelassen sind, wendet die konfigurierte Policy (`agent-only` | `auth` | `open` | `off`) an und streamt Manifest oder Blob aus der Upstream-Registry via `proxy.http.head` + geordnete `256 KiB` `proxy.http.chunk`-Frames + `proxy.http.end` zurück.
-3. Bricht Docker die HTTP-Verbindung vorzeitig ab, sendet der Proxy `proxy.http.abort`, sodass der Hub den Upstream-Download sofort beendet.
+1. **Start (`image.upload.start`):** Agent opens an `io.Pipe` into `POST /images/load?quiet=0` (with automatic on-the-fly `zstd` decompression for `.tar.zst` archives).
+2. **Ordered Chunks (`image.upload.chunk`):** Hub streams `256 KiB` chunks with monotonically increasing `seq`, per-chunk SHA-256, and optional `zstd` transport compression (`compressed: true` for uncompressed `.tar` streams). Each chunk is acknowledged with `ImageUploadAck`, guaranteeing strict byte ordering, zero data loss, end-to-end backpressure, and < 1 MB memory overhead in the Proxy-Agent without blocking `agent.heartbeat`.
+3. **Finish (`image.upload.finish`) / Abort (`image.upload.abort`):** Agent verifies `total_chunks` and overall SHA-256, closes the pipe, and returns `loaded_images`. Disconnects or client cancellations immediately trigger `AbortAll()` / `image.upload.abort`.
+
+---
+
+## 7. OCI Registry Tunnel via Proxy-Agent (`proxy.http.*`)
+
+For bootstrapping containerized agents on isolated Docker hosts (with no Docker daemon or internet access on the Proxy-Agent), the Proxy-Agent tunnels read-only `GET`/`HEAD` requests on `/v2/...` over its existing outbound WSS connection to the Hub:
+
+1. Proxy sends `proxy.http.request` (`method`, `path`, `raw_query`, `accept`, `authorization`) with a fresh `stream_id` to `"hub"`.
+2. Hub enforces that only `GET`/`HEAD` on `/v2/...` are permitted, applies the configured policy (`agent-only` | `auth` | `open` | `off`), and streams the upstream manifest or blob back via `proxy.http.head` + ordered `256 KiB` `proxy.http.chunk` frames + `proxy.http.end`.
+3. If Docker closes the HTTP connection early, the Proxy sends `proxy.http.abort` so the Hub cancels the upstream request immediately.

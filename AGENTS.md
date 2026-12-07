@@ -92,7 +92,7 @@ pierward/
 
 ## 4. Entwicklungs- & Code-Konventionen
 
-- **Sprache:** Dokumentation auf Deutsch; Code, Bezeichner, Kommentare (soweit technisch), API-Pfade, JSON-/YAML-Felder und Go-Interfaces auf Englisch.
+- **Sprache:** Dokumentation auf Englisch (`README.md`, `doc/`); Code, Bezeichner, Kommentare (soweit technisch), API-Pfade, JSON-/YAML-Felder und Go-Interfaces ebenfalls auf Englisch.
 - **Go-Standards:**
   - Saubere Fehlerpropagation mit Kontext (`fmt.Errorf("...: %w", err)`), keine stillen Fehler-Drops.
   - `context.Context` als erster Parameter für alle I/O-, Netzwerk-, Subprozess- und DB-Operationen; strikte Timeouts für externe Befehle (`docker`, `podman`, `restic`, `git`).

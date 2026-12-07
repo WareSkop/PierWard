@@ -23,7 +23,7 @@ import (
 )
 
 // ProxyVersion identifies the build version reported in proxy.register.
-const ProxyVersion = "0.2.2"
+const ProxyVersion = "0.2.3"
 
 // Config configures the PierWard Proxy-/Relay-Agent.
 type Config struct {

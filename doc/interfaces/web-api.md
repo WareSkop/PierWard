@@ -1,23 +1,23 @@
-# Schnittstelle: Web-API (REST & WebSockets)
+# Interface: Web API (REST & WebSockets)
 
-Dieses Dokument definiert die HTTP- und WebSocket-Schnittstelle zwischen der eingebetteten Svelte-Web-UI (sowie optionalen CLI-/Skript-Clients) und dem **Hub** (`internal/hub`).
+This document defines the HTTP and WebSocket interfaces between the embedded Svelte 5 web UI (or API/CLI clients) and the **Hub** (`internal/hub`).
 
 ---
 
-## 1. Allgemeine Konventionen
+## 1. General Conventions
 
-- **Basis-Pfad:** `/api/v1`
+- **Base Path:** `/api/v1` (plus `/v2/` for the read-only OCI pull-through registry proxy)
 - **Content-Type:** `application/json; charset=utf-8`
-- **Authentifizierung:**
-  - Web-UI: `HttpOnly; Secure; SameSite=Strict` Session-Cookie (`pierward_session`).
-  - API-/Webhook-Clients: `Authorization: Bearer <api_token>`.
-- **Einheitliches Fehlerformat:**
+- **Authentication:**
+  - Web UI: `HttpOnly; Secure; SameSite=Strict` session cookie (`pierward_session`)
+  - API / Webhook Clients: `Authorization: Bearer <api_token>`
+- **Standard Error Format:**
 
 ```json
 {
   "error": {
     "code": "PORT_CONFLICT",
-    "message": "Port 8080 ist auf Agent homeserver-02 bereits belegt.",
+    "message": "Port 8080 is already bound on Agent homeserver-02.",
     "details": {
       "port": 8080,
       "occupied_by": "traefik"
@@ -28,117 +28,116 @@ Dieses Dokument definiert die HTTP- und WebSocket-Schnittstelle zwischen der ein
 
 ---
 
-## 2. REST-Endpunkte
+## 2. REST Endpoints
 
-### 2.1 Authentifizierung & Setup
-| Methode | Pfad | Beschreibung |
+### 2.1 Authentication & Setup
+| Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/v1/health` | Liveness/Readiness (keine Auth; liefert Version & Setup-Status) |
-| `POST` | `/api/v1/auth/setup` | Ersteinrichtung des Admin-Users (nur wenn `users` leer ist) |
-| `POST` | `/api/v1/auth/login` | Login mit Benutzername & Passwort; setzt Session-Cookie |
-| `POST` | `/api/v1/auth/logout` | Session invalidieren |
-| `GET` | `/api/v1/auth/me` | Aktuell angemeldeter User & Rolle |
+| `GET` | `/api/v1/health` | Liveness/readiness (no auth; returns version & `setup_required`) |
+| `POST` | `/api/v1/auth/setup` | Initial admin account creation (only when `users` table is empty) |
+| `POST` | `/api/v1/auth/login` | Login with username & password; sets session cookie |
+| `POST` | `/api/v1/auth/logout` | Invalidates session |
+| `GET` | `/api/v1/auth/me` | Current authenticated user & role |
 
 ### 2.2 Agents
-| Methode | Pfad | Beschreibung |
+| Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/v1/agents` | Liste aller Agents (Status, Runtime, Arch, Proxy-Zuordnung, letzte Host-Metrik) |
-| `POST` | `/api/v1/agents/enroll-token` | Erzeugt zeitbegrenztes Enrollment-Token + Startbefehle (`docker_command`, `compose_yaml`, `binary_command`, `proxy_command`, optional `proxy_docker_command` bei `proxy_url`) |
-| `GET` | `/api/v1/agents/{id}` | Detailansicht inkl. Capabilities & belegten Ports |
-| `PATCH` | `/api/v1/agents/{id}` | Name, Labels oder Proxy-Zuordnung aktualisieren |
-| `POST` | `/api/v1/agents/{id}/self-update` | Löst ein Agent- oder Proxy-Self-Update aus (Details siehe [Deployment & Self-Update](../deployment.md)) |
-| `DELETE` | `/api/v1/agents/{id}` | Agent deregistrieren |
+| `GET` | `/api/v1/agents` | List all agents (status, runtime, arch, `proxy_agent_id`, capabilities) |
+| `POST` | `/api/v1/agents/enroll-token` | Generate time-limited enrollment token + snippets (`docker_command`, `compose_yaml`, `binary_command`, `proxy_command`, optional `proxy_docker_command` when `proxy_url` is set) |
+| `GET` | `/api/v1/agents/{id}` | Agent details incl. capabilities & used host ports |
+| `PATCH` | `/api/v1/agents/{id}` | Update name or proxy assignment |
+| `POST` | `/api/v1/agents/{id}/self-update` | Trigger Agent or Proxy self-update ([Deployment & Self-Update](../deployment.md)) |
+| `DELETE` | `/api/v1/agents/{id}` | Deregister agent |
 
-### 2.3 Stacks & Container
-| Methode | Pfad | Beschreibung |
+### 2.3 Stacks, Containers & Images
+| Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/v1/stacks` | Alle Stacks inkl. Ziel-Agent, Status, Update-Badge & Backup-Status |
-| `POST` | `/api/v1/stacks` | Neuen Stack anlegen (`name`, `agent_id`, `compose_yaml`, `env_plaintext`) + Git-Commit |
-| `GET` | `/api/v1/stacks/{id}` | Stack-Details inkl. entschlüsselter `.env` (nur für berechtigte UI-Session) & Linter-Warnungen |
-| `PUT` | `/api/v1/stacks/{id}` | Compose/Env aktualisieren (verschlüsselt `.env` mit `age`, committet ins Git) |
-| `DELETE` | `/api/v1/stacks/{id}` | Stack entfernen (optional `remove_volumes`) |
-| `POST` | `/api/v1/stacks/{id}/deploy` | Stack auf zugeordnetem Agent ausrollen / neu starten |
-| `POST` | `/api/v1/stacks/{id}/stop` | Stack stoppen |
-| `POST` | `/api/v1/stacks/{id}/restart` | Stack neu starten |
-| `POST` | `/api/v1/stacks/{id}/migrate` | Geplante Migration auf `{ "target_agent_id": "...", "dry_run": true\|false }` |
-| `POST` | `/api/v1/stacks/{id}/failover` | 1-Klick-Failover `{ "target_agent_id": "...", "snapshot_id": "latest" }` |
-| `GET` | `/api/v1/agents/{id}/containers` | Container-Liste des Agents |
+| `GET` | `/api/v1/stacks` | List all stacks incl. target agent, state, and portability warnings |
+| `POST` | `/api/v1/stacks` | Create stack (`name`, `agent_id`, `compose_yaml`, `env_plaintext`, `allocations`) + Git commit |
+| `GET` | `/api/v1/stacks/{id}` | Stack details incl. decrypted `.env` and live container list |
+| `PUT` | `/api/v1/stacks/{id}` | Update Compose/Env (encrypts `.env` with `age`, commits to Git) |
+| `DELETE` | `/api/v1/stacks/{id}` | Remove stack (optional `?remove_volumes=true`) |
+| `POST` | `/api/v1/stacks/{id}/deploy` | Deploy / update stack on assigned agent |
+| `POST` | `/api/v1/stacks/{id}/stop` | Stop stack |
+| `POST` | `/api/v1/stacks/{id}/restart` | Restart stack |
+| `POST` | `/api/v1/stacks/{id}/migrate` | Planned migration `{ "target_agent_id": "...", "dry_run": true\|false }` |
+| `POST` | `/api/v1/stacks/{id}/failover` | 1-click failover `{ "target_agent_id": "...", "snapshot_id": "latest" }` |
+| `GET` | `/api/v1/agents/{id}/containers` | List containers on agent |
 | `POST` | `/api/v1/agents/{id}/containers/{cid}/action` | `{ "action": "start\|stop\|restart" }` |
-| `GET` | `/api/v1/agents/{id}/containers/{cid}/inspect` | Vollständige Inspect-Informationen |
-| `GET` | `/api/v1/agents/{id}/images` | Alle lokal auf dem Agent vorhandenen Container-Images auflisten |
-| `POST` | `/api/v1/agents/{id}/images/check-updates` | Hub prüft alle lokalen Images des Agents gegen die OCI-Registry auf Updates |
-| `POST` | `/api/v1/agents/{id}/images/push` | Hub lädt `{ "image_ref": "..." }` (oder `image_refs`) aus der Registry und pusht es (auch via Proxy) auf den Agent |
-| `POST` | `/api/v1/agents/{id}/images/load` | Streaming-Upload eines Image-Archivs (`.tar`, `.tar.gz`, `.tgz`, `.tar.zst` via `multipart/form-data` oder Binary-Body) zum Laden in Docker/Podman |
-| `DELETE` | `/api/v1/agents/{id}/images/{imageId}` | Lokales Image auf dem Agent entfernen (optional `?force=true`) |
+| `GET` | `/api/v1/agents/{id}/containers/{cid}/inspect` | Full container inspect payload |
+| `GET` | `/api/v1/agents/{id}/images` | List local container images on the agent |
+| `POST` | `/api/v1/agents/{id}/images/check-updates` | Check all local agent images against Hub-configured OCI registries |
+| `POST` | `/api/v1/agents/{id}/images/push` | Pull `{ "image_ref": "..." }` (or `image_refs`) on Hub and push chunked (also via Proxy) to agent |
+| `POST` | `/api/v1/agents/{id}/images/load` | Streaming upload of `.tar`, `.tar.gz`, `.tgz`, or `.tar.zst` (`multipart/form-data` or raw binary) into Docker/Podman |
+| `DELETE` | `/api/v1/agents/{id}/images/{imageId}` | Remove local image on agent (optional `?force=true`) |
 
 ### 2.4 Git & Secrets (`age`)
-| Methode | Pfad | Beschreibung |
+| Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/v1/git/config` | Git-Remote, Branch, Sync-Status, letzter Commit |
-| `PUT` | `/api/v1/git/config` | Remote-URL, Auth (SSH-Key/PAT), Auto-Push-Einstellungen speichern |
-| `POST` | `/api/v1/git/sync` | Manuellen Pull/Push auslösen |
-| `GET` | `/api/v1/git/history` | Commit-Verlauf (optional gefiltert nach `?stack=...&limit=...`) |
-| `GET` | `/api/v1/git/diff` | Liefert den formatierten Commit-Diff für `?sha=<commit_sha>` |
+| `GET` | `/api/v1/git/config` | Git remote, branch, sync status, last commit |
+| `PUT` | `/api/v1/git/config` | Save remote URL, auth (SSH key/PAT), auto-push setting |
+| `POST` | `/api/v1/git/sync` | Trigger manual pull/push |
+| `GET` | `/api/v1/git/history` | Commit history (filter `?stack=...&limit=...`) |
+| `GET` | `/api/v1/git/diff` | Formatted commit diff for `?sha=<commit_sha>` |
 | `POST` | `/api/v1/git/rollback` | `{ "commit_sha": "...", "stack_name": "..." }` |
-| `GET` | `/api/v1/secrets/key-status` | Prüft, ob `age`-Public-Key und/oder Private-Key im Hub hinterlegt sind |
-| `POST` | `/api/v1/secrets/generate-key` | Erzeugt neues `age`-Schlüsselpaar (zeigt Private Key **einmalig** zur Sicherung) |
-| `POST` | `/api/v1/secrets/import-key` | Importiert/entsperrt `age`-Key im RAM oder persistiert ihn geschützt (`0600`) |
-| `POST` | `/api/v1/secrets/recover` | 1-Key-Disaster-Recovery mit `{ "git_url": "...", "age_private_key": "..." }` |
+| `GET` | `/api/v1/secrets/key-status` | Check whether `age` public/private key is loaded |
+| `POST` | `/api/v1/secrets/generate-key` | Generate new `age` keypair (returns private key once for backup) |
+| `POST` | `/api/v1/secrets/import-key` | Unlock/persist `age` key (`0600`) |
+| `POST` | `/api/v1/secrets/recover` | 1-key disaster recovery `{ "git_url": "...", "age_private_key": "..." }` |
 
 ### 2.5 Backups & Restore
-| Methode | Pfad | Beschreibung |
+| Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/v1/backup/targets` | Konfigurierte Restic-Ziele (Secrets maskiert) |
-| `POST` / `PUT` / `DELETE` | `/api/v1/backup/targets[/{id}]` | Backup-Ziel anlegen, bearbeiten, löschen |
-| `POST` | `/api/v1/backup/targets/{id}/test` | Verbindungstest & Mountpoint-/Repo-Check |
-| `GET` / `POST` / `PUT` / `DELETE` | `/api/v1/backup/policies[/{id}]` | Backup- & DB-Strategie-Policies pro Stack verwalten |
-| `GET` | `/api/v1/backup/runs` | Historie aller Backup-Läufe (Filter: `stack_id`, `status`) |
-| `POST` | `/api/v1/backup/run-now` | Sofortiges Backup `{ "stack_id": "...", "policy_id": "..." }` |
-| `GET` | `/api/v1/backup/snapshots` | Snapshots für `?target_id=...&stack_id=...` |
+| `GET` | `/api/v1/backup/targets` | List configured Restic targets (secrets masked) |
+| `POST` / `PUT` / `DELETE` | `/api/v1/backup/targets[/{id}]` | Create, update, delete backup target |
+| `POST` | `/api/v1/backup/targets/{id}/test` | Connectivity & mountpoint/repo verification |
+| `GET` / `POST` / `PUT` / `DELETE` | `/api/v1/backup/policies[/{id}]` | Manage per-stack backup & DB strategy policies |
+| `GET` | `/api/v1/backup/runs` | Backup run history (filters: `stack_id`, `status`) |
+| `POST` | `/api/v1/backup/run-now` | Trigger immediate backup `{ "stack_id": "...", "policy_id": "..." }` |
+| `GET` | `/api/v1/backup/snapshots` | List snapshots for `?target_id=...&stack_id=...` |
 | `POST` | `/api/v1/backup/restore` | Restore `{ "agent_id": "...", "target_id": "...", "snapshot_id": "...", "target_path": "..." }` |
-| `POST` | `/api/v1/backup/maintenance` | Wartungsaktion (`forget`, `check`, `unlock`) auf einem Target über einen Agent |
+| `POST` | `/api/v1/backup/maintenance` | Run `forget`, `check`, or `unlock` on a target via an agent |
 
-### 2.6 Image-Updates & OCI-Registries
-| Methode | Pfad | Beschreibung |
+### 2.6 Image Updates & OCI Registries (incl. `/v2/` Pull-Through)
+| Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` / `PUT` | `/api/v1/updates/policies[/{stackId}]` | Update-Policy (`off`\|`notify`\|`auto`, `image_delivery`: `agent_pull`\|`hub_push`, Cron, Rollback, Excludes) |
-| `POST` | `/api/v1/updates/check` | Sofortigen Registry-Digest-Check auslösen (optional pro Stack; bei `hub_push` direkt vom Hub aus) |
-| `POST` | `/api/v1/updates/apply` | Verfügbares Update anwenden `{ "stack_id": "...", "services": [...] }` (bei `hub_push` inkl. Image-Push vom Hub) |
-| `GET` | `/api/v1/updates/history` | Verlauf durchgeführter Updates & Rollbacks |
-| `GET` / `POST` / `PUT` / `DELETE` | `/api/v1/registries[/{id}]` | OCI-Registry-Zugangsdaten im Hub verwalten (Secrets mit `age` verschlüsselt, in Antworten maskiert) |
-| `POST` | `/api/v1/registries/{id}/test` | Verbindung und Authentifizierung einer Registry vom Hub aus prüfen |
-| `GET` / `HEAD` | `/v2/` | OCI Distribution v2 Ping (`Docker-Distribution-Api-Version: registry/2.0`), auch über Proxy-Agent getunnelt |
-| `GET` / `HEAD` | `/v2/{repo...}/manifests/{ref}` | Read-only Pull-Through Manifest-Proxy (Alias `pierward-agent` auf `PIERWARD_AGENT_IMAGE`; Modi: `agent-only`, `auth`, `open`, `off`) |
-| `GET` / `HEAD` | `/v2/{repo...}/blobs/{digest}` | Read-only Pull-Through Blob-Streaming aus der Upstream-Registry (inkl. Hub-Registry-Credentials; Enrollment-Tokens werden dabei nicht verbraucht) |
+| `GET` / `PUT` | `/api/v1/updates/policies[/{stackId}]` | Update policy (`off`\|`notify`\|`auto`, `image_delivery`: `agent_pull`\|`hub_push`, cron, rollback, excludes) |
+| `POST` | `/api/v1/updates/check` | Trigger registry digest check (optional `stack_id`; runs on Hub when `hub_push`) |
+| `POST` | `/api/v1/updates/apply` | Apply available updates `{ "stack_id": "...", "services": [...] }` (pushes from Hub first when `hub_push`) |
+| `GET` | `/api/v1/updates/history` | History of applied updates & rollbacks |
+| `GET` / `POST` / `PUT` / `DELETE` | `/api/v1/registries[/{id}]` | Manage OCI registry credentials in Hub (`age`-encrypted, masked in responses) |
+| `POST` | `/api/v1/registries/{id}/test` | Test registry connectivity & auth from Hub |
+| `GET` / `HEAD` | `/v2/` | OCI Distribution v2 ping (`Docker-Distribution-Api-Version: registry/2.0`), also tunneled via Proxy-Agent |
+| `GET` / `HEAD` | `/v2/{repo...}/manifests/{ref}` | Read-only pull-through manifest proxy (alias `pierward-agent` → `PIERWARD_AGENT_IMAGE`; modes: `agent-only`, `auth`, `open`, `off`) |
+| `GET` / `HEAD` | `/v2/{repo...}/blobs/{digest}` | Read-only pull-through blob stream from upstream registry (enrollment tokens are not consumed) |
 
-### 2.7 Logs, Metriken & Benachrichtigungen
-| Methode | Pfad | Beschreibung |
+### 2.7 Logs, Metrics & Notifications
+| Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/v1/logs/query` | Log-Suche (`agent_id`, `stack`, `container`, `from`, `to`, `search`, `stream`, `limit`) |
-| `GET` | `/api/v1/logs/download` | Download entpackter Logfiles im Plain-Text-Format für einen Filterbereich |
-| `GET` / `PUT` | `/api/v1/logs/retention` | Globale (`*`) und Agent-spezifische Log-Retention (`max_age_days`, `max_size_mb`) |
-| `POST` | `/api/v1/logs/retention/run` | Löst einen sofortigen Log-Retention-Lauf aus und liefert gelöschte Dateien/Bytes |
-| `GET` | `/api/v1/metrics/host/{agentId}` | Zeitreihen für Host-CPU, RAM, Disk (`from`, `to`, `resolution`) |
-| `GET` | `/api/v1/metrics/container/{agentId}/{cid}` | Zeitreihen für Container-CPU, RAM, Net, Block-I/O |
-| `GET` | `/metrics` | Optionaler Prometheus-Scrape-Endpoint (konfigurierbar) |
-| `GET` / `POST` / `DELETE` | `/api/v1/notifications/channels[/{id}]` | Alert-Kanäle (Webhook, Ntfy, Discord, SMTP) |
-| `POST` | `/api/v1/notifications/test` | Testbenachrichtigung senden |
+| `GET` | `/api/v1/logs/query` | Log query (`agent_id`, `stack`, `container`, `from`, `to`, `search`, `stream`, `limit`) |
+| `GET` | `/api/v1/logs/download` | Download decompressed plain-text logs for a filter range |
+| `GET` / `PUT` | `/api/v1/logs/retention` | Global (`*`) and per-agent log retention (`max_age_days`, `max_size_mb`) |
+| `POST` | `/api/v1/logs/retention/run` | Trigger immediate log retention run |
+| `GET` | `/api/v1/metrics/host/{agentId}` | Host CPU, RAM, and disk time series (`from`, `to`, `resolution`) |
+| `GET` | `/api/v1/metrics/container/{agentId}/{cid}` | Container CPU, RAM, Net, and Block I/O time series |
+| `GET` | `/metrics` | Optional Prometheus scrape endpoint |
+| `GET` / `POST` / `DELETE` | `/api/v1/notifications/channels[/{id}]` | Alert channels (Webhook, Ntfy, Discord) |
+| `POST` | `/api/v1/notifications/test` | Send test notification |
 
-### 2.8 Netzwerke, IPAM & Compose-Tools
-| Methode | Pfad | Beschreibung |
+### 2.8 Networks, IPAM & Compose Tools
+| Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` / `POST` / `PUT` / `DELETE` | `/api/v1/networks[/{id}]` | Logische Netzwerke (`bridge`, `macvlan`, `ipvlan`) und Agent-Interface-Bindings verwalten |
-| `GET` / `POST` / `DELETE` | `/api/v1/networks/{id}/allocations[/{allocId}]` | IPAM-Zuweisungen einsehen, statische IP reservieren (oder nächste freie IP zuweisen) und freigeben |
-| `GET` | `/api/v1/agents/{id}/interfaces` | Verfügbare physische/virtuelle Netzwerkkarten des Agents abrufen |
-| `GET` | `/api/v1/stacks/{id}/effective-compose` | Liefert die zusammengeführte Compose-Vorschau (`compose.yaml` + `compose.pierward.yaml`) |
-| `POST` | `/api/v1/tools/convert-docker-run` | Konvertiert `{ "command": "docker run ..." }` in eine `compose.yaml`-Vorschau |
+| `GET` / `POST` / `PUT` / `DELETE` | `/api/v1/networks[/{id}]` | Manage logical networks (`bridge`, `macvlan`, `ipvlan`) and agent interface bindings |
+| `GET` / `POST` / `DELETE` | `/api/v1/networks/{id}/allocations[/{allocId}]` | Inspect, reserve (or auto-allocate), and release IPAM addresses |
+| `GET` | `/api/v1/agents/{id}/interfaces` | List host network interfaces of an agent |
+| `GET` | `/api/v1/stacks/{id}/effective-compose` | Return merged Compose preview (`compose.yaml` + `compose.pierward.yaml`) |
+| `POST` | `/api/v1/tools/convert-docker-run` | Convert `{ "command": "docker run ..." }` into `compose.yaml` |
 
 ---
 
-## 3. UI-WebSocket-Endpunkte
+## 3. UI WebSocket Endpoints
 
-| Pfad | Zweck | Nachrichtenformat |
+| Path | Purpose | Message Format |
 | :--- | :--- | :--- |
-| `/api/v1/ws/events` | Globaler UI-Event-Stream (Agent Online/Offline, Stack-Status, Backup/Update/Image-Upload-Progress inkl. `image.upload.progress`) | JSON `{ "event": "...", "data": {...} }` |
-| `/api/v1/ws/logs/{agentId}/{containerId}` | Live-Tail eines Containers über Hub → Agent Proxy-Stream | JSON `{ "ts": "...", "stream": "stdout\|stderr", "line": "..." }` |
-| `/api/v1/ws/exec/{agentId}/{containerId}` | Optionales interaktives Container-Terminal | Binär/Text Frames + `{ "type": "resize", "cols": 120, "rows": 40 }` |
+| `/api/v1/ws/events` | Global UI event stream (agent online/offline, stack state, backup/update/image upload progress incl. `image.upload.progress`) | JSON `{ "event": "...", "data": {...} }` |
+| `/api/v1/ws/logs/{agentId}/{containerId}` | Live container log tail relayed via Hub → Agent | JSON `{ "ts": "...", "stream": "stdout\|stderr", "line": "..." }` |
