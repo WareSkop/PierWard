@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -379,6 +380,11 @@ func markerReadyAfter(path string, threshold time.Time) bool {
 
 // ApplyBinarySelfUpdate downloads a static binary, validates SHA256, backs up current binary as .prev, and atomically replaces exePath.
 func ApplyBinarySelfUpdate(ctx context.Context, exePath, downloadURL, expectedSHA256 string) error {
+	return ApplyBinarySelfUpdateWithHeaders(ctx, exePath, downloadURL, expectedSHA256, nil)
+}
+
+// ApplyBinarySelfUpdateWithHeaders downloads a static binary with optional HTTP headers, validates SHA256, and atomically replaces exePath.
+func ApplyBinarySelfUpdateWithHeaders(ctx context.Context, exePath, downloadURL, expectedSHA256 string, headers http.Header) error {
 	if strings.TrimSpace(exePath) == "" || strings.TrimSpace(downloadURL) == "" {
 		return errors.New("exePath and downloadURL are required")
 	}
@@ -387,7 +393,12 @@ func ApplyBinarySelfUpdate(ctx context.Context, exePath, downloadURL, expectedSH
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 60 * time.Second}
+	for k, vals := range headers {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	client := &http.Client{Timeout: 5 * time.Minute}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("download binary update: %w", err)
@@ -397,14 +408,34 @@ func ApplyBinarySelfUpdate(ctx context.Context, exePath, downloadURL, expectedSH
 		return fmt.Errorf("download returned HTTP %d", resp.StatusCode)
 	}
 
+	return applyBinaryFromReader(exePath, resp.Body, expectedSHA256)
+}
+
+// ApplyBinarySelfUpdateFromFile verifies a local staged binary file and atomically replaces exePath.
+func ApplyBinarySelfUpdateFromFile(exePath, sourceFile, expectedSHA256 string) error {
+	if strings.TrimSpace(exePath) == "" || strings.TrimSpace(sourceFile) == "" {
+		return errors.New("exePath and sourceFile are required")
+	}
+	f, err := os.Open(sourceFile)
+	if err != nil {
+		return fmt.Errorf("open cached binary: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	return applyBinaryFromReader(exePath, f, expectedSHA256)
+}
+
+func applyBinaryFromReader(exePath string, r io.Reader, expectedSHA256 string) error {
 	tmpPath := exePath + ".new"
 	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return fmt.Errorf("create staged binary %s: %w (the binary directory %s must be writable by the service user for binary self-update)", tmpPath, err, filepath.Dir(exePath))
+		}
 		return fmt.Errorf("create staged binary: %w", err)
 	}
 
 	hasher := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(outFile, hasher), resp.Body); err != nil {
+	if _, err := io.Copy(io.MultiWriter(outFile, hasher), r); err != nil {
 		_ = outFile.Close()
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("stream binary download: %w", err)
@@ -421,18 +452,75 @@ func ApplyBinarySelfUpdate(ctx context.Context, exePath, downloadURL, expectedSH
 	}
 
 	prevPath := exePath + ".prev"
-	_ = os.Remove(prevPath)
+	if err := os.Remove(prevPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// On Windows a previous .prev file may still be locked if a restart happened rapidly.
+		prevPath = fmt.Sprintf("%s.prev.%d", exePath, time.Now().UnixNano())
+	}
 	if _, err := os.Stat(exePath); err == nil {
 		if err := os.Rename(exePath, prevPath); err != nil {
 			_ = os.Remove(tmpPath)
+			if errors.Is(err, os.ErrPermission) {
+				return fmt.Errorf("backup running binary to .prev: %w (directory %s must be writable by the service user)", err, filepath.Dir(exePath))
+			}
 			return fmt.Errorf("backup running binary to .prev: %w", err)
 		}
 	}
 	if err := os.Rename(tmpPath, exePath); err != nil {
 		_ = os.Rename(prevPath, exePath)
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("activate new binary: %w", err)
 	}
 	return nil
+}
+
+// CleanupOldBinary removes leftover .prev backup binaries after startup (especially on Windows).
+func CleanupOldBinary(exePath string) {
+	if strings.TrimSpace(exePath) == "" {
+		var err error
+		exePath, err = os.Executable()
+		if err != nil || exePath == "" {
+			return
+		}
+	}
+	_ = os.Remove(exePath + ".prev")
+	if matches, err := filepath.Glob(exePath + ".prev.*"); err == nil {
+		for _, m := range matches {
+			_ = os.Remove(m)
+		}
+	}
+}
+
+// ResolveUpdateURL resolves relative update asset paths against an HTTP or WebSocket base URL.
+func ResolveUpdateURL(baseWSOrHTTPURL, targetURL string) string {
+	target := strings.TrimSpace(targetURL)
+	if target == "" {
+		return ""
+	}
+	lower := strings.ToLower(target)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return target
+	}
+	if !strings.HasPrefix(target, "/") {
+		return target
+	}
+	base := strings.TrimSpace(baseWSOrHTTPURL)
+	if base == "" {
+		return target
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return target
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "wss":
+		scheme = "https"
+	case "ws":
+		scheme = "http"
+	case "":
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://%s%s", scheme, u.Host, target)
 }
 
 // RollbackBinarySelfUpdate restores <exePath>.prev back onto <exePath>.

@@ -225,7 +225,50 @@ func (m *AgentManager) AttachProxyTransport(ctx context.Context, proxyID, proxyN
 		return tr.Send(sCtx, env)
 	}
 
+	proxyHubSide, proxyPipeSide := protocol.NewPipePair(64)
+	proxyDisp := protocol.NewDispatcher("hub", proxyHubSide)
+	proxyCA := &ConnectedAgent{
+		ID:         proxyID,
+		Dispatcher: proxyDisp,
+		Transport:  proxyHubSide,
+	}
+	proxyCtrlCtx, proxyCtrlCancel := context.WithCancel(ctx)
+
+	m.mu.Lock()
+	if old, ok := m.agents[proxyID]; ok {
+		_ = old.Transport.Close()
+	}
+	m.agents[proxyID] = proxyCA
+	m.mu.Unlock()
+
+	logging.SafeGo(slog.Default(), "proxy-ctrl-disp-"+proxyID, func() {
+		_ = proxyDisp.Run(proxyCtrlCtx)
+		_ = proxyPipeSide.Close()
+	})
+	logging.SafeGo(slog.Default(), "proxy-ctrl-egress-"+proxyID, func() {
+		for {
+			outEnv, rErr := proxyPipeSide.Receive(proxyCtrlCtx)
+			if rErr != nil {
+				return
+			}
+			if strings.TrimSpace(outEnv.TargetID) == "" || outEnv.TargetID == "hub" {
+				outEnv.TargetID = proxyID
+			}
+			if sErr := sendToProxy(proxyCtrlCtx, outEnv); sErr != nil {
+				return
+			}
+		}
+	})
+
 	cleanupAll := func() {
+		proxyCtrlCancel()
+		_ = proxyPipeSide.Close()
+		m.mu.Lock()
+		if cur, ok := m.agents[proxyID]; ok && cur == proxyCA {
+			delete(m.agents, proxyID)
+		}
+		m.mu.Unlock()
+
 		bridgedMu.Lock()
 		all := make([]*bridgedProxyAgent, 0, len(bridged))
 		for id, b := range bridged {
@@ -303,6 +346,7 @@ func (m *AgentManager) AttachProxyTransport(ctx context.Context, proxyID, proxyN
 						"role":          "proxy",
 					},
 				})
+				m.Broadcast("agent.status", map[string]any{"agent_id": proxyID, "status": "online", "version": reg.Version})
 			}
 
 		case protocol.TypeProxyAgentStatus:
@@ -413,8 +457,9 @@ func (m *AgentManager) AttachProxyTransport(ctx context.Context, proxyID, proxyN
 					endStream("hub http tunnel handler not configured")
 					return
 				}
-				if (req.Method != http.MethodGet && req.Method != http.MethodHead) || !strings.HasPrefix(req.Path, "/v2") {
-					endStream("only read-only GET/HEAD /v2/ requests may be tunneled")
+				allowedPath := strings.HasPrefix(req.Path, "/v2") || strings.HasPrefix(req.Path, "/api/v1/system/release-assets/")
+				if (req.Method != http.MethodGet && req.Method != http.MethodHead) || !allowedPath {
+					endStream("only read-only GET/HEAD /v2/ or /api/v1/system/release-assets/ requests may be tunneled")
 					return
 				}
 
@@ -429,6 +474,9 @@ func (m *AgentManager) AttachProxyTransport(ctx context.Context, proxyID, proxyN
 				}
 				if req.Authorization != "" {
 					httpReq.Header.Set("Authorization", req.Authorization)
+				}
+				if req.AgentID != "" {
+					httpReq.Header.Set("X-PierWard-Agent-ID", req.AgentID)
 				}
 
 				tw := &proxyTunnelResponseWriter{
@@ -460,6 +508,10 @@ func (m *AgentManager) AttachProxyTransport(ctx context.Context, proxyID, proxyN
 		default:
 			srcID := strings.TrimSpace(env.SourceID)
 			if srcID == "" {
+				continue
+			}
+			if srcID == proxyID {
+				_ = proxyPipeSide.Send(ctx, env)
 				continue
 			}
 			bridgedMu.RLock()

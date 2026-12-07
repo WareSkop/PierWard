@@ -271,6 +271,105 @@ export interface UpdateEvent {
   created_at: string;
 }
 
+export interface SystemUpdateConfig {
+  github_repo: string;
+  check_interval_min: number;
+  latest_version: string;
+  latest_tag: string;
+  release_url: string;
+  release_notes: string;
+  last_checked_at: string;
+  last_error: string;
+  updated_at: string;
+}
+
+export interface GitHubReleaseInfo {
+  repo_url: string;
+  owner: string;
+  repo: string;
+  tag_name: string;
+  version: string;
+  name: string;
+  body: string;
+  html_url: string;
+  published_at: string;
+  hub_image: string;
+  agent_image: string;
+}
+
+export interface SystemHubStatus {
+  current_version: string;
+  latest_version?: string;
+  update_available: boolean;
+  deploy_mode: string;
+  os: string;
+  arch: string;
+  can_self_update: boolean;
+  self_update_note?: string;
+  asset_name?: string;
+  asset_available: boolean;
+  image_ref?: string;
+}
+
+export interface SystemComponentStatus {
+  id: string;
+  name: string;
+  role: 'proxy' | 'agent';
+  status: string;
+  deploy_mode: string;
+  os: string;
+  arch: string;
+  proxy_agent_id?: string;
+  current_version: string;
+  latest_version?: string;
+  update_available: boolean;
+  asset_available: boolean;
+  asset_name?: string;
+  image_ref?: string;
+  note?: string;
+}
+
+export interface SystemUpdateStep {
+  id: string;
+  role: 'hub' | 'proxy' | 'agent';
+  name: string;
+  deploy_mode?: string;
+  os?: string;
+  arch?: string;
+  proxy_agent_id?: string;
+  from_version: string;
+  target_version: string;
+  status: 'pending' | 'updating' | 'reconnecting' | 'updated' | 'failed' | 'skipped' | 'manual_required';
+  message?: string;
+  updated_at?: string;
+}
+
+export interface SystemUpdateJob {
+  id: string;
+  target_version: string;
+  target_tag: string;
+  status: 'running' | 'completed' | 'partial' | 'failed';
+  current_phase: string;
+  include_hub: boolean;
+  steps: SystemUpdateStep[];
+  error_message?: string;
+  started_by?: string;
+  started_at: string;
+  finished_at?: string;
+  updated_at: string;
+}
+
+export interface SystemUpdatesStatus {
+  config: SystemUpdateConfig;
+  release?: GitHubReleaseInfo;
+  hub: SystemHubStatus;
+  proxies: SystemComponentStatus[];
+  agents: SystemComponentStatus[];
+  updates_available_count: number;
+  active_job?: SystemUpdateJob;
+  recent_jobs: SystemUpdateJob[];
+}
+
 export interface LogRecord {
   agent_id: string;
   stack_name: string;
@@ -585,6 +684,17 @@ export const api = {
     const q = stack_id ? `?stack_id=${encodeURIComponent(stack_id)}` : '';
     return req<{ events: UpdateEvent[] }>(`/api/v1/updates/history${q}`);
   },
+
+  systemUpdatesStatus: () => req<SystemUpdatesStatus>('/api/v1/system/updates/status'),
+  saveSystemUpdateConfig: (payload: { github_repo: string; check_interval_min?: number }) =>
+    req<SystemUpdatesStatus>('/api/v1/system/updates/config', { method: 'PUT', body: JSON.stringify(payload) }),
+  checkSystemUpdates: () => req<SystemUpdatesStatus>('/api/v1/system/updates/check', { method: 'POST' }),
+  applySystemUpdates: (payload: {
+    scope?: 'chain' | 'chain_without_hub' | 'hub' | 'proxies' | 'agents' | 'single';
+    target_id?: string;
+    force?: boolean;
+  }) => req<{ job: SystemUpdateJob }>('/api/v1/system/updates/apply', { method: 'POST', body: JSON.stringify(payload) }),
+  listSystemUpdateJobs: () => req<{ jobs: SystemUpdateJob[] }>('/api/v1/system/updates/jobs'),
 
   listRegistries: () => req<{ registries: RegistryRecord[] }>('/api/v1/registries'),
   createRegistry: (payload: {

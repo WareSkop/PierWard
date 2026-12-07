@@ -1,6 +1,6 @@
 services:
   pierward-hub:
-    image: ghcr.io/pierward/pierward-hub:latest
+    image: ghcr.io/wareskop/pierward-hub:latest
     build:
       context: ..
       dockerfile: Dockerfile.hub

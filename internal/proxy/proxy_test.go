@@ -5,6 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -211,5 +215,130 @@ func TestProxyLargeChunkedStreamAndConcurrentControlMessages(t *testing.T) {
 		} else if resp.Type == protocol.ResultType(protocol.TypeAgentHeartbeat) {
 			hbCount++
 		}
+	}
+}
+
+func TestProxySelfUpdateRPC(t *testing.T) {
+	var seenPayload protocol.AgentSelfUpdatePayload
+	p, err := New(Config{
+		ProxyID: "proxy-self",
+		Name:    "self-relay",
+		SelfUpdateLauncher: func(_ context.Context, payload protocol.AgentSelfUpdatePayload) (protocol.AgentSelfUpdateResult, error) {
+			seenPayload = payload
+			return protocol.AgentSelfUpdateResult{
+				AgentID:    "proxy-self",
+				DeployMode: "proxy",
+				Status:     "scheduled",
+				Message:    "mock proxy updated",
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	hubSide, proxyHubSide := protocol.NewPipePair(16)
+	defer hubSide.Close()
+	go func() { _ = p.RunWithHubTransport(ctx, proxyHubSide) }()
+
+	regEnv, err := hubSide.Receive(ctx)
+	if err != nil || regEnv.Type != protocol.TypeProxyRegister {
+		t.Fatalf("expected proxy.register, got %+v err=%v", regEnv, err)
+	}
+
+	reqEnv, _ := protocol.NewEnvelope("hub", "proxy-self", protocol.TypeAgentSelfUpdate, protocol.AgentSelfUpdatePayload{
+		TargetVersion:  "0.2.4",
+		BinaryURL:      "/api/v1/system/release-assets/pierward-proxy-linux-amd64",
+		ExpectedSHA256: "abc123",
+	})
+	if err := hubSide.Send(ctx, reqEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	replyEnv, err := hubSide.Receive(ctx)
+	if err != nil {
+		t.Fatalf("receive self-update reply: %v", err)
+	}
+	if replyEnv.Type != protocol.ResultType(protocol.TypeAgentSelfUpdate) || replyEnv.CorrelationID != reqEnv.ID {
+		t.Fatalf("unexpected reply envelope: %+v", replyEnv)
+	}
+	var rpcRes protocol.RPCResult
+	if err := protocol.DecodePayload(replyEnv, &rpcRes); err != nil || !rpcRes.Success {
+		t.Fatalf("expected successful RPCResult, got %+v err=%v", rpcRes, err)
+	}
+	var out protocol.AgentSelfUpdateResult
+	if err := json.Unmarshal(rpcRes.Data, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != "scheduled" || seenPayload.TargetVersion != "0.2.4" || seenPayload.ExpectedSHA256 != "abc123" {
+		t.Fatalf("unexpected result/payload: out=%+v payload=%+v", out, seenPayload)
+	}
+}
+
+func TestProxyReleaseAssetTunnel(t *testing.T) {
+	p, err := New(Config{ProxyID: "proxy-tunnel", Name: "tunnel-relay"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	hubSide, proxyHubSide := protocol.NewPipePair(16)
+	defer hubSide.Close()
+	go func() { _ = p.RunWithHubTransport(ctx, proxyHubSide) }()
+
+	if _, err := hubSide.Receive(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate Hub handling tunneled release asset GET
+	go func() {
+		env, rErr := hubSide.Receive(ctx)
+		if rErr != nil || env.Type != protocol.TypeProxyHTTPRequest {
+			return
+		}
+		var req protocol.ProxyHTTPRequestPayload
+		_ = protocol.DecodePayload(env, &req)
+		if req.Path != "/api/v1/system/release-assets/pierward-agent-linux-amd64" || req.AgentID != "ag-1" || req.Authorization != "Bearer tok-ag" {
+			head, _ := protocol.NewEnvelope("hub", "proxy-tunnel", protocol.TypeProxyHTTPHead, protocol.ProxyHTTPHeadPayload{StatusCode: http.StatusUnauthorized})
+			head.StreamID = env.StreamID
+			_ = hubSide.Send(ctx, head)
+		} else {
+			head, _ := protocol.NewEnvelope("hub", "proxy-tunnel", protocol.TypeProxyHTTPHead, protocol.ProxyHTTPHeadPayload{
+				StatusCode: http.StatusOK,
+				Headers:    map[string]string{"X-Checksum-SHA256": "deadbeef"},
+			})
+			head.StreamID = env.StreamID
+			_ = hubSide.Send(ctx, head)
+			chunk, _ := protocol.NewEnvelope("hub", "proxy-tunnel", protocol.TypeProxyHTTPChunk, protocol.ProxyHTTPChunkPayload{
+				Seq:  0,
+				Data: []byte("agent-binary-bytes"),
+			})
+			chunk.StreamID = env.StreamID
+			_ = hubSide.Send(ctx, chunk)
+		}
+		end, _ := protocol.NewEnvelope("hub", "proxy-tunnel", protocol.TypeProxyHTTPEnd, protocol.ProxyHTTPEndPayload{})
+		end.StreamID = env.StreamID
+		_ = hubSide.Send(ctx, end)
+	}()
+
+	srv := httptest.NewServer(p.Handler())
+	defer srv.Close()
+
+	httpReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/system/release-assets/pierward-agent-linux-amd64", nil)
+	httpReq.Header.Set("Authorization", "Bearer tok-ag")
+	httpReq.Header.Set("X-PierWard-Agent-ID", "ag-1")
+	resp, err := srv.Client().Do(httpReq)
+	if err != nil {
+		t.Fatalf("GET tunneled asset: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(body) != "agent-binary-bytes" || resp.Header.Get("X-Checksum-SHA256") != "deadbeef" {
+		t.Fatalf("unexpected tunneled response: status=%d body=%q sha=%q", resp.StatusCode, string(body), resp.Header.Get("X-Checksum-SHA256"))
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"pierward/internal/logging"
 	"pierward/internal/proxy"
+	"pierward/internal/updater"
 )
 
 func envOr(key, fallback string) string {
@@ -31,6 +32,7 @@ func defaultProxyID() string {
 }
 
 func main() {
+	updater.CleanupOldBinary("")
 	if len(os.Args) > 1 && os.Args[1] == "service" {
 		if err := handleServiceSubcommand(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "service command error: %v\n", err)

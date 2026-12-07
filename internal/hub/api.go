@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"pierward/internal/gitstore"
@@ -20,14 +21,15 @@ import (
 	"pierward/internal/runtime"
 	"pierward/internal/telemetry"
 	"pierward/internal/updater"
+	"pierward/internal/version"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
-const HubVersion = "0.2.3"
+var HubVersion = version.Version
 
-const defaultAgentImage = "ghcr.io/pierward/pierward-agent:latest"
+const defaultAgentImage = "ghcr.io/wareskop/pierward-agent:latest"
 
 type ServerConfig struct {
 	PublicHubURL        string
@@ -37,6 +39,12 @@ type ServerConfig struct {
 	GitEngine           *gitstore.Engine
 	LogStore            *telemetry.LogStore
 	RegistryClient      *updater.RegistryClient
+	ReleaseClient       *updater.GitHubReleaseClient
+	DefaultReleaseRepo  string
+	HubDeployMode       string
+	HubContainerID      string
+	HubRestartFn        func()
+	HubSelfUpdateFn     func(ctx context.Context, targetVersion, cachedBinaryPath, expectedSHA256 string) error
 	MaxImageUploadBytes int64
 	RegistryProxyMode   string
 	PrometheusEnabled   bool
@@ -47,16 +55,23 @@ type ServerConfig struct {
 }
 
 type Server struct {
-	cfg      ServerConfig
-	store    *Store
-	agents   *AgentManager
-	keys     *gitstore.KeyStore
-	git      *gitstore.Engine
-	logStore *telemetry.LogStore
-	otlp     *telemetry.OTLPForwarder
-	logger   *slog.Logger
-	uiFS     fs.FS
-	upgrader websocket.Upgrader
+	cfg                ServerConfig
+	store              *Store
+	agents             *AgentManager
+	keys               *gitstore.KeyStore
+	git                *gitstore.Engine
+	logStore           *telemetry.LogStore
+	otlp               *telemetry.OTLPForwarder
+	logger             *slog.Logger
+	uiFS               fs.FS
+	upgrader           websocket.Upgrader
+	sysUpdateMu        sync.Mutex
+	hubDeployMode      string
+	hubContainerID     string
+	proxyUpdateWait    time.Duration
+	agentUpdateWait    time.Duration
+	updatePollInterval time.Duration
+	hubReconnectGrace  time.Duration
 }
 
 func NewServer(cfg ServerConfig, store *Store, agents *AgentManager, uiFS fs.FS) http.Handler {
@@ -121,23 +136,41 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	}
 	otlpFwd := telemetry.NewOTLPForwarder(cfg.OTLPLogsURL, cfg.OTLPMetricsURL, logger)
 
+	hubMode := strings.TrimSpace(cfg.HubDeployMode)
+	hubCID := strings.TrimSpace(cfg.HubContainerID)
+	if hubMode == "" {
+		hubMode, hubCID = updater.DetectDeployMode()
+	}
+
 	s := &Server{
-		cfg:      cfg,
-		store:    store,
-		agents:   agents,
-		keys:     keys,
-		git:      gitEng,
-		logStore: logSt,
-		otlp:     otlpFwd,
-		logger:   logger,
-		uiFS:     uiFS,
+		cfg:                cfg,
+		store:              store,
+		agents:             agents,
+		keys:               keys,
+		git:                gitEng,
+		logStore:           logSt,
+		otlp:               otlpFwd,
+		logger:             logger,
+		uiFS:               uiFS,
+		hubDeployMode:      hubMode,
+		hubContainerID:     hubCID,
+		proxyUpdateWait:    90 * time.Second,
+		agentUpdateWait:    120 * time.Second,
+		updatePollInterval: 2 * time.Second,
+		hubReconnectGrace:  25 * time.Second,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(_ *http.Request) bool { return true },
 		},
 	}
 	if agents != nil {
 		agents.SetTelemetryHandlers(s.handleIncomingLogsBatch, s.handleIncomingMetricsBatch)
-		agents.SetHTTPTunnelHandler(http.HandlerFunc(s.handleRegistryV2))
+		agents.SetHTTPTunnelHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/system/release-assets/") {
+				s.handleDownloadReleaseAsset(w, r)
+				return
+			}
+			s.handleRegistryV2(w, r)
+		}))
 	}
 	s.restoreGitEngineFromStore()
 
@@ -235,6 +268,14 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	mux.HandleFunc("PUT /api/v1/registries/{id}", s.requireAuth(s.handleUpdateRegistry))
 	mux.HandleFunc("DELETE /api/v1/registries/{id}", s.requireAuth(s.handleDeleteRegistry))
 	mux.HandleFunc("POST /api/v1/registries/{id}/test", s.requireAuth(s.handleTestRegistry))
+
+	// System Self-Updates (GitHub Releases & Hub -> Proxy -> Agents Chain)
+	mux.HandleFunc("GET /api/v1/system/updates/status", s.requireAuth(s.handleGetSystemUpdatesStatus))
+	mux.HandleFunc("PUT /api/v1/system/updates/config", s.requireAuth(s.handleSaveSystemUpdateConfig))
+	mux.HandleFunc("POST /api/v1/system/updates/check", s.requireAuth(s.handleCheckSystemUpdates))
+	mux.HandleFunc("POST /api/v1/system/updates/apply", s.requireAuth(s.handleApplySystemUpdates))
+	mux.HandleFunc("GET /api/v1/system/updates/jobs", s.requireAuth(s.handleListSystemUpdateJobs))
+	mux.HandleFunc("GET /api/v1/system/release-assets/{name}", s.handleDownloadReleaseAsset)
 
 	// Logs & Metrics (Observability)
 	mux.HandleFunc("GET /api/v1/logs/query", s.requireAuth(s.handleLogsQuery))
@@ -570,6 +611,13 @@ func (s *Server) handleCreateEnrollToken(w http.ResponseWriter, r *http.Request)
 
 	hubWS := buildAgentWSURL(s.cfg.PublicHubURL, r)
 	agentImage := strings.TrimSpace(s.cfg.AgentImage)
+	if agentImage == "" || agentImage == defaultAgentImage {
+		if sysCfg, cErr := s.store.GetSystemUpdateConfig(r.Context()); cErr == nil && strings.TrimSpace(sysCfg.GitHubRepo) != "" {
+			if owner, _, _, pErr := updater.ParseGitHubRepo(sysCfg.GitHubRepo); pErr == nil {
+				agentImage = fmt.Sprintf("ghcr.io/%s/pierward-agent:latest", strings.ToLower(owner))
+			}
+		}
+	}
 	if agentImage == "" {
 		agentImage = defaultAgentImage
 	}

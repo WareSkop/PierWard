@@ -423,6 +423,7 @@ type AgentSelfUpdatePayload struct {
 	ExpectedSHA256     string `json:"expected_sha256,omitempty"`
 	RollbackTimeoutSec int    `json:"rollback_timeout_sec,omitempty"`
 	ImageTarURL        string `json:"image_tar_url,omitempty"`
+	SkipPull           bool   `json:"skip_pull,omitempty"`
 }
 
 // AgentSelfUpdateResult reports the outcome of an initiated or synchronous self-update step.
@@ -490,13 +491,14 @@ type ImageUploadResult struct {
 	DurationMs       int64    `json:"duration_ms"`
 }
 
-// ProxyHTTPRequestPayload tunnels a read-only /v2/ OCI registry HTTP request from Proxy-Agent to Hub.
+// ProxyHTTPRequestPayload tunnels a read-only /v2/ OCI registry or release-asset HTTP request from Proxy-Agent to Hub.
 type ProxyHTTPRequestPayload struct {
 	Method        string `json:"method"`
 	Path          string `json:"path"`
 	RawQuery      string `json:"raw_query,omitempty"`
 	Accept        string `json:"accept,omitempty"`
 	Authorization string `json:"authorization,omitempty"`
+	AgentID       string `json:"agent_id,omitempty"`
 }
 
 // ProxyHTTPHeadPayload returns the HTTP status code and headers for a tunneled /v2/ response.

@@ -55,6 +55,7 @@ func defaultTokenFromEnv() string {
 }
 
 func main() {
+	updater.CleanupOldBinary("")
 	if len(os.Args) > 1 && os.Args[1] == "self-update-container" {
 		if err := runSelfUpdateContainerSubcommand(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "self-update-container failed: %v\n", err)

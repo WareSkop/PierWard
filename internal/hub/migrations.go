@@ -257,4 +257,33 @@ CREATE TABLE IF NOT EXISTS registries (
     created_at        TEXT NOT NULL,
     updated_at        TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS system_update_config (
+    id                 INTEGER PRIMARY KEY CHECK(id = 1),
+    github_repo        TEXT NOT NULL DEFAULT '',
+    check_interval_min INTEGER NOT NULL DEFAULT 360,
+    latest_version     TEXT NOT NULL DEFAULT '',
+    latest_tag         TEXT NOT NULL DEFAULT '',
+    release_url        TEXT NOT NULL DEFAULT '',
+    release_notes      TEXT NOT NULL DEFAULT '',
+    release_json       TEXT NOT NULL DEFAULT '',
+    last_checked_at    TEXT NOT NULL DEFAULT '',
+    last_error         TEXT NOT NULL DEFAULT '',
+    updated_at         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS system_update_jobs (
+    id             TEXT PRIMARY KEY,
+    target_version TEXT NOT NULL,
+    target_tag     TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    current_phase  TEXT NOT NULL,
+    include_hub    INTEGER NOT NULL DEFAULT 0,
+    steps_json     TEXT NOT NULL DEFAULT '[]',
+    error_message  TEXT NOT NULL DEFAULT '',
+    started_by     TEXT NOT NULL DEFAULT '',
+    started_at     TEXT NOT NULL,
+    finished_at    TEXT NOT NULL DEFAULT '',
+    updated_at     TEXT NOT NULL
+);
 `

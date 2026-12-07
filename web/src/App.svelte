@@ -17,6 +17,7 @@
   let view = $state<'stacks' | 'agents' | 'networks' | 'backups' | 'updates' | 'observability' | 'git'>('stacks');
   let agents = $state<Agent[]>([]);
   let networks = $state<NetworkRecord[]>([]);
+  let systemUpdatesCount = $state(0);
 
   async function init() {
     loading = true;
@@ -39,9 +40,26 @@
   }
 
   async function refreshShared() {
-    const [aRes, nRes] = await Promise.all([api.listAgents(), api.listNetworks()]);
+    const [aRes, nRes, sysRes] = await Promise.all([
+      api.listAgents(),
+      api.listNetworks(),
+      api.systemUpdatesStatus().catch(() => null),
+    ]);
     agents = aRes.agents ?? [];
     networks = nRes.networks ?? [];
+    if (sysRes) {
+      systemUpdatesCount = sysRes.updates_available_count ?? 0;
+    }
+  }
+
+  async function handleSystemUpdated() {
+    try {
+      const h = await api.health();
+      version = h.version;
+    } catch {
+      // ignore transient reload error
+    }
+    await refreshShared();
   }
 
   async function onAuthenticated(u: User) {
@@ -100,9 +118,14 @@
             </button>
             <button
               onclick={() => (view = 'updates')}
-              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'updates' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'text-slate-300 hover:bg-slate-800'}"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 {view === 'updates' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'text-slate-300 hover:bg-slate-800'}"
             >
               Updates
+              {#if systemUpdatesCount > 0}
+                <span class="rounded-full bg-amber-500/25 border border-amber-400/40 px-1.5 py-0.2 text-[10px] font-semibold text-amber-200">
+                  {systemUpdatesCount}
+                </span>
+              {/if}
             </button>
             <button
               onclick={() => (view = 'observability')}
@@ -138,7 +161,7 @@
       {:else if view === 'backups'}
         <BackupsView {agents} />
       {:else if view === 'updates'}
-        <UpdatesView />
+        <UpdatesView onSystemUpdated={handleSystemUpdated} />
       {:else if view === 'observability'}
         <ObservabilityView {agents} />
       {:else}

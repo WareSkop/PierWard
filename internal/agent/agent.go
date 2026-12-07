@@ -19,11 +19,12 @@ import (
 	"pierward/internal/runtime"
 	"pierward/internal/telemetry"
 	"pierward/internal/updater"
+	"pierward/internal/version"
 
 	"github.com/gorilla/websocket"
 )
 
-const AgentVersion = "0.2.3"
+var AgentVersion = version.Version
 
 type Config struct {
 	AgentID            string
@@ -45,6 +46,8 @@ type Config struct {
 	OnTokenUpdated func(newToken string)
 	// SelfUpdateLauncher optionally overrides container/binary self-update execution in tests.
 	SelfUpdateLauncher func(ctx context.Context, payload protocol.AgentSelfUpdatePayload) (protocol.AgentSelfUpdateResult, error)
+	// OnRestartRequested optionally overrides process restart after binary self-update in tests.
+	OnRestartRequested func()
 }
 
 type Agent struct {
@@ -562,29 +565,26 @@ func (a *Agent) performSelfUpdate(ctx context.Context, p protocol.AgentSelfUpdat
 		if targetCID == "" {
 			return protocol.AgentSelfUpdateResult{}, fmt.Errorf("container_id unknown for container self-update")
 		}
-		if err := a.cfg.Adapter.PullImage(ctx, p.ImageRef, nil); err != nil {
-			return protocol.AgentSelfUpdateResult{AgentID: a.cfg.AgentID, DeployMode: mode, Status: "failed", Message: err.Error()}, err
+		if !p.SkipPull {
+			if err := a.cfg.Adapter.PullImage(ctx, p.ImageRef, nil); err != nil {
+				return protocol.AgentSelfUpdateResult{AgentID: a.cfg.AgentID, DeployMode: mode, Status: "failed", Message: err.Error()}, err
+			}
 		}
 		ops, err := updater.DetectCLIContainerOps()
 		if err != nil {
 			return protocol.AgentSelfUpdateResult{AgentID: a.cfg.AgentID, DeployMode: mode, Status: "failed", Message: err.Error()}, err
 		}
-		info, _ := a.cfg.Adapter.Info(ctx)
-		sockPath := strings.TrimPrefix(info.SocketPath, "unix://")
-		helperArgs := []string{"run", "--rm", "-d", "--name", "pierward-agent-updater-" + targetCID[:min(8, len(targetCID))]}
-		if sockPath != "" {
-			helperArgs = append(helperArgs, "-v", sockPath+":"+sockPath)
-		}
-		if a.cfg.DataDir != "" {
-			helperArgs = append(helperArgs, "-v", a.cfg.DataDir+":"+a.cfg.DataDir)
-		}
-		helperArgs = append(helperArgs, p.ImageRef, "self-update-container",
+		helperArgs := []string{
+			"run", "--rm", "-d",
+			"--name", "pierward-agent-updater-" + targetCID[:min(8, len(targetCID))],
+			"--volumes-from", targetCID,
+			p.ImageRef, "self-update-container",
 			"--target-container", targetCID,
 			"--new-image", p.ImageRef,
 			"--target-version", p.TargetVersion,
 			"--data-dir", a.cfg.DataDir,
 			"--timeout", fmt.Sprintf("%d", timeoutSec),
-		)
+		}
 		out, err := exec.CommandContext(ctx, ops.Binary, helperArgs...).CombinedOutput()
 		if err != nil {
 			msg := fmt.Sprintf("launch one-shot updater helper: %v (%s)", err, strings.TrimSpace(string(out)))
@@ -605,14 +605,27 @@ func (a *Agent) performSelfUpdate(ctx context.Context, p protocol.AgentSelfUpdat
 	if err != nil {
 		return protocol.AgentSelfUpdateResult{}, err
 	}
-	if err := updater.ApplyBinarySelfUpdate(ctx, exePath, p.BinaryURL, p.ExpectedSHA256); err != nil {
+	downloadURL := updater.ResolveUpdateURL(a.cfg.HubURL, p.BinaryURL)
+	headers := http.Header{}
+	if strings.TrimSpace(a.cfg.Token) != "" {
+		headers.Set("Authorization", "Bearer "+a.cfg.Token)
+	}
+	if strings.TrimSpace(a.cfg.AgentID) != "" {
+		headers.Set("X-PierWard-Agent-ID", a.cfg.AgentID)
+	}
+	if err := updater.ApplyBinarySelfUpdateWithHeaders(ctx, exePath, downloadURL, p.ExpectedSHA256, headers); err != nil {
 		return protocol.AgentSelfUpdateResult{AgentID: a.cfg.AgentID, DeployMode: mode, Status: "failed", Message: err.Error()}, err
+	}
+	if a.cfg.OnRestartRequested != nil {
+		a.cfg.OnRestartRequested()
+	} else {
+		updater.ScheduleSelfRestart(1500*time.Millisecond, "", nil)
 	}
 	return protocol.AgentSelfUpdateResult{
 		AgentID:    a.cfg.AgentID,
 		DeployMode: mode,
-		Status:     "updated",
-		Message:    "binary updated atomically; process restart required",
+		Status:     "scheduled",
+		Message:    "binary updated atomically; restarting agent",
 	}, nil
 }
 

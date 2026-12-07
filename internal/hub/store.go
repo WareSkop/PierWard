@@ -1916,3 +1916,209 @@ func (s *Store) UpsertLogRetentionPolicy(ctx context.Context, p telemetry.Retent
 	`, p.AgentID, p.MaxAgeDays, p.MaxSizeMB, p.UpdatedAt)
 	return p, err
 }
+
+// SystemUpdateConfigRecord stores the singleton GitHub repository update configuration and cached latest release.
+type SystemUpdateConfigRecord struct {
+	GitHubRepo       string `json:"github_repo"`
+	CheckIntervalMin int    `json:"check_interval_min"`
+	LatestVersion    string `json:"latest_version"`
+	LatestTag        string `json:"latest_tag"`
+	ReleaseURL       string `json:"release_url"`
+	ReleaseNotes     string `json:"release_notes"`
+	ReleaseJSON      string `json:"-"`
+	LastCheckedAt    string `json:"last_checked_at"`
+	LastError        string `json:"last_error"`
+	UpdatedAt        string `json:"updated_at"`
+}
+
+// SystemUpdateStep tracks a single component update within a SystemUpdateJobRecord.
+type SystemUpdateStep struct {
+	ID            string `json:"id"`
+	Role          string `json:"role"` // hub | proxy | agent
+	Name          string `json:"name"`
+	DeployMode    string `json:"deploy_mode,omitempty"`
+	OS            string `json:"os,omitempty"`
+	Arch          string `json:"arch,omitempty"`
+	ProxyAgentID  string `json:"proxy_agent_id,omitempty"`
+	FromVersion   string `json:"from_version"`
+	TargetVersion string `json:"target_version"`
+	Status        string `json:"status"` // pending | updating | reconnecting | updated | failed | skipped | manual_required
+	Message       string `json:"message,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
+}
+
+// SystemUpdateJobRecord tracks an orchestrated Hub -> Proxy -> Agents update job across restarts.
+type SystemUpdateJobRecord struct {
+	ID            string             `json:"id"`
+	TargetVersion string             `json:"target_version"`
+	TargetTag     string             `json:"target_tag"`
+	Status        string             `json:"status"`        // running | completed | partial | failed
+	CurrentPhase  string             `json:"current_phase"` // hub | proxies | agents | done
+	IncludeHub    bool               `json:"include_hub"`
+	Steps         []SystemUpdateStep `json:"steps"`
+	ErrorMessage  string             `json:"error_message,omitempty"`
+	StartedBy     string             `json:"started_by,omitempty"`
+	StartedAt     string             `json:"started_at"`
+	FinishedAt    string             `json:"finished_at,omitempty"`
+	UpdatedAt     string             `json:"updated_at"`
+}
+
+// GetSystemUpdateConfig loads the singleton system update config, returning defaults if unconfigured.
+func (s *Store) GetSystemUpdateConfig(ctx context.Context) (SystemUpdateConfigRecord, error) {
+	cfg := SystemUpdateConfigRecord{CheckIntervalMin: 360}
+	err := s.db.QueryRowContext(ctx, `
+		SELECT github_repo, check_interval_min, latest_version, latest_tag, release_url, release_notes, release_json, last_checked_at, last_error, updated_at
+		FROM system_update_config WHERE id = 1
+	`).Scan(
+		&cfg.GitHubRepo, &cfg.CheckIntervalMin, &cfg.LatestVersion, &cfg.LatestTag,
+		&cfg.ReleaseURL, &cfg.ReleaseNotes, &cfg.ReleaseJSON, &cfg.LastCheckedAt,
+		&cfg.LastError, &cfg.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return cfg, nil
+	}
+	if cfg.CheckIntervalMin <= 0 {
+		cfg.CheckIntervalMin = 360
+	}
+	return cfg, err
+}
+
+// UpsertSystemUpdateConfig saves the singleton system update config.
+func (s *Store) UpsertSystemUpdateConfig(ctx context.Context, cfg SystemUpdateConfigRecord) (SystemUpdateConfigRecord, error) {
+	if cfg.CheckIntervalMin <= 0 {
+		cfg.CheckIntervalMin = 360
+	}
+	cfg.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO system_update_config (
+			id, github_repo, check_interval_min, latest_version, latest_tag, release_url, release_notes, release_json, last_checked_at, last_error, updated_at
+		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			github_repo = excluded.github_repo,
+			check_interval_min = excluded.check_interval_min,
+			latest_version = excluded.latest_version,
+			latest_tag = excluded.latest_tag,
+			release_url = excluded.release_url,
+			release_notes = excluded.release_notes,
+			release_json = excluded.release_json,
+			last_checked_at = excluded.last_checked_at,
+			last_error = excluded.last_error,
+			updated_at = excluded.updated_at
+	`, cfg.GitHubRepo, cfg.CheckIntervalMin, cfg.LatestVersion, cfg.LatestTag, cfg.ReleaseURL, cfg.ReleaseNotes, cfg.ReleaseJSON, cfg.LastCheckedAt, cfg.LastError, cfg.UpdatedAt)
+	return cfg, err
+}
+
+// CreateSystemUpdateJob inserts a new system update job record.
+func (s *Store) CreateSystemUpdateJob(ctx context.Context, job SystemUpdateJobRecord) (SystemUpdateJobRecord, error) {
+	if job.ID == "" {
+		job.ID = uuid.NewString()
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if job.StartedAt == "" {
+		job.StartedAt = now
+	}
+	job.UpdatedAt = now
+	if job.Steps == nil {
+		job.Steps = []SystemUpdateStep{}
+	}
+	stepsJSON, err := json.Marshal(job.Steps)
+	if err != nil {
+		return job, err
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO system_update_jobs (
+			id, target_version, target_tag, status, current_phase, include_hub, steps_json, error_message, started_by, started_at, finished_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, job.ID, job.TargetVersion, job.TargetTag, job.Status, job.CurrentPhase, boolToInt(job.IncludeHub), string(stepsJSON), job.ErrorMessage, job.StartedBy, job.StartedAt, job.FinishedAt, job.UpdatedAt)
+	return job, err
+}
+
+// UpdateSystemUpdateJob persists status, phase, and step updates for an existing job.
+func (s *Store) UpdateSystemUpdateJob(ctx context.Context, job SystemUpdateJobRecord) (SystemUpdateJobRecord, error) {
+	job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if job.Steps == nil {
+		job.Steps = []SystemUpdateStep{}
+	}
+	stepsJSON, err := json.Marshal(job.Steps)
+	if err != nil {
+		return job, err
+	}
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE system_update_jobs
+		SET status = ?, current_phase = ?, include_hub = ?, steps_json = ?, error_message = ?, finished_at = ?, updated_at = ?
+		WHERE id = ?
+	`, job.Status, job.CurrentPhase, boolToInt(job.IncludeHub), string(stepsJSON), job.ErrorMessage, job.FinishedAt, job.UpdatedAt, job.ID)
+	return job, err
+}
+
+func scanSystemUpdateJob(scanner interface{ Scan(dest ...any) error }) (SystemUpdateJobRecord, error) {
+	var (
+		job       SystemUpdateJobRecord
+		incHub    int
+		stepsJSON string
+	)
+	if err := scanner.Scan(
+		&job.ID, &job.TargetVersion, &job.TargetTag, &job.Status, &job.CurrentPhase,
+		&incHub, &stepsJSON, &job.ErrorMessage, &job.StartedBy, &job.StartedAt, &job.FinishedAt, &job.UpdatedAt,
+	); err != nil {
+		return SystemUpdateJobRecord{}, err
+	}
+	job.IncludeHub = incHub != 0
+	if stepsJSON != "" {
+		_ = json.Unmarshal([]byte(stepsJSON), &job.Steps)
+	}
+	if job.Steps == nil {
+		job.Steps = []SystemUpdateStep{}
+	}
+	return job, nil
+}
+
+// GetSystemUpdateJob retrieves a system update job by ID.
+func (s *Store) GetSystemUpdateJob(ctx context.Context, id string) (SystemUpdateJobRecord, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, target_version, target_tag, status, current_phase, include_hub, steps_json, error_message, started_by, started_at, finished_at, updated_at
+		FROM system_update_jobs WHERE id = ?
+	`, id)
+	job, err := scanSystemUpdateJob(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SystemUpdateJobRecord{}, ErrNotFound
+	}
+	return job, err
+}
+
+// GetActiveSystemUpdateJob returns the most recent running system update job, if any.
+func (s *Store) GetActiveSystemUpdateJob(ctx context.Context) (SystemUpdateJobRecord, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, target_version, target_tag, status, current_phase, include_hub, steps_json, error_message, started_by, started_at, finished_at, updated_at
+		FROM system_update_jobs WHERE status = 'running' ORDER BY started_at DESC LIMIT 1
+	`)
+	job, err := scanSystemUpdateJob(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SystemUpdateJobRecord{}, ErrNotFound
+	}
+	return job, err
+}
+
+// ListSystemUpdateJobs lists recent system update jobs ordered newest first.
+func (s *Store) ListSystemUpdateJobs(ctx context.Context, limit int) ([]SystemUpdateJobRecord, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, target_version, target_tag, status, current_phase, include_hub, steps_json, error_message, started_by, started_at, finished_at, updated_at
+		FROM system_update_jobs ORDER BY started_at DESC LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]SystemUpdateJobRecord, 0)
+	for rows.Next() {
+		job, err := scanSystemUpdateJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, job)
+	}
+	return out, rows.Err()
+}

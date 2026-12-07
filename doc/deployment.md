@@ -222,3 +222,21 @@ For target hosts without internet or upstream registry access (directly or behin
    The Hub manages central OCI registry credentials (`GET/POST /api/v1/registries`), detects outdated images per agent (`POST /api/v1/agents/{id}/images/check-updates`), streams images from upstream registries via `PullImageTar`, and pushes them chunked over `Envelope` (transparently through the Proxy-Agent) directly into `POST /images/load` on the target daemon (`POST /api/v1/agents/{id}/images/push` or automatically via update policy `image_delivery: "hub_push"`).
 3. **Manual Archive Upload:**
    `.tar`, `.tar.gz`, `.tgz`, or `.tar.zst` archives (from `docker save` / `podman save`) can be streamed through the Hub (and Proxy-Agent) into Docker/Podman via the web UI or `POST /api/v1/agents/{id}/images/load` without disk buffering (max size configurable via `--max-image-upload-mb` / `PIERWARD_MAX_IMAGE_UPLOAD_MB`).
+
+---
+
+## 7. GitHub Release Self-Update Chain (`Hub → Proxy → Agents`)
+
+PierWard includes an end-to-end release update orchestrator driven from a single setting in the Hub UI (**Updates → PierWard System-Updates**):
+
+1. **GitHub Releases Workflow ([.github/workflows/release.yml](../.github/workflows/release.yml)):**
+   Pushing a tag (`vX.Y.Z`) automatically builds cross-platform static binaries (`linux/amd64`, `linux/arm64`, `windows/amd64`, `darwin/arm64`) with `checksums.txt` and pushes multi-arch container images to `ghcr.io/<owner>/pierward-hub` and `ghcr.io/<owner>/pierward-agent`.
+2. **Hub Repository Setting:**
+   Enter only the GitHub repository URL (e.g. `https://github.com/WareSkop/PierWard`, or set `--release-repo` / `PIERWARD_RELEASE_REPO`). The Hub automatically checks GitHub Releases, compares versions across Hub, Proxies, and Agents, caches verified binaries locally, and exposes `/api/v1/system/release-assets/{name}` (including through the Proxy-Agent HTTP tunnel for air-gapped nodes).
+3. **1-Click Chain Execution (`Hub → Proxy → Agents`):**
+   - **Hub:** Replaces its binary (or container via Variant A when socket is mounted), persists the job in SQLite, restarts cleanly (`systemd` `Restart=always` or Windows Service), and resumes the remaining steps automatically on startup.
+   - **Proxies:** Receive `agent.self_update` over their existing WSS connection, verify SHA-256, replace the binary atomically, and restart (`systemd` or Windows Service `PierWardProxy`).
+   - **Agents:** Update after their upstream Proxy reconnects — either via Variant A container self-update (with automatic Hub-Push for proxied/air-gapped hosts) or atomic binary replacement.
+4. **Linux `systemd` & Windows Service Notes:**
+   - **Linux (`systemd`):** For binary self-updates, the service user (`User=pierward`) needs write permissions on the binary directory (e.g., `/opt/pierward/bin` owned by `pierward:pierward`) so the process can stage `.new` and rotate `.prev`.
+   - **Windows Services:** Both `pierward-hub.exe service install` (`PierWardHub`) and `pierward-proxy.exe service install` (`PierWardProxy`) register native Windows Services with automatic restart recovery; leftover `.prev` executables are cleaned up automatically on startup.

@@ -5,10 +5,29 @@
     type AgentImageUpdateItem,
     type RegistryRecord,
     type Stack,
+    type SystemUpdateJob,
+    type SystemUpdatesStatus,
     type UpdateCheckResult,
     type UpdateEvent,
     type UpdatePolicy,
   } from '../lib/api';
+
+  interface Props {
+    onSystemUpdated?: () => void | Promise<void>;
+  }
+
+  let { onSystemUpdated }: Props = $props();
+
+  // PierWard System-Updates (Hub -> Proxy -> Agents)
+  let sysStatus = $state<SystemUpdatesStatus | null>(null);
+  let githubRepoInput = $state('');
+  let sysBusy = $state(false);
+  let sysChecking = $state(false);
+  let hubReconnecting = $state(false);
+  let lastPolledJobId = $state('');
+  let displayedJob = $derived<SystemUpdateJob | null>(
+    sysStatus?.active_job ?? (sysStatus?.recent_jobs?.length ? sysStatus.recent_jobs[0] : null),
+  );
 
   let stacks = $state<Stack[]>([]);
   let agents = $state<Agent[]>([]);
@@ -53,18 +72,23 @@
   async function loadAll() {
     error = '';
     try {
-      const [sRes, pRes, hRes, rRes, aRes] = await Promise.all([
+      const [sRes, pRes, hRes, rRes, aRes, sysRes] = await Promise.all([
         api.listStacks(),
         api.listUpdatePolicies(),
         api.listUpdateHistory(),
         api.listRegistries(),
         api.listAgents(),
+        api.systemUpdatesStatus(),
       ]);
       stacks = sRes.stacks ?? [];
       policies = pRes.policies ?? [];
       events = hRes.events ?? [];
       registries = rRes.registries ?? [];
       agents = aRes.agents ?? [];
+      sysStatus = sysRes;
+      if (!githubRepoInput && sysRes.config?.github_repo) {
+        githubRepoInput = sysRes.config.github_repo;
+      }
       if (!selectedStackId && stacks.length > 0) {
         selectedStackId = stacks[0].id;
         syncFormFromPolicy(selectedStackId);
@@ -76,6 +100,104 @@
       error = err instanceof Error ? err.message : 'Update-Daten konnten nicht geladen werden';
     }
   }
+
+  async function saveRepoAndCheck() {
+    sysBusy = true;
+    error = '';
+    notice = '';
+    try {
+      const res = await api.saveSystemUpdateConfig({ github_repo: githubRepoInput.trim() });
+      sysStatus = res;
+      githubRepoInput = res.config?.github_repo ?? '';
+      notice = res.config?.github_repo
+        ? res.release
+          ? `Repository gespeichert. Neuestes Release: v${res.release.version}.`
+          : 'Repository gespeichert.'
+        : 'Repository-Konfiguration entfernt.';
+      await onSystemUpdated?.();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Repository konnte nicht gespeichert werden';
+    } finally {
+      sysBusy = false;
+    }
+  }
+
+  async function checkSystemUpdatesNow() {
+    sysChecking = true;
+    error = '';
+    notice = '';
+    try {
+      const res = await api.checkSystemUpdates();
+      sysStatus = res;
+      notice = res.release
+        ? `GitHub-Release geprüft: v${res.release.version} (${res.updates_available_count} Update(s) verfügbar).`
+        : 'GitHub-Release geprüft.';
+      await onSystemUpdated?.();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'GitHub-Update-Check fehlgeschlagen';
+    } finally {
+      sysChecking = false;
+    }
+  }
+
+  async function triggerSystemUpdate(
+    scope: 'chain' | 'chain_without_hub' | 'hub' | 'proxies' | 'agents' | 'single',
+    targetId = '',
+  ) {
+    sysBusy = true;
+    error = '';
+    notice = '';
+    try {
+      const res = await api.applySystemUpdates({ scope, target_id: targetId });
+      lastPolledJobId = res.job.id;
+      if (sysStatus) {
+        sysStatus = { ...sysStatus, active_job: res.job };
+      }
+      notice = `System-Update gestartet (${res.job.steps.length} Komponente(n) -> v${res.job.target_version}).`;
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'System-Update konnte nicht gestartet werden';
+    } finally {
+      sysBusy = false;
+    }
+  }
+
+  function stepStatusClass(status: string): string {
+    switch (status) {
+      case 'updated':
+        return 'bg-emerald-500/15 text-emerald-300';
+      case 'failed':
+        return 'bg-rose-500/15 text-rose-300';
+      case 'manual_required':
+        return 'bg-amber-500/20 text-amber-200';
+      case 'updating':
+      case 'reconnecting':
+        return 'bg-sky-500/20 text-sky-300';
+      default:
+        return 'bg-slate-800 text-slate-300';
+    }
+  }
+
+  $effect(() => {
+    const active = sysStatus?.active_job;
+    if (!active || active.status !== 'running') {
+      return;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const res = await api.systemUpdatesStatus();
+        hubReconnecting = false;
+        sysStatus = res;
+        if (!res.active_job && lastPolledJobId) {
+          lastPolledJobId = '';
+          await onSystemUpdated?.();
+        }
+      } catch {
+        // Expected temporarily while the Hub restarts during a chain update
+        hubReconnecting = true;
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  });
 
   function syncFormFromPolicy(stackId: string) {
     const found = policies.find((p) => p.stack_id === stackId);
@@ -274,6 +396,234 @@
   {#if notice}
     <div class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300">{notice}</div>
   {/if}
+
+  <!-- 0. PierWard System-Updates (Hub -> Proxy -> Agents) -->
+  <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 class="text-base font-semibold text-white">PierWard System-Updates (Hub, Proxy &amp; Agents)</h2>
+        <p class="text-xs text-slate-400">
+          Hinterlege nur die GitHub-Repository-Adresse — der Hub erkennt automatisch neue Releases für Hub, Proxies und Agents und stößt Updates in der Chain an.
+        </p>
+      </div>
+      {#if sysStatus && sysStatus.updates_available_count > 0}
+        <div class="flex flex-wrap gap-2">
+          <button
+            onclick={() => triggerSystemUpdate('chain')}
+            disabled={sysBusy || !!sysStatus.active_job}
+            class="rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-slate-950"
+          >
+            Gesamte Chain updaten (Hub → Proxy → Agents)
+          </button>
+          {#if sysStatus.proxies.some((p) => p.update_available) || sysStatus.agents.some((a) => a.update_available)}
+            <button
+              onclick={() => triggerSystemUpdate('chain_without_hub')}
+              disabled={sysBusy || !!sysStatus.active_job}
+              class="rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-50 px-3 py-2 text-xs font-semibold text-sky-200"
+            >
+              Nur Proxies &amp; Agents
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
+
+    <div class="flex flex-wrap gap-2 text-xs">
+      <input
+        bind:value={githubRepoInput}
+        placeholder="https://github.com/WareSkop/PierWard"
+        class="flex-1 min-w-64 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+      />
+      <button
+        onclick={saveRepoAndCheck}
+        disabled={sysBusy}
+        class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-3.5 py-2 font-semibold text-slate-950"
+      >
+        {sysBusy ? 'Speichere...' : 'Speichern & Prüfen'}
+      </button>
+      <button
+        onclick={checkSystemUpdatesNow}
+        disabled={sysChecking || !sysStatus?.config?.github_repo}
+        class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 px-3.5 py-2 text-slate-200"
+      >
+        {sysChecking ? 'Prüfe GitHub...' : 'Jetzt prüfen'}
+      </button>
+    </div>
+
+    {#if sysStatus?.config?.last_error}
+      <div class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+        Letzter Check-Fehler: {sysStatus.config.last_error}
+      </div>
+    {/if}
+
+    {#if sysStatus?.release}
+      <div class="rounded-xl border border-slate-800 bg-slate-950 p-3.5 text-xs space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-semibold text-white">Neuestes GitHub Release: v{sysStatus.release.version}</span>
+            <span class="rounded bg-slate-800 px-2 py-0.5 font-mono text-slate-300">{sysStatus.release.tag_name}</span>
+            {#if sysStatus.config.last_checked_at}
+              <span class="text-slate-500">geprüft: {sysStatus.config.last_checked_at.slice(0, 19).replace('T', ' ')}</span>
+            {/if}
+          </div>
+          {#if sysStatus.release.html_url}
+            <a
+              href={sysStatus.release.html_url}
+              target="_blank"
+              rel="noreferrer"
+              class="text-sky-400 hover:text-sky-300 underline"
+            >
+              Release auf GitHub öffnen
+            </a>
+          {/if}
+        </div>
+        {#if sysStatus.release.body}
+          <details class="text-slate-400">
+            <summary class="cursor-pointer text-slate-300 hover:text-white">Release Notes anzeigen</summary>
+            <pre class="mt-2 whitespace-pre-wrap rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 text-[11px] text-slate-300">{sysStatus.release.body}</pre>
+          </details>
+        {/if}
+      </div>
+    {/if}
+
+    {#if sysStatus}
+      <div class="space-y-1.5 text-xs">
+        <!-- Hub -->
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="rounded bg-sky-500/20 px-2 py-0.5 text-[11px] font-semibold text-sky-300">Hub</span>
+            <strong class="text-white">PierWard Hub</strong>
+            <span class="font-mono text-slate-400">{sysStatus.hub.os}/{sysStatus.hub.arch} ({sysStatus.hub.deploy_mode})</span>
+            <span class="font-mono text-slate-300">v{sysStatus.hub.current_version}</span>
+            {#if sysStatus.hub.latest_version}
+              <span class="text-slate-500">→ v{sysStatus.hub.latest_version}</span>
+            {/if}
+            {#if sysStatus.hub.self_update_note}
+              <span class="text-amber-300">{sysStatus.hub.self_update_note}</span>
+            {/if}
+          </div>
+          <div class="flex items-center gap-2">
+            {#if sysStatus.hub.update_available}
+              <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update verfügbar</span>
+              {#if sysStatus.hub.can_self_update}
+                <button
+                  onclick={() => triggerSystemUpdate('hub')}
+                  disabled={sysBusy || !!sysStatus?.active_job}
+                  class="rounded border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 px-2.5 py-1 text-emerald-200"
+                >
+                  Hub updaten
+                </button>
+              {/if}
+            {:else if sysStatus.hub.latest_version}
+              <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">aktuell</span>
+            {:else}
+              <span class="rounded bg-slate-800 px-2 py-0.5 text-slate-400">ungeprüft</span>
+            {/if}
+          </div>
+        </div>
+
+        <!-- Proxies -->
+        {#each sysStatus.proxies as px}
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="rounded bg-violet-500/20 px-2 py-0.5 text-[11px] font-semibold text-violet-300">Proxy</span>
+              <strong class="text-white">{px.name}</strong>
+              <span class="font-mono text-slate-400">{px.os || '?'}/{px.arch || '?'}</span>
+              <span class="font-mono text-slate-300">v{px.current_version || '?'}</span>
+              {#if px.latest_version}
+                <span class="text-slate-500">→ v{px.latest_version}</span>
+              {/if}
+              <span class="rounded px-1.5 py-0.5 text-[11px] {px.status === 'online' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'}">{px.status}</span>
+              {#if px.note}<span class="text-amber-300">{px.note}</span>{/if}
+            </div>
+            <div class="flex items-center gap-2">
+              {#if px.update_available}
+                <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update verfügbar</span>
+                <button
+                  onclick={() => triggerSystemUpdate('single', px.id)}
+                  disabled={sysBusy || !!sysStatus?.active_job || px.status !== 'online'}
+                  class="rounded border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 px-2.5 py-1 text-emerald-200"
+                >
+                  Update
+                </button>
+              {:else if px.latest_version}
+                <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">aktuell</span>
+              {:else}
+                <span class="rounded bg-slate-800 px-2 py-0.5 text-slate-400">ungeprüft</span>
+              {/if}
+            </div>
+          </div>
+        {/each}
+
+        <!-- Agents -->
+        {#each sysStatus.agents as ag}
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="rounded bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">Agent</span>
+              <strong class="text-white">{ag.name}</strong>
+              <span class="font-mono text-slate-400">{ag.os || '?'}/{ag.arch || '?'} ({ag.deploy_mode})</span>
+              {#if ag.proxy_agent_id}
+                <span class="rounded bg-violet-500/15 px-2 py-0.5 text-[11px] text-violet-300">via {ag.proxy_agent_id}</span>
+              {/if}
+              <span class="font-mono text-slate-300">v{ag.current_version || '?'}</span>
+              {#if ag.latest_version}
+                <span class="text-slate-500">→ v{ag.latest_version}</span>
+              {/if}
+              <span class="rounded px-1.5 py-0.5 text-[11px] {ag.status === 'online' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'}">{ag.status}</span>
+              {#if ag.note}<span class="text-amber-300">{ag.note}</span>{/if}
+            </div>
+            <div class="flex items-center gap-2">
+              {#if ag.update_available}
+                <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update verfügbar</span>
+                <button
+                  onclick={() => triggerSystemUpdate('single', ag.id)}
+                  disabled={sysBusy || !!sysStatus?.active_job || ag.status !== 'online'}
+                  class="rounded border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 px-2.5 py-1 text-emerald-200"
+                >
+                  Update
+                </button>
+              {:else if ag.latest_version}
+                <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">aktuell</span>
+              {:else}
+                <span class="rounded bg-slate-800 px-2 py-0.5 text-slate-400">ungeprüft</span>
+              {/if}
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    {#if hubReconnecting}
+      <div class="rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-xs text-sky-200">
+        Hub startet neu — warte auf Wiederverbindung und Fortsetzung der Update-Chain...
+      </div>
+    {/if}
+
+    {#if displayedJob}
+      <div class="rounded-xl border border-slate-800 bg-slate-950 p-3.5 space-y-2 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <strong class="text-white">System-Update-Job → v{displayedJob.target_version}</strong>
+            <span class="rounded px-2 py-0.5 {stepStatusClass(displayedJob.status === 'completed' ? 'updated' : displayedJob.status === 'running' ? 'updating' : displayedJob.status)}">
+              {displayedJob.status} (Phase: {displayedJob.current_phase})
+            </span>
+          </div>
+          <span class="text-slate-500">{displayedJob.started_at.slice(0, 19).replace('T', ' ')}</span>
+        </div>
+        {#each displayedJob.steps as st}
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-900 pt-1.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="uppercase text-[10px] font-semibold text-slate-400">{st.role}</span>
+              <span class="font-semibold text-slate-200">{st.name}</span>
+              <span class="font-mono text-slate-400">v{st.from_version || '?'} → v{st.target_version}</span>
+              {#if st.message}<span class="text-slate-400">— {st.message}</span>{/if}
+            </div>
+            <span class="rounded px-2 py-0.5 {stepStatusClass(st.status)}">{st.status}</span>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </section>
 
   <!-- 1. Update-Policies -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">

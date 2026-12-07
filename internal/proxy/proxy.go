@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,24 +18,28 @@ import (
 
 	"pierward/internal/logging"
 	"pierward/internal/protocol"
+	"pierward/internal/updater"
+	"pierward/internal/version"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
 // ProxyVersion identifies the build version reported in proxy.register.
-const ProxyVersion = "0.2.3"
+var ProxyVersion = version.Version
 
 // Config configures the PierWard Proxy-/Relay-Agent.
 type Config struct {
-	ProxyID     string
-	Name        string
-	HubURL      string
-	Token       string
-	ListenAddr  string
-	TLSCertFile string
-	TLSKeyFile  string
-	Logger      *slog.Logger
+	ProxyID            string
+	Name               string
+	HubURL             string
+	Token              string
+	ListenAddr         string
+	TLSCertFile        string
+	TLSKeyFile         string
+	Logger             *slog.Logger
+	SelfUpdateLauncher func(ctx context.Context, payload protocol.AgentSelfUpdatePayload) (protocol.AgentSelfUpdateResult, error)
+	OnRestartRequested func()
 }
 
 type downstreamAgent struct {
@@ -114,6 +119,7 @@ func (p *Proxy) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/v1/agent/ws", p.handleAgentWS)
 	mux.HandleFunc("/v2/", p.handleRegistryProxy)
+	mux.HandleFunc("/api/v1/system/release-assets/", p.handleRegistryProxy)
 	return logging.RecoverMiddleware(p.logger, mux)
 }
 
@@ -307,7 +313,16 @@ func (p *Proxy) RunWithHubTransport(ctx context.Context, hubTr protocol.Transpor
 		}
 
 		targetID := strings.TrimSpace(env.TargetID)
-		if targetID == "" || targetID == p.cfg.ProxyID {
+		if targetID == "" {
+			continue
+		}
+		if targetID == p.cfg.ProxyID {
+			if env.Type == protocol.TypeAgentSelfUpdate {
+				reqEnv := env
+				logging.SafeGo(p.logger, "proxy-self-update", func() {
+					p.handleSelfUpdate(ctx, reqEnv)
+				})
+			}
 			continue
 		}
 
@@ -540,6 +555,7 @@ func (p *Proxy) handleRegistryProxy(w http.ResponseWriter, r *http.Request) {
 		RawQuery:      r.URL.RawQuery,
 		Accept:        r.Header.Get("Accept"),
 		Authorization: r.Header.Get("Authorization"),
+		AgentID:       r.Header.Get("X-PierWard-Agent-ID"),
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -612,4 +628,90 @@ func (p *Proxy) handleRegistryProxy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func (p *Proxy) handleSelfUpdate(ctx context.Context, req protocol.Envelope) {
+	var payload protocol.AgentSelfUpdatePayload
+	var rpcRes protocol.RPCResult
+	shouldRestart := false
+
+	if err := protocol.DecodePayload(req, &payload); err != nil {
+		rpcRes = protocol.RPCResult{
+			Success: false,
+			Error:   &protocol.ErrorInfo{Code: "INVALID_PAYLOAD", Message: err.Error()},
+		}
+	} else {
+		var (
+			res protocol.AgentSelfUpdateResult
+			err error
+		)
+		if p.cfg.SelfUpdateLauncher != nil {
+			res, err = p.cfg.SelfUpdateLauncher(ctx, payload)
+		} else {
+			res, err = p.performSelfUpdate(ctx, payload)
+			if err == nil && res.Status == "scheduled" {
+				shouldRestart = true
+			}
+		}
+		if err != nil {
+			rpcRes = protocol.RPCResult{
+				Success: false,
+				Error:   &protocol.ErrorInfo{Code: "SELF_UPDATE_FAILED", Message: err.Error()},
+			}
+		} else {
+			raw, mErr := json.Marshal(res)
+			if mErr != nil {
+				rpcRes = protocol.RPCResult{
+					Success: false,
+					Error:   &protocol.ErrorInfo{Code: "MARSHAL_ERROR", Message: mErr.Error()},
+				}
+			} else {
+				rpcRes = protocol.RPCResult{Success: true, Data: raw}
+			}
+		}
+	}
+
+	reply, rErr := protocol.NewReply(req, p.cfg.ProxyID, protocol.ResultType(req.Type), rpcRes)
+	if rErr == nil {
+		_ = p.sendToHub(ctx, reply)
+	}
+	if shouldRestart {
+		if p.cfg.OnRestartRequested != nil {
+			p.cfg.OnRestartRequested()
+		} else {
+			updater.ScheduleSelfRestart(1500*time.Millisecond, "PierWardProxy", nil)
+		}
+	}
+}
+
+func (p *Proxy) performSelfUpdate(ctx context.Context, payload protocol.AgentSelfUpdatePayload) (protocol.AgentSelfUpdateResult, error) {
+	if strings.TrimSpace(payload.BinaryURL) == "" {
+		return protocol.AgentSelfUpdateResult{}, errors.New("binary_url is required for proxy self-update")
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return protocol.AgentSelfUpdateResult{}, err
+	}
+	downloadURL := updater.ResolveUpdateURL(p.cfg.HubURL, payload.BinaryURL)
+	headers := http.Header{}
+	if strings.TrimSpace(p.cfg.Token) != "" {
+		headers.Set("Authorization", "Bearer "+p.cfg.Token)
+	}
+	if strings.TrimSpace(p.cfg.ProxyID) != "" {
+		headers.Set("X-PierWard-Proxy-ID", p.cfg.ProxyID)
+	}
+	if err := updater.ApplyBinarySelfUpdateWithHeaders(ctx, exePath, downloadURL, payload.ExpectedSHA256, headers); err != nil {
+		return protocol.AgentSelfUpdateResult{
+			AgentID:    p.cfg.ProxyID,
+			DeployMode: "proxy",
+			Status:     "failed",
+			Message:    err.Error(),
+		}, err
+	}
+	return protocol.AgentSelfUpdateResult{
+		AgentID:    p.cfg.ProxyID,
+		DeployMode: "proxy",
+		Status:     "scheduled",
+		Message:    "proxy binary updated atomically; restarting proxy",
+	}, nil
 }

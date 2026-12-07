@@ -1,5 +1,13 @@
 <script lang="ts">
-  import { api, type Agent, type AgentImageUpdateItem, type HostInterface, type ImageInfo } from '../lib/api';
+  import {
+    api,
+    type Agent,
+    type AgentImageUpdateItem,
+    type HostInterface,
+    type ImageInfo,
+    type SystemComponentStatus,
+    type SystemUpdatesStatus,
+  } from '../lib/api';
 
   interface Props {
     agents: Agent[];
@@ -30,6 +38,26 @@
   let abortByAgent: Record<string, () => void> = {};
   let busyAgentAction = $state('');
   let error = $state('');
+  let sysStatus = $state<SystemUpdatesStatus | null>(null);
+  let componentUpdatesById = $derived.by(() => {
+    const map: Record<string, SystemComponentStatus> = {};
+    for (const p of sysStatus?.proxies ?? []) map[p.id] = p;
+    for (const a of sysStatus?.agents ?? []) map[a.id] = a;
+    return map;
+  });
+
+  async function loadSystemUpdateStatus() {
+    try {
+      sysStatus = await api.systemUpdatesStatus();
+    } catch {
+      // optional
+    }
+  }
+
+  $effect(() => {
+    agents.length;
+    loadSystemUpdateStatus();
+  });
 
   let activeEnrollText = $derived(
     enrollMode === 'docker'
@@ -92,6 +120,13 @@
     error = '';
     updateMsg = '';
     try {
+      if (sysStatus?.config?.github_repo) {
+        const res = await api.applySystemUpdates({ scope: 'single', target_id: id });
+        updateMsg = `System-Update gestartet für ${id} → v${res.job.target_version} (Job ${res.job.id}).`;
+        await loadSystemUpdateStatus();
+        onChanged();
+        return;
+      }
       const res = await api.selfUpdateAgent(id, { target_version: 'latest' });
       updateMsg = `Agent ${id}: ${res.result.status}${res.result.message ? ' — ' + res.result.message : ''}`;
     } catch (err) {
@@ -337,7 +372,14 @@
           <div>Rootless: <strong class="text-white">{ag.rootless ? 'Ja' : 'Nein'}</strong></div>
           <div>Arch: <strong class="text-white">{ag.os}/{ag.arch}</strong></div>
           <div>Modus: <strong class="text-white">{String(ag.capabilities?.deploy_mode || '-')}</strong></div>
-          <div>Version: <strong class="text-white">{String(ag.capabilities?.agent_version || '-')}</strong></div>
+          <div>
+            Version: <strong class="text-white">{String(ag.capabilities?.agent_version || '-')}</strong>
+            {#if componentUpdatesById[ag.id]?.update_available}
+              <span class="ml-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200">
+                Update verfügbar (v{componentUpdatesById[ag.id].latest_version})
+              </span>
+            {/if}
+          </div>
           <div>Zuletzt aktiv: <span class="text-slate-400">{ag.last_seen_at ? ag.last_seen_at.slice(0, 19).replace('T', ' ') : '-'}</span></div>
           {#if ag.proxy_agent_id}
             <div class="col-span-2">

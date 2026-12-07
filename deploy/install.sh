@@ -68,7 +68,7 @@ docker run -d \
   -e PIERWARD_HUB_URL="wss://<HUB_HOST>/api/v1/agent/ws" \
   -e PIERWARD_AGENT_ID="<AGENT_ID>" \
   -e PIERWARD_ENROLL_TOKEN="<ENROLL_TOKEN>" \
-  ghcr.io/pierward/pierward-agent:latest
+  ghcr.io/wareskop/pierward-agent:latest
 EOF
   exit 0
 fi

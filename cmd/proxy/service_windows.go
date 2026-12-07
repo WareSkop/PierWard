@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -78,11 +79,16 @@ func handleServiceSubcommand(args []string) error {
 			DisplayName: "PierWard Proxy-Agent Relay",
 			Description: "Relays PierWard Agent connections to central PierWard Hub",
 			StartType:   mgr.StartAutomatic,
-		})
+		}, args[1:]...)
 		if err != nil {
 			return fmt.Errorf("create service: %w", err)
 		}
-		_ = s.Close()
+		defer func() { _ = s.Close() }()
+		_ = s.SetRecoveryActions([]mgr.RecoveryAction{
+			{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
+			{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
+			{Type: mgr.ServiceRestart, Delay: 15 * time.Second},
+		}, 60)
 		fmt.Printf("Windows service %q installed.\n", windowsServiceName)
 		return nil
 	case "uninstall":
