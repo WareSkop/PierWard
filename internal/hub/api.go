@@ -8,7 +8,9 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -216,6 +218,9 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	mux.HandleFunc("POST /api/v1/stacks/{id}/migrate", s.requireAuth(s.handleMigrateStack))
 	mux.HandleFunc("POST /api/v1/stacks/{id}/failover", s.requireAuth(s.handleFailoverStack))
 	mux.HandleFunc("GET /api/v1/stacks/{id}/effective-compose", s.requireAuth(s.handleEffectiveCompose))
+	mux.HandleFunc("PUT /api/v1/stacks/{id}/weblinks", s.requireAuth(s.handlePutStackWeblinks))
+	mux.HandleFunc("/api/v1/stacks/{id}/links/{linkId}/proxy", s.requireAuth(s.handleProxyStackWeblinkRedirect))
+	mux.HandleFunc("/api/v1/stacks/{id}/links/{linkId}/proxy/{rest...}", s.requireAuth(s.handleProxyStackWeblink))
 
 	// Networks & IPAM
 	mux.HandleFunc("GET /api/v1/networks", s.requireAuth(s.handleListNetworks))
@@ -923,16 +928,40 @@ func (s *Server) handleGetStack(w http.ResponseWriter, r *http.Request) {
 		s.logger.Warn("unable to decrypt stack env for view", "stack", st.Name, "error", dErr)
 	}
 	var containers []runtime.ContainerInfo
+	var hostIPs []string
 	if _, ok := s.agents.GetConnected(st.AgentID); ok {
 		callCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		_ = s.agents.CallAgent(callCtx, st.AgentID, protocol.TypeContainerList, protocol.ContainerListPayload{StackName: st.Name}, &containers)
+
+		var ifaces []runtime.HostInterface
+		if iErr := s.agents.CallAgent(callCtx, st.AgentID, protocol.TypeHostInterfaces, nil, &ifaces); iErr == nil {
+			seenIP := make(map[string]bool)
+			for _, iface := range ifaces {
+				for _, rawAddr := range iface.Addresses {
+					ipStr := strings.TrimSpace(rawAddr)
+					if idx := strings.IndexByte(ipStr, '/'); idx > 0 {
+						ipStr = ipStr[:idx]
+					}
+					ip := net.ParseIP(ipStr)
+					if ip == nil || ip.IsLoopback() || ip.To4() == nil {
+						continue
+					}
+					v4 := ip.To4().String()
+					if !seenIP[v4] {
+						seenIP[v4] = true
+						hostIPs = append(hostIPs, v4)
+					}
+				}
+			}
+		}
 	}
 	stats, _ := s.store.LatestContainerMetricsForAgent(r.Context(), st.AgentID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"stack":           st,
 		"containers":      containers,
 		"container_stats": stats,
+		"agent_host_ips":  hostIPs,
 	})
 }
 
@@ -1745,11 +1774,204 @@ func (s *Server) handleUIExecWS(w http.ResponseWriter, r *http.Request) {
 			if out.Error != "" {
 				_ = conn.WriteJSON(map[string]any{"type": "error", "error": out.Error})
 			}
-			if out.Closed {
+	if out.Closed {
 				_ = conn.WriteJSON(map[string]any{"type": "closed"})
 				return
 			}
 		}
+	}
+}
+
+func (s *Server) handlePutStackWeblinks(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Weblinks []StackWeblink `json:"weblinks"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+		return
+	}
+	saved, err := s.store.UpdateStackWeblinks(r.Context(), id, body.Weblinks)
+	if errors.Is(err, ErrNotFound) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Stack not found", nil)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_WEBLINKS", err.Error(), nil)
+		return
+	}
+	actor := "system"
+	if u := userFromContext(r); u.Username != "" {
+		actor = u.Username
+	}
+	s.store.RecordAudit(r.Context(), actor, "stack.weblinks.update", id, nil)
+	writeJSON(w, http.StatusOK, map[string]any{"weblinks": saved})
+}
+
+func (s *Server) handleProxyStackWeblinkRedirect(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	linkID := r.PathValue("linkId")
+	target := "/api/v1/stacks/" + url.PathEscape(id) + "/links/" + url.PathEscape(linkID) + "/proxy/"
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+}
+
+func isHopByHopHTTPHeader(k string) bool {
+	switch strings.ToLower(strings.TrimSpace(k)) {
+	case "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "host":
+		return true
+	}
+	return false
+}
+
+func stripSessionCookieHeader(rawCookies []string) []string {
+	var out []string
+	for _, headerVal := range rawCookies {
+		parts := strings.Split(headerVal, ";")
+		var kept []string
+		for _, part := range parts {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" || strings.HasPrefix(trimmed, "pierward_session=") {
+				continue
+			}
+			kept = append(kept, trimmed)
+		}
+		if len(kept) > 0 {
+			out = append(out, strings.Join(kept, "; "))
+		}
+	}
+	return out
+}
+
+func (s *Server) handleProxyStackWeblink(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	linkID := r.PathValue("linkId")
+	rest := r.PathValue("rest")
+
+	st, err := s.store.GetStack(r.Context(), id)
+	if errors.Is(err, ErrNotFound) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Stack not found", nil)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+		return
+	}
+
+	var targetLink *StackWeblink
+	for i := range st.Weblinks {
+		if st.Weblinks[i].ID == linkID {
+			targetLink = &st.Weblinks[i]
+			break
+		}
+	}
+	if targetLink == nil {
+		writeError(w, http.StatusNotFound, "WEBLINK_NOT_FOUND", "Weblink not found", nil)
+		return
+	}
+
+	baseURL, err := url.Parse(targetLink.URL)
+	if err != nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.Host == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_WEBLINK_URL", "Invalid weblink target URL", nil)
+		return
+	}
+
+	targetURL := *baseURL
+	basePath := strings.TrimRight(baseURL.Path, "/")
+	if rest != "" {
+		targetURL.Path = basePath + "/" + strings.TrimLeft(rest, "/")
+	} else if baseURL.Path == "" {
+		targetURL.Path = "/"
+	}
+	if r.URL.RawQuery != "" {
+		targetURL.RawQuery = r.URL.RawQuery
+	} else if rest != "" {
+		targetURL.RawQuery = ""
+	}
+
+	const maxProxyReqBody = 16 * 1024 * 1024
+	var reqBody []byte
+	if r.Body != nil {
+		reqBody, err = io.ReadAll(io.LimitReader(r.Body, maxProxyReqBody+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "READ_BODY_FAILED", err.Error(), nil)
+			return
+		}
+		if len(reqBody) > maxProxyReqBody {
+			writeError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Request body exceeds 16 MB limit", nil)
+			return
+		}
+	}
+
+	fwdHeaders := make(map[string][]string)
+	for k, vals := range r.Header {
+		if isHopByHopHTTPHeader(k) {
+			continue
+		}
+		if strings.EqualFold(k, "Cookie") {
+			filtered := stripSessionCookieHeader(vals)
+			if len(filtered) > 0 {
+				fwdHeaders[k] = filtered
+			}
+			continue
+		}
+		fwdHeaders[k] = append([]string(nil), vals...)
+	}
+
+	proxyPrefix := "/api/v1/stacks/" + url.PathEscape(st.ID) + "/links/" + url.PathEscape(linkID) + "/proxy"
+	headSent := false
+	flusher, _ := w.(http.Flusher)
+
+	err = s.agents.ProxyHTTPToAgent(
+		r.Context(),
+		st.AgentID,
+		protocol.AgentHTTPRequestPayload{
+			Method:    r.Method,
+			TargetURL: targetURL.String(),
+			Headers:   fwdHeaders,
+			Body:      reqBody,
+		},
+		func(head protocol.AgentHTTPHeadPayload) error {
+			headSent = true
+			for k, vals := range head.Headers {
+				if isHopByHopHTTPHeader(k) || strings.EqualFold(k, "Content-Length") {
+					continue
+				}
+				if strings.EqualFold(k, "Location") && len(vals) > 0 {
+					loc := vals[0]
+					if strings.HasPrefix(loc, "/") {
+						loc = proxyPrefix + loc
+					} else if lu, lErr := url.Parse(loc); lErr == nil && lu.Scheme == baseURL.Scheme && lu.Host == baseURL.Host {
+						rewritten := proxyPrefix + "/" + strings.TrimLeft(lu.Path, "/")
+						if lu.RawQuery != "" {
+							rewritten += "?" + lu.RawQuery
+						}
+						loc = rewritten
+					}
+					w.Header().Set("Location", loc)
+					continue
+				}
+				for _, v := range vals {
+					w.Header().Add(k, v)
+				}
+			}
+			w.WriteHeader(head.StatusCode)
+			return nil
+		},
+		func(chunk []byte) error {
+			if _, wErr := w.Write(chunk); wErr != nil {
+				return wErr
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return nil
+		},
+	)
+	if err != nil && !headSent {
+		writeError(w, http.StatusBadGateway, "PROXY_TUNNEL_FAILED", err.Error(), nil)
 	}
 }
 

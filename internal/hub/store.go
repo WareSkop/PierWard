@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"pierward/internal/protocol"
@@ -43,6 +45,10 @@ func OpenStore(dbPath string) (*Store, error) {
 	if err := ensureColumn(db, "stacks", "env_age_blob", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate stacks.env_age_blob: %w", err)
+	}
+	if err := ensureColumn(db, "stacks", "weblinks_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate stacks.weblinks_json: %w", err)
 	}
 	if err := ensureColumn(db, "update_policies", "image_delivery", "TEXT NOT NULL DEFAULT 'agent_pull'"); err != nil {
 		_ = db.Close()
@@ -328,6 +334,13 @@ func (s *Store) ValidateRegistryToken(ctx context.Context, tokenHash string) (bo
 	return true, nil
 }
 
+type StackWeblink struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	URL      string `json:"url"`
+	ViaProxy bool   `json:"via_proxy"`
+}
+
 type StackRecord struct {
 	ID                  string                       `json:"id"`
 	Name                string                       `json:"name"`
@@ -342,6 +355,7 @@ type StackRecord struct {
 	OverrideYAML        string                       `json:"override_yaml,omitempty"`
 	PortabilityWarnings []runtime.PortabilityWarning `json:"portability_warnings"`
 	Allocations         []IPAllocationRecord         `json:"allocations,omitempty"`
+	Weblinks            []StackWeblink               `json:"weblinks"`
 	LastDeployedAt      string                       `json:"last_deployed_at,omitempty"`
 	UpdatedAt           string                       `json:"updated_at"`
 }
@@ -416,16 +430,58 @@ func (s *Store) UpdateStackGitCommit(ctx context.Context, stackID, sha string) e
 	return err
 }
 
+func (s *Store) UpdateStackWeblinks(ctx context.Context, stackID string, links []StackWeblink) ([]StackWeblink, error) {
+	cleaned := make([]StackWeblink, 0, len(links))
+	for _, l := range links {
+		rawURL := strings.TrimSpace(l.URL)
+		if rawURL == "" {
+			continue
+		}
+		parsed, err := url.Parse(rawURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return nil, fmt.Errorf("ungültige Weblink-URL %q (nur http:// oder https:// erlaubt)", rawURL)
+		}
+		id := strings.TrimSpace(l.ID)
+		if id == "" {
+			id = uuid.NewString()
+		}
+		label := strings.TrimSpace(l.Label)
+		if label == "" {
+			label = parsed.Host
+		}
+		cleaned = append(cleaned, StackWeblink{
+			ID:       id,
+			Label:    label,
+			URL:      rawURL,
+			ViaProxy: l.ViaProxy,
+		})
+	}
+	rawJSON, err := json.Marshal(cleaned)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := s.db.ExecContext(ctx, `UPDATE stacks SET weblinks_json = ?, updated_at = ? WHERE id = ?`, string(rawJSON), now, stackID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	return cleaned, nil
+}
+
 func (s *Store) GetStack(ctx context.Context, id string) (StackRecord, error) {
 	var st StackRecord
 	var warnStr string
+	var linksStr string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT s.id, s.name, d.agent_id, COALESCE(a.name, ''), d.state, s.compose_yaml, s.env_plaintext, s.env_age_blob, s.git_commit_sha, d.last_deployed_at, d.portability_warnings_json, s.updated_at
+		SELECT s.id, s.name, d.agent_id, COALESCE(a.name, ''), d.state, s.compose_yaml, s.env_plaintext, s.env_age_blob, s.git_commit_sha, d.last_deployed_at, d.portability_warnings_json, COALESCE(s.weblinks_json, '[]'), s.updated_at
 		FROM stacks s
 		JOIN stack_deployments d ON d.stack_id = s.id
 		LEFT JOIN agents a ON a.id = d.agent_id
 		WHERE s.id = ? OR s.name = ?
-	`, id, id).Scan(&st.ID, &st.Name, &st.AgentID, &st.AgentName, &st.State, &st.ComposeYAML, &st.EnvPlaintext, &st.EnvAgeBlob, &st.GitCommitSHA, &st.LastDeployedAt, &warnStr, &st.UpdatedAt)
+	`, id, id).Scan(&st.ID, &st.Name, &st.AgentID, &st.AgentName, &st.State, &st.ComposeYAML, &st.EnvPlaintext, &st.EnvAgeBlob, &st.GitCommitSHA, &st.LastDeployedAt, &warnStr, &linksStr, &st.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, ErrNotFound
 	}
@@ -437,6 +493,10 @@ func (s *Store) GetStack(ctx context.Context, id string) (StackRecord, error) {
 	if st.PortabilityWarnings == nil {
 		st.PortabilityWarnings = []runtime.PortabilityWarning{}
 	}
+	_ = json.Unmarshal([]byte(linksStr), &st.Weblinks)
+	if st.Weblinks == nil {
+		st.Weblinks = []StackWeblink{}
+	}
 	allocs, err := s.ListAllocationsByStack(ctx, st.ID)
 	if err == nil {
 		st.Allocations = allocs
@@ -447,7 +507,7 @@ func (s *Store) GetStack(ctx context.Context, id string) (StackRecord, error) {
 
 func (s *Store) ListStacks(ctx context.Context) ([]StackRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT s.id, s.name, d.agent_id, COALESCE(a.name, ''), d.state, s.compose_yaml, (s.env_age_blob <> '' OR s.env_plaintext <> ''), s.git_commit_sha, d.last_deployed_at, d.portability_warnings_json, s.updated_at
+		SELECT s.id, s.name, d.agent_id, COALESCE(a.name, ''), d.state, s.compose_yaml, (s.env_age_blob <> '' OR s.env_plaintext <> ''), s.git_commit_sha, d.last_deployed_at, d.portability_warnings_json, COALESCE(s.weblinks_json, '[]'), s.updated_at
 		FROM stacks s
 		JOIN stack_deployments d ON d.stack_id = s.id
 		LEFT JOIN agents a ON a.id = d.agent_id
@@ -461,12 +521,17 @@ func (s *Store) ListStacks(ctx context.Context) ([]StackRecord, error) {
 	for rows.Next() {
 		var st StackRecord
 		var warnStr string
-		if err := rows.Scan(&st.ID, &st.Name, &st.AgentID, &st.AgentName, &st.State, &st.ComposeYAML, &st.HasSecrets, &st.GitCommitSHA, &st.LastDeployedAt, &warnStr, &st.UpdatedAt); err != nil {
+		var linksStr string
+		if err := rows.Scan(&st.ID, &st.Name, &st.AgentID, &st.AgentName, &st.State, &st.ComposeYAML, &st.HasSecrets, &st.GitCommitSHA, &st.LastDeployedAt, &warnStr, &linksStr, &st.UpdatedAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(warnStr), &st.PortabilityWarnings)
 		if st.PortabilityWarnings == nil {
 			st.PortabilityWarnings = []runtime.PortabilityWarning{}
+		}
+		_ = json.Unmarshal([]byte(linksStr), &st.Weblinks)
+		if st.Weblinks == nil {
+			st.Weblinks = []StackWeblink{}
 		}
 		out = append(out, st)
 	}

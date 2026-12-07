@@ -719,6 +719,98 @@ func (m *AgentManager) OpenContainerExec(
 	return outCh, sendInput, resize, cleanup, nil
 }
 
+func (m *AgentManager) ProxyHTTPToAgent(
+	ctx context.Context,
+	agentID string,
+	req protocol.AgentHTTPRequestPayload,
+	onHead func(protocol.AgentHTTPHeadPayload) error,
+	onChunk func([]byte) error,
+) error {
+	ca, ok := m.GetConnected(agentID)
+	if !ok {
+		return fmt.Errorf("agent %q is offline", agentID)
+	}
+
+	streamID := uuid.NewString()
+	rawCh := make(chan protocol.Envelope, 128)
+	ca.Dispatcher.OnStream(streamID, rawCh)
+	defer ca.Dispatcher.OffStream(streamID)
+
+	sendAbort := func(reason string) {
+		abortCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if abEnv, err := protocol.NewEnvelope("hub", agentID, protocol.TypeAgentHTTPAbort, protocol.AgentHTTPAbortPayload{Reason: reason}); err == nil {
+			abEnv.StreamID = streamID
+			_ = ca.Dispatcher.Send(abortCtx, abEnv)
+		}
+	}
+
+	reqEnv, err := protocol.NewEnvelope("hub", agentID, protocol.TypeAgentHTTPRequest, req)
+	if err != nil {
+		return err
+	}
+	reqEnv.StreamID = streamID
+
+	resp, err := ca.Dispatcher.Call(ctx, reqEnv)
+	if err != nil {
+		return err
+	}
+	var rpcRes protocol.RPCResult
+	if err := protocol.DecodePayload(resp, &rpcRes); err != nil {
+		return err
+	}
+	if !rpcRes.Success {
+		if rpcRes.Error != nil {
+			return errors.New(rpcRes.Error.Message)
+		}
+		return errors.New("agent http request rejected")
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			sendAbort("client disconnected")
+			return ctx.Err()
+		case env, ok := <-rawCh:
+			if !ok {
+				return errors.New("agent stream closed")
+			}
+			switch env.Type {
+			case protocol.TypeAgentHTTPHead:
+				var head protocol.AgentHTTPHeadPayload
+				if err := protocol.DecodePayload(env, &head); err != nil {
+					sendAbort("decode head failed")
+					return err
+				}
+				if onHead != nil {
+					if err := onHead(head); err != nil {
+						sendAbort(err.Error())
+						return err
+					}
+				}
+			case protocol.TypeAgentHTTPChunk:
+				var chunk protocol.AgentHTTPChunkPayload
+				if err := protocol.DecodePayload(env, &chunk); err != nil {
+					sendAbort("decode chunk failed")
+					return err
+				}
+				if onChunk != nil && len(chunk.Data) > 0 {
+					if err := onChunk(chunk.Data); err != nil {
+						sendAbort(err.Error())
+						return err
+					}
+				}
+			case protocol.TypeAgentHTTPEnd:
+				var end protocol.AgentHTTPEndPayload
+				if err := protocol.DecodePayload(env, &end); err == nil && end.Error != "" {
+					return errors.New(end.Error)
+				}
+				return nil
+			}
+		}
+	}
+}
+
 func (m *AgentManager) SubscribeContainerLogs(ctx context.Context, agentID, containerID string, tail int) (<-chan protocol.LogLinePayload, func(), error) {
 	ca, ok := m.GetConnected(agentID)
 	if !ok {

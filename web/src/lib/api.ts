@@ -41,6 +41,13 @@ export interface IPAllocation {
   ipv4_address: string;
 }
 
+export interface StackWeblink {
+  id: string;
+  label: string;
+  url: string;
+  via_proxy: boolean;
+}
+
 export interface Stack {
   id: string;
   name: string;
@@ -52,8 +59,17 @@ export interface Stack {
   override_yaml?: string;
   portability_warnings: PortabilityWarning[];
   allocations?: IPAllocation[];
+  weblinks?: StackWeblink[];
   last_deployed_at?: string;
   updated_at: string;
+}
+
+export interface HostPortBinding {
+  protocol: string;
+  host_ip: string;
+  host_port: number;
+  container_port?: number;
+  container_name: string;
 }
 
 export interface ContainerInfo {
@@ -65,6 +81,7 @@ export interface ContainerInfo {
   state: string;
   status: string;
   health?: string;
+  ports?: HostPortBinding[];
 }
 
 export interface ContainerStats {
@@ -488,9 +505,17 @@ export const api = {
 
   listStacks: () => req<{ stacks: Stack[] }>('/api/v1/stacks'),
   getStack: (id: string) =>
-    req<{ stack: Stack; containers: ContainerInfo[]; container_stats?: Record<string, ContainerStats> }>(
-      `/api/v1/stacks/${encodeURIComponent(id)}`,
-    ),
+    req<{
+      stack: Stack;
+      containers: ContainerInfo[];
+      container_stats?: Record<string, ContainerStats>;
+      agent_host_ips?: string[];
+    }>(`/api/v1/stacks/${encodeURIComponent(id)}`),
+  saveStackWeblinks: (id: string, weblinks: StackWeblink[]) =>
+    req<{ weblinks: StackWeblink[] }>(`/api/v1/stacks/${encodeURIComponent(id)}/weblinks`, {
+      method: 'PUT',
+      body: JSON.stringify({ weblinks }),
+    }),
   createStack: (payload: {
     name: string;
     agent_id: string;

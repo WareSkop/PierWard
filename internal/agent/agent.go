@@ -2,13 +2,16 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -633,6 +636,144 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		}
 		return a.performSelfUpdate(ctx, p)
 	})
+
+	disp.Handle(protocol.TypeAgentHTTPRequest, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.AgentHTTPRequestPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		streamID := strings.TrimSpace(req.StreamID)
+		if streamID == "" {
+			return nil, fmt.Errorf("stream_id is required for agent.http.request")
+		}
+		parsed, err := url.Parse(strings.TrimSpace(p.TargetURL))
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return nil, fmt.Errorf("invalid target_url %q", p.TargetURL)
+		}
+		logging.SafeGo(slog.Default(), "agent-http-tunnel-"+streamID, func() {
+			a.executeTunneledHTTP(rootCtx, disp, streamID, p)
+		})
+		return map[string]any{"accepted": true}, nil
+	})
+}
+
+func isHopByHopHeader(k string) bool {
+	switch strings.ToLower(strings.TrimSpace(k)) {
+	case "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "host":
+		return true
+	}
+	return false
+}
+
+func (a *Agent) executeTunneledHTTP(rootCtx context.Context, disp *protocol.Dispatcher, streamID string, p protocol.AgentHTTPRequestPayload) {
+	reqCtx, cancel := context.WithTimeout(rootCtx, 2*time.Minute)
+	defer cancel()
+
+	abortCh := make(chan protocol.Envelope, 4)
+	disp.OnStream(streamID, abortCh)
+	defer disp.OffStream(streamID)
+
+	go func() {
+		for {
+			select {
+			case <-reqCtx.Done():
+				return
+			case env, ok := <-abortCh:
+				if !ok {
+					return
+				}
+				if env.Type == protocol.TypeAgentHTTPAbort {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	sendEnd := func(errMsg string) {
+		if env, err := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeAgentHTTPEnd, protocol.AgentHTTPEndPayload{
+			Error: errMsg,
+		}); err == nil {
+			env.StreamID = streamID
+			_ = disp.Send(context.Background(), env)
+		}
+	}
+
+	method := strings.TrimSpace(p.Method)
+	if method == "" {
+		method = http.MethodGet
+	}
+	httpReq, err := http.NewRequestWithContext(reqCtx, method, p.TargetURL, bytes.NewReader(p.Body))
+	if err != nil {
+		sendEnd(err.Error())
+		return
+	}
+	for k, vals := range p.Headers {
+		if isHopByHopHeader(k) {
+			continue
+		}
+		for _, v := range vals {
+			httpReq.Header.Add(k, v)
+		}
+	}
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		sendEnd(err.Error())
+		return
+	}
+	defer resp.Body.Close()
+
+	headEnv, err := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeAgentHTTPHead, protocol.AgentHTTPHeadPayload{
+		StatusCode: resp.StatusCode,
+		Headers:    resp.Header,
+	})
+	if err != nil {
+		sendEnd(err.Error())
+		return
+	}
+	headEnv.StreamID = streamID
+	if err := disp.Send(reqCtx, headEnv); err != nil {
+		return
+	}
+
+	buf := make([]byte, 64*1024)
+	var seq uint64
+	for {
+		n, rErr := resp.Body.Read(buf)
+		if n > 0 {
+			chunkEnv, cErr := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeAgentHTTPChunk, protocol.AgentHTTPChunkPayload{
+				Seq:  seq,
+				Data: append([]byte(nil), buf[:n]...),
+			})
+			if cErr != nil {
+				sendEnd(cErr.Error())
+				return
+			}
+			chunkEnv.StreamID = streamID
+			if sErr := disp.Send(reqCtx, chunkEnv); sErr != nil {
+				return
+			}
+			seq++
+		}
+		if rErr != nil {
+			if errors.Is(rErr, io.EOF) {
+				sendEnd("")
+			} else {
+				sendEnd(rErr.Error())
+			}
+			return
+		}
+	}
 }
 
 func (a *Agent) performSelfUpdate(ctx context.Context, p protocol.AgentSelfUpdatePayload) (protocol.AgentSelfUpdateResult, error) {

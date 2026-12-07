@@ -55,6 +55,11 @@ const (
 	TypeProxyHTTPEnd      = "proxy.http.end"
 	TypeProxyHTTPAbort    = "proxy.http.abort"
 	TypeAgentSelfUpdate   = "agent.self_update"
+	TypeAgentHTTPRequest  = "agent.http.request"
+	TypeAgentHTTPHead     = "agent.http.head"
+	TypeAgentHTTPChunk    = "agent.http.chunk"
+	TypeAgentHTTPEnd      = "agent.http.end"
+	TypeAgentHTTPAbort    = "agent.http.abort"
 )
 
 // ResultType returns the canonical RPC response message type for a request type.
@@ -566,4 +571,34 @@ type ExecResizePayload struct {
 // ExecClosePayload closes an active interactive exec session.
 type ExecClosePayload struct {
 	StreamID string `json:"stream_id"`
+}
+
+// AgentHTTPRequestPayload tunnels an HTTP request from Hub (optionally via Proxy-Agent) to a container reachable by the Agent.
+type AgentHTTPRequestPayload struct {
+	Method    string              `json:"method"`
+	TargetURL string              `json:"target_url"`
+	Headers   map[string][]string `json:"headers,omitempty"`
+	Body      []byte              `json:"body,omitempty"`
+}
+
+// AgentHTTPHeadPayload returns the HTTP status code and headers for a tunneled container HTTP response.
+type AgentHTTPHeadPayload struct {
+	StatusCode int                 `json:"status_code"`
+	Headers    map[string][]string `json:"headers,omitempty"`
+}
+
+// AgentHTTPChunkPayload streams an ordered chunk of a tunneled container HTTP response body.
+type AgentHTTPChunkPayload struct {
+	Seq  uint64 `json:"seq"`
+	Data []byte `json:"data"`
+}
+
+// AgentHTTPEndPayload marks the completion (or terminal error) of a tunneled container HTTP response.
+type AgentHTTPEndPayload struct {
+	Error string `json:"error,omitempty"`
+}
+
+// AgentHTTPAbortPayload cancels an in-flight tunneled container HTTP request.
+type AgentHTTPAbortPayload struct {
+	Reason string `json:"reason,omitempty"`
 }

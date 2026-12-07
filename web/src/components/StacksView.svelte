@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type Agent, type ContainerInfo, type ContainerStats, type NetworkRecord, type Stack } from '../lib/api';
+  import { api, type Agent, type ContainerInfo, type ContainerStats, type NetworkRecord, type Stack, type StackWeblink } from '../lib/api';
   import NewStackModal from './NewStackModal.svelte';
 
   interface Props {
@@ -13,6 +13,7 @@
   let selected = $state<Stack | null>(null);
   let containers = $state<ContainerInfo[]>([]);
   let containerStats = $state<Record<string, ContainerStats>>({});
+  let agentHostIPs = $state<string[]>([]);
   let editCompose = $state('');
   let editEnv = $state('');
   let effectivePreview = $state('');
@@ -45,6 +46,48 @@
   let migTargetAgent = $state('');
   let migPreflight = $state<{ ok: boolean; errors: string[]; warnings: string[] } | null>(null);
 
+  // Weblinks
+  let showWeblinkForm = $state(false);
+  let editingWeblinkId = $state('');
+  let weblinkPresetUrl = $state('');
+  let weblinkLabel = $state('');
+  let weblinkUrl = $state('');
+  let weblinkViaProxy = $state(false);
+  let weblinkBusy = $state(false);
+
+  const selectedAgentIsProxied = $derived(
+    Boolean(selected && agents.find((a) => a.id === selected?.agent_id)?.proxy_agent_id),
+  );
+
+  const weblinkPresets = $derived.by(() => {
+    const items: { label: string; url: string }[] = [];
+    const seen = new Set<string>();
+    const add = (label: string, url: string) => {
+      if (seen.has(url)) return;
+      seen.add(url);
+      items.push({ label, url });
+    };
+    const ips = agentHostIPs.length > 0 ? agentHostIPs : ['127.0.0.1'];
+    for (const c of containers) {
+      for (const p of c.ports ?? []) {
+        if (!p.host_port || p.host_port <= 0) continue;
+        const scheme = [443, 3443, 8443, 9443].includes(p.host_port) ? 'https' : 'http';
+        const isWildcard = !p.host_ip || p.host_ip === '0.0.0.0' || p.host_ip === '::';
+        const targetIPs = isWildcard ? ips : [p.host_ip];
+        for (const ip of targetIPs) {
+          const url = `${scheme}://${ip}:${p.host_port}`;
+          add(`${c.name} — ${url} (Port ${p.host_port})`, url);
+        }
+      }
+    }
+    for (const al of selected?.allocations ?? []) {
+      if (!al.ipv4_address) continue;
+      const url = `http://${al.ipv4_address}`;
+      add(`${al.service_name} (IPAM) — ${url}`, url);
+    }
+    return items;
+  });
+
   export async function reload() {
     const res = await api.listStacks();
     stacks = res.stacks ?? [];
@@ -67,6 +110,7 @@
       selected = res.stack;
       containers = res.containers ?? [];
       containerStats = res.container_stats ?? {};
+      agentHostIPs = res.agent_host_ips ?? [];
       editCompose = res.stack.compose_yaml;
       editEnv = res.stack.env_plaintext ?? '';
       const eff = await api.effectiveCompose(id);
@@ -85,6 +129,7 @@
             selected = res.stack;
             containers = res.containers ?? [];
             containerStats = res.container_stats ?? {};
+            agentHostIPs = res.agent_host_ips ?? [];
           }
         }).catch(() => {});
       }
@@ -294,6 +339,81 @@
     );
   }
 
+  function startAddWeblink() {
+    editingWeblinkId = '';
+    weblinkPresetUrl = '';
+    weblinkLabel = '';
+    weblinkUrl = weblinkPresets[0]?.url ?? 'http://';
+    weblinkViaProxy = selectedAgentIsProxied;
+    showWeblinkForm = true;
+  }
+
+  function startEditWeblink(link: StackWeblink) {
+    editingWeblinkId = link.id;
+    weblinkPresetUrl = '';
+    weblinkLabel = link.label;
+    weblinkUrl = link.url;
+    weblinkViaProxy = link.via_proxy;
+    showWeblinkForm = true;
+  }
+
+  function onSelectWeblinkPreset() {
+    if (!weblinkPresetUrl) return;
+    weblinkUrl = weblinkPresetUrl;
+    if (!weblinkLabel.trim()) {
+      const match = weblinkPresets.find((p) => p.url === weblinkPresetUrl);
+      if (match) {
+        weblinkLabel = match.label.split(' — ')[0];
+      }
+    }
+  }
+
+  async function saveWeblinkForm() {
+    if (!selected) return;
+    const url = weblinkUrl.trim();
+    if (!url) return;
+    weblinkBusy = true;
+    error = '';
+    try {
+      const existing = selected.weblinks ?? [];
+      let next: StackWeblink[];
+      if (editingWeblinkId) {
+        next = existing.map((l) =>
+          l.id === editingWeblinkId
+            ? { ...l, label: weblinkLabel.trim() || url, url, via_proxy: weblinkViaProxy }
+            : l,
+        );
+      } else {
+        next = [
+          ...existing,
+          { id: '', label: weblinkLabel.trim() || url, url, via_proxy: weblinkViaProxy },
+        ];
+      }
+      const res = await api.saveStackWeblinks(selected.id, next);
+      selected = { ...selected, weblinks: res.weblinks };
+      showWeblinkForm = false;
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Weblink konnte nicht gespeichert werden';
+    } finally {
+      weblinkBusy = false;
+    }
+  }
+
+  async function deleteWeblink(linkId: string) {
+    if (!selected) return;
+    weblinkBusy = true;
+    error = '';
+    try {
+      const next = (selected.weblinks ?? []).filter((l) => l.id !== linkId);
+      const res = await api.saveStackWeblinks(selected.id, next);
+      selected = { ...selected, weblinks: res.weblinks };
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Weblink konnte nicht gelöscht werden';
+    } finally {
+      weblinkBusy = false;
+    }
+  }
+
   function formatBytes(bytes: number): string {
     if (!bytes || bytes <= 0) return '0 B';
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -450,6 +570,127 @@
             >{actionLines.join('\n') || 'Warte auf Docker-Ausgabe...'}</pre>
           </div>
         {/if}
+
+        <!-- Weblinks -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+              Weblinks ({selected.weblinks?.length ?? 0})
+            </div>
+            <button
+              onclick={startAddWeblink}
+              class="rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1 text-xs font-medium text-sky-300"
+            >
+              + Link
+            </button>
+          </div>
+
+          {#if (selected.weblinks?.length ?? 0) > 0}
+            <div class="space-y-1.5">
+              {#each selected.weblinks ?? [] as link}
+                {@const href = link.via_proxy
+                  ? `/api/v1/stacks/${encodeURIComponent(selected.id)}/links/${encodeURIComponent(link.id)}/proxy/`
+                  : link.url}
+                <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs">
+                  <div class="flex flex-wrap items-center gap-2 min-w-0">
+                    <a
+                      {href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="font-medium text-sky-300 hover:text-sky-200 underline underline-offset-2 truncate"
+                    >
+                      {link.label || link.url} ↗
+                    </a>
+                    <span class="text-slate-500 truncate">{link.url}</span>
+                    {#if link.via_proxy}
+                      <span class="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-300">
+                        Proxy-Tunnel
+                      </span>
+                    {/if}
+                  </div>
+                  <div class="flex gap-1.5">
+                    <button
+                      onclick={() => startEditWeblink(link)}
+                      disabled={weblinkBusy}
+                      class="rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2 py-0.5 text-slate-300"
+                    >
+                      Bearbeiten
+                    </button>
+                    <button
+                      onclick={() => deleteWeblink(link.id)}
+                      disabled={weblinkBusy}
+                      class="rounded border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 px-2 py-0.5 text-rose-300"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {:else if !showWeblinkForm}
+            <div class="text-xs text-slate-500">Noch keine Weblinks hinterlegt.</div>
+          {/if}
+
+          {#if showWeblinkForm}
+            <div class="rounded-xl border border-slate-800 bg-slate-950/80 p-3 space-y-2.5 text-xs">
+              {#if weblinkPresets.length > 0}
+                <div>
+                  <label class="block text-[11px] text-slate-400 mb-1">Vorauswahl (IP + freigegebene Ports)</label>
+                  <select
+                    bind:value={weblinkPresetUrl}
+                    onchange={onSelectWeblinkPreset}
+                    class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
+                  >
+                    <option value="">Manuell oder Port-Vorschlag wählen...</option>
+                    {#each weblinkPresets as preset}
+                      <option value={preset.url}>{preset.label}</option>
+                    {/each}
+                  </select>
+                </div>
+              {/if}
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                <div>
+                  <label class="block text-[11px] text-slate-400 mb-1">Bezeichnung</label>
+                  <input
+                    bind:value={weblinkLabel}
+                    placeholder="z. B. Admin UI"
+                    class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label class="block text-[11px] text-slate-400 mb-1">URL (inkl. optionalem Subpfad)</label>
+                  <input
+                    bind:value={weblinkUrl}
+                    placeholder="http://192.168.1.50:8080/admin"
+                    class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-sky-200 font-mono"
+                  />
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input type="checkbox" bind:checked={weblinkViaProxy} class="rounded border-slate-600 bg-slate-900" />
+                  <span>Über PierWard-Proxy tunneln (für isolierte/Proxy-Hosts)</span>
+                </label>
+                <div class="flex gap-2">
+                  <button
+                    onclick={() => (showWeblinkForm = false)}
+                    disabled={weblinkBusy}
+                    class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1 text-slate-300"
+                  >
+                    Abbrechen
+                  </button>
+                  <button
+                    onclick={saveWeblinkForm}
+                    disabled={weblinkBusy || !weblinkUrl.trim()}
+                    class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-3 py-1 font-semibold text-slate-950"
+                  >
+                    Speichern
+                  </button>
+                </div>
+              </div>
+            </div>
+          {/if}
+        </div>
 
         <!-- Container, Metriken, Console & Live-Logs -->
         <div class="space-y-2">

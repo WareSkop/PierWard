@@ -2266,3 +2266,130 @@ func TestGetStackIncludesContainerStatsAndStreamingOutput(t *testing.T) {
 	}
 	t.Fatalf("expected GET /api/v1/stacks/%s to include container_stats for mock-demo-web", stackID)
 }
+
+func TestStackWeblinksAndProxyTunnel(t *testing.T) {
+	// Simulated container HTTP backend reachable only from the Agent.
+	targetApp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("root-ok"))
+		case "/app/sub":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("sub-ok:" + r.URL.Query().Get("k")))
+		case "/app/echo":
+			b, _ := io.ReadAll(r.Body)
+			_, _ = w.Write([]byte("echo:" + string(b)))
+		case "/app/redirect":
+			http.Redirect(w, r, "/login", http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer targetApp.Close()
+
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "hub-data")
+	store, err := OpenStore(filepath.Join(dataDir, "pierward.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewAgentManager(store)
+	handler := NewServer(ServerConfig{DataDir: dataDir}, store, mgr, nil)
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	cl := &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	setupResp, err := cl.Post(ts.URL+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"supersecretpassword"}`))
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	cookies := setupResp.Cookies()
+	setupResp.Body.Close()
+
+	doReq := func(method, path, body string) (*http.Response, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, raw
+	}
+
+	_, enRaw := doReq(http.MethodPost, "/api/v1/agents/enroll-token", `{"agent_name":"tunnel-node"}`)
+	var enOut map[string]any
+	_ = json.Unmarshal(enRaw, &enOut)
+	agentID := enOut["agent_id"].(string)
+	token := enOut["token"].(string)
+
+	ag := agent.New(agent.Config{
+		AgentID:   agentID,
+		AgentName: "tunnel-node",
+		HubURL:    strings.Replace(ts.URL, "http://", "ws://", 1) + "/api/v1/agent/ws",
+		Token:     token,
+		StacksDir: filepath.Join(tmp, "stacks"),
+		Adapter:   runtime.NewMockAdapter(),
+	})
+	agCtx, agCancel := context.WithCancel(context.Background())
+	defer agCancel()
+	go func() { _ = ag.Run(agCtx) }()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		_, b := doReq(http.MethodGet, "/api/v1/agents/"+agentID, "")
+		if strings.Contains(string(b), `"status":"online"`) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	_, stRaw := doReq(http.MethodPost, "/api/v1/stacks", `{"name":"webstack","agent_id":"`+agentID+`","compose_yaml":"services:\n  web:\n    image: nginx:alpine\n"}`)
+	var stOut map[string]any
+	_ = json.Unmarshal(stRaw, &stOut)
+	stackID := stOut["stack"].(map[string]any)["id"].(string)
+
+	putBody := `{"weblinks":[{"id":"lnk-1","label":"App UI","url":"` + targetApp.URL + `/app","via_proxy":true}]}`
+	putResp, putRaw := doReq(http.MethodPut, "/api/v1/stacks/"+stackID+"/weblinks", putBody)
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT weblinks failed (%d): %s", putResp.StatusCode, string(putRaw))
+	}
+
+	// GET root via proxy
+	r1, b1 := doReq(http.MethodGet, "/api/v1/stacks/"+stackID+"/links/lnk-1/proxy/", "")
+	if r1.StatusCode != http.StatusOK || string(b1) != "root-ok" {
+		t.Fatalf("unexpected proxy root response: code=%d body=%q", r1.StatusCode, string(b1))
+	}
+
+	// GET subpath + query via proxy
+	r2, b2 := doReq(http.MethodGet, "/api/v1/stacks/"+stackID+"/links/lnk-1/proxy/sub?k=hello", "")
+	if r2.StatusCode != http.StatusOK || string(b2) != "sub-ok:hello" {
+		t.Fatalf("unexpected proxy subpath response: code=%d body=%q", r2.StatusCode, string(b2))
+	}
+
+	// POST body via proxy
+	r3, b3 := doReq(http.MethodPost, "/api/v1/stacks/"+stackID+"/links/lnk-1/proxy/echo", "payload-123")
+	if r3.StatusCode != http.StatusOK || string(b3) != "echo:payload-123" {
+		t.Fatalf("unexpected proxy POST response: code=%d body=%q", r3.StatusCode, string(b3))
+	}
+
+	// Redirect Location rewriting via proxy
+	r4, _ := doReq(http.MethodGet, "/api/v1/stacks/"+stackID+"/links/lnk-1/proxy/redirect", "")
+	expectedLoc := "/api/v1/stacks/" + stackID + "/links/lnk-1/proxy/login"
+	if r4.StatusCode != http.StatusFound || r4.Header.Get("Location") != expectedLoc {
+		t.Fatalf("unexpected redirect rewrite: code=%d loc=%q (want %q)", r4.StatusCode, r4.Header.Get("Location"), expectedLoc)
+	}
+}
