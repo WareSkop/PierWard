@@ -1978,6 +1978,102 @@ func (s *Store) LatestContainerMetricsForAgent(ctx context.Context, agentID stri
 	return out, rows.Err()
 }
 
+type ContainerMinuteBucket struct {
+	Minute   string  `json:"minute"`
+	CPUAvg   float64 `json:"cpu_avg"`
+	CPUMax   float64 `json:"cpu_max"`
+	MemAvg   int64   `json:"mem_avg"`
+	MemMax   int64   `json:"mem_max"`
+	MemLimit int64   `json:"mem_limit"`
+	Samples  int     `json:"samples"`
+}
+
+func (s *Store) ContainerMinuteHistoryForAgent(ctx context.Context, agentID string, minutes int) (map[string][]ContainerMinuteBucket, error) {
+	if minutes <= 0 {
+		minutes = 15
+	}
+	endMin := time.Now().UTC().Truncate(time.Minute)
+	startMin := endMin.Add(-time.Duration(minutes-1) * time.Minute)
+	startStr := startMin.Format(sqliteMetricTimeLayout)
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT target_id, ts, cpu_percent, mem_used_bytes, mem_total_bytes
+		FROM metric_samples_raw
+		WHERE agent_id = ? AND scope = 'container' AND ts >= ?
+		ORDER BY ts ASC
+	`, agentID, startStr)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	type acc struct {
+		cpuSum   float64
+		cpuMax   float64
+		memSum   int64
+		memMax   int64
+		memLimit int64
+		samples  int
+	}
+	byContainer := make(map[string][]acc)
+	for rows.Next() {
+		var cid, tsRaw string
+		var cpu float64
+		var memUsed, memTotal int64
+		if err := rows.Scan(&cid, &tsRaw, &cpu, &memUsed, &memTotal); err != nil {
+			return nil, err
+		}
+		t := normalizeMetricTS(tsRaw).UTC().Truncate(time.Minute)
+		idx := int(t.Sub(startMin) / time.Minute)
+		if idx < 0 || idx >= minutes {
+			continue
+		}
+		slots, ok := byContainer[cid]
+		if !ok {
+			slots = make([]acc, minutes)
+			byContainer[cid] = slots
+		}
+		cur := &slots[idx]
+		cur.cpuSum += cpu
+		if cur.samples == 0 || cpu > cur.cpuMax {
+			cur.cpuMax = cpu
+		}
+		cur.memSum += memUsed
+		if cur.samples == 0 || memUsed > cur.memMax {
+			cur.memMax = memUsed
+		}
+		if memTotal > cur.memLimit {
+			cur.memLimit = memTotal
+		}
+		cur.samples++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make(map[string][]ContainerMinuteBucket, len(byContainer))
+	for cid, slots := range byContainer {
+		buckets := make([]ContainerMinuteBucket, minutes)
+		for i := 0; i < minutes; i++ {
+			slotTime := startMin.Add(time.Duration(i) * time.Minute)
+			b := ContainerMinuteBucket{
+				Minute:   slotTime.Format(time.RFC3339),
+				MemLimit: slots[i].memLimit,
+				Samples:  slots[i].samples,
+			}
+			if slots[i].samples > 0 {
+				b.CPUAvg = slots[i].cpuSum / float64(slots[i].samples)
+				b.CPUMax = slots[i].cpuMax
+				b.MemAvg = slots[i].memSum / int64(slots[i].samples)
+				b.MemMax = slots[i].memMax
+			}
+			buckets[i] = b
+		}
+		out[cid] = buckets
+	}
+	return out, nil
+}
+
 // ListLogRetentionPolicies returns all saved per-agent log retention policies plus "*" default.
 func (s *Store) ListLogRetentionPolicies(ctx context.Context) ([]telemetry.RetentionPolicy, error) {
 	rows, err := s.db.QueryContext(ctx, `

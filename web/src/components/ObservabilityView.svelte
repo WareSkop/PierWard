@@ -8,6 +8,7 @@
     type LogRetentionStats,
     type MetricPoint,
   } from '../lib/api';
+  import MetricMiniChart, { type MetricBucketPoint } from './MetricMiniChart.svelte';
 
   let { agents = [] }: { agents: Agent[] } = $props();
 
@@ -38,9 +39,11 @@
   let metricContainers = $state<ContainerInfo[]>([]);
   let metricContainer = $state('');
   let metricResolution = $state<'raw' | 'rollup'>('raw');
-  let metricRange = $state('1h');
+  let metricRange = $state('15m');
   let metricPoints = $state<MetricPoint[]>([]);
   let metricsLoading = $state(false);
+  let autoRefresh = $state(true);
+  let lastUpdated = $state('');
 
   $effect(() => {
     if (!metricAgent && agents.length > 0) {
@@ -48,8 +51,40 @@
     }
   });
 
-  async function searchLogs() {
-    errMsg = '';
+  $effect(() => {
+    const ag = metricAgent;
+    if (ag) {
+      loadAgentContainersForMetrics(ag);
+      if (tab === 'metrics') {
+        loadMetrics(true);
+      }
+    }
+  });
+
+  $effect(() => {
+    if (tab === 'logs') {
+      searchLogs(true);
+    } else if (tab === 'metrics' && metricAgent) {
+      loadMetrics(true);
+    } else if (tab === 'retention') {
+      loadRetention();
+    }
+  });
+
+  $effect(() => {
+    if (!autoRefresh) return;
+    const timer = setInterval(() => {
+      if (tab === 'metrics' && metricAgent && !metricsLoading) {
+        loadMetrics(true);
+      } else if (tab === 'logs' && !logLoading) {
+        searchLogs(true);
+      }
+    }, 10000);
+    return () => clearInterval(timer);
+  });
+
+  async function searchLogs(silent = false) {
+    if (!silent) errMsg = '';
     logLoading = true;
     try {
       const res = await api.queryLogs({
@@ -61,8 +96,9 @@
         limit: logLimit,
       });
       logEntries = res.entries ?? [];
+      lastUpdated = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     } catch (e: any) {
-      errMsg = e.message ?? 'Log-Suche fehlgeschlagen';
+      if (!silent) errMsg = e.message ?? 'Log-Suche fehlgeschlagen';
     } finally {
       logLoading = false;
     }
@@ -116,17 +152,18 @@
     }
   }
 
-  async function loadMetrics() {
+  async function loadMetrics(silent = false) {
     if (!metricAgent) return;
-    errMsg = '';
+    if (!silent) errMsg = '';
     metricsLoading = true;
     try {
       const res = metricContainer
         ? await api.getContainerMetrics(metricAgent, metricContainer, metricResolution, metricRange)
         : await api.getHostMetrics(metricAgent, metricResolution, metricRange);
       metricPoints = res.points ?? [];
+      lastUpdated = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     } catch (e: any) {
-      errMsg = e.message ?? 'Metriken konnten nicht geladen werden';
+      if (!silent) errMsg = e.message ?? 'Metriken konnten nicht geladen werden';
     } finally {
       metricsLoading = false;
     }
@@ -144,28 +181,81 @@
     return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
   }
 
-  function buildPolyline(values: number[], maxVal: number, w = 520, h = 110): string {
-    if (values.length === 0) return '';
-    const cap = maxVal > 0 ? maxVal : 1;
-    if (values.length === 1) {
-      const y = h - Math.min(1, Math.max(0, values[0] / cap)) * (h - 14) - 7;
-      return `0,${y.toFixed(1)} ${w},${y.toFixed(1)}`;
-    }
-    return values
-      .map((v, i) => {
-        const x = (i / (values.length - 1)) * w;
-        const norm = Math.min(1, Math.max(0, v / cap));
-        const y = h - norm * (h - 14) - 7;
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
+  function formatTimeLabel(iso: string): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.slice(11, 16);
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
 
   let latestPoint = $derived(metricPoints.length > 0 ? metricPoints[metricPoints.length - 1] : null);
-  let cpuSeries = $derived(metricPoints.map((p) => p.cpu_percent));
-  let memPercentSeries = $derived(
-    metricPoints.map((p) => (p.mem_total_bytes > 0 ? (p.mem_used_bytes / p.mem_total_bytes) * 100 : 0)),
-  );
+
+  let cpuBuckets = $derived.by((): MetricBucketPoint[] => {
+    if (metricPoints.length === 0) return [];
+    if (metricResolution === 'rollup') {
+      return metricPoints.map((p) => ({
+        label: formatTimeLabel(p.ts),
+        avg: p.cpu_percent,
+        max: p.cpu_max_percent ?? p.cpu_percent,
+        samples: p.sample_count,
+      }));
+    }
+    const groups = new Map<string, { label: string; sum: number; max: number; count: number }>();
+    for (const p of metricPoints) {
+      const d = new Date(p.ts);
+      const key = Number.isNaN(d.getTime())
+        ? p.ts.slice(0, 16)
+        : `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}-${d.getUTCHours()}-${d.getUTCMinutes()}`;
+      const label = formatTimeLabel(p.ts);
+      const cur = groups.get(key);
+      if (!cur) {
+        groups.set(key, { label, sum: p.cpu_percent, max: p.cpu_percent, count: 1 });
+      } else {
+        cur.sum += p.cpu_percent;
+        if (p.cpu_percent > cur.max) cur.max = p.cpu_percent;
+        cur.count++;
+      }
+    }
+    return Array.from(groups.values()).map((g) => ({
+      label: g.label,
+      avg: g.sum / g.count,
+      max: g.max,
+      samples: g.count,
+    }));
+  });
+
+  let memBuckets = $derived.by((): MetricBucketPoint[] => {
+    if (metricPoints.length === 0) return [];
+    if (metricResolution === 'rollup') {
+      return metricPoints.map((p) => ({
+        label: formatTimeLabel(p.ts),
+        avg: p.mem_used_bytes,
+        max: p.mem_max_bytes ?? p.mem_used_bytes,
+        samples: p.sample_count,
+      }));
+    }
+    const groups = new Map<string, { label: string; sum: number; max: number; count: number }>();
+    for (const p of metricPoints) {
+      const d = new Date(p.ts);
+      const key = Number.isNaN(d.getTime())
+        ? p.ts.slice(0, 16)
+        : `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}-${d.getUTCHours()}-${d.getUTCMinutes()}`;
+      const label = formatTimeLabel(p.ts);
+      const cur = groups.get(key);
+      if (!cur) {
+        groups.set(key, { label, sum: p.mem_used_bytes, max: p.mem_used_bytes, count: 1 });
+      } else {
+        cur.sum += p.mem_used_bytes;
+        if (p.mem_used_bytes > cur.max) cur.max = p.mem_used_bytes;
+        cur.count++;
+      }
+    }
+    return Array.from(groups.values()).map((g) => ({
+      label: g.label,
+      avg: g.sum / g.count,
+      max: g.max,
+      samples: g.count,
+    }));
+  });
 </script>
 
 <div class="space-y-5">
@@ -174,34 +264,43 @@
       <h1 class="text-lg font-semibold text-white">Logs &amp; Metriken</h1>
       <p class="text-xs text-slate-400">Zstd-Log-Archiv, Retention-Policies und Host-/Container-Telemetrie</p>
     </div>
-    <div class="flex gap-1.5 bg-slate-900 border border-slate-800 rounded-xl p-1">
-      <button
-        onclick={() => {
-          tab = 'logs';
-          searchLogs();
-        }}
-        class="px-3 py-1.5 rounded-lg text-xs font-medium {tab === 'logs' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white'}"
-      >
-        Log-Explorer
-      </button>
-      <button
-        onclick={() => {
-          tab = 'metrics';
-          loadMetrics();
-        }}
-        class="px-3 py-1.5 rounded-lg text-xs font-medium {tab === 'metrics' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white'}"
-      >
-        Metriken
-      </button>
-      <button
-        onclick={() => {
-          tab = 'retention';
-          loadRetention();
-        }}
-        class="px-3 py-1.5 rounded-lg text-xs font-medium {tab === 'retention' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white'}"
-      >
-        Log-Retention
-      </button>
+    <div class="flex flex-wrap items-center gap-3">
+      <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+        <input type="checkbox" bind:checked={autoRefresh} class="rounded border-slate-600 bg-slate-900" />
+        <span>Live-Aktualisierung (10s)</span>
+      </label>
+      {#if lastUpdated}
+        <span class="text-[11px] text-slate-500">Stand: {lastUpdated}</span>
+      {/if}
+      <div class="flex gap-1.5 bg-slate-900 border border-slate-800 rounded-xl p-1">
+        <button
+          onclick={() => {
+            tab = 'logs';
+            searchLogs();
+          }}
+          class="px-3 py-1.5 rounded-lg text-xs font-medium {tab === 'logs' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white'}"
+        >
+          Log-Explorer
+        </button>
+        <button
+          onclick={() => {
+            tab = 'metrics';
+            loadMetrics();
+          }}
+          class="px-3 py-1.5 rounded-lg text-xs font-medium {tab === 'metrics' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white'}"
+        >
+          Metriken
+        </button>
+        <button
+          onclick={() => {
+            tab = 'retention';
+            loadRetention();
+          }}
+          class="px-3 py-1.5 rounded-lg text-xs font-medium {tab === 'retention' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white'}"
+        >
+          Log-Retention
+        </button>
+      </div>
     </div>
   </div>
 
@@ -296,13 +395,14 @@
           <option value="raw">Rohdaten (15s)</option>
           <option value="rollup">5-Min. Rollup</option>
         </select>
-        <select bind:value={metricRange} onchange={loadMetrics} class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200">
+        <select bind:value={metricRange} onchange={() => loadMetrics()} class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200">
+          <option value="15m">Letzte 15 Min.</option>
           <option value="1h">Letzte 1h</option>
           <option value="6h">Letzte 6h</option>
           <option value="24h">Letzte 24h</option>
           <option value="7d">Letzte 7 Tage</option>
         </select>
-        <button onclick={loadMetrics} disabled={metricsLoading} class="rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 font-medium text-white">
+        <button onclick={() => loadMetrics()} disabled={metricsLoading} class="rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 font-medium text-white">
           {metricsLoading ? 'Lade...' : 'Aktualisieren'}
         </button>
       </div>
@@ -346,28 +446,18 @@
       {/if}
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div class="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2">
-          <div class="flex justify-between text-xs text-slate-400">
-            <span>CPU Auslastung (%)</span>
-            <span>{metricPoints.length} Punkte</span>
-          </div>
-          <svg viewBox="0 0 520 110" class="w-full h-28 bg-slate-900/50 rounded">
-            {#if cpuSeries.length > 0}
-              <polyline fill="none" stroke="#38bdf8" stroke-width="2" points={buildPolyline(cpuSeries, 100)} />
-            {/if}
-          </svg>
-        </div>
-        <div class="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2">
-          <div class="flex justify-between text-xs text-slate-400">
-            <span>RAM Auslastung (%)</span>
-            <span>Max 100 %</span>
-          </div>
-          <svg viewBox="0 0 520 110" class="w-full h-28 bg-slate-900/50 rounded">
-            {#if memPercentSeries.length > 0}
-              <polyline fill="none" stroke="#34d399" stroke-width="2" points={buildPolyline(memPercentSeries, 100)} />
-            {/if}
-          </svg>
-        </div>
+        <MetricMiniChart
+          title="CPU Auslastung (%) — pro Minute (Ø Blau / Max Rot)"
+          unit="percent"
+          height={120}
+          buckets={cpuBuckets}
+        />
+        <MetricMiniChart
+          title="RAM Auslastung — pro Minute (Ø Blau / Max Rot)"
+          unit="bytes"
+          height={120}
+          buckets={memBuckets}
+        />
       </div>
     </div>
   {:else}

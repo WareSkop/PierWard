@@ -95,6 +95,16 @@ export interface ContainerStats {
   pids: number;
 }
 
+export interface ContainerMinuteBucket {
+  minute: string;
+  cpu_avg: number;
+  cpu_max: number;
+  mem_avg: number;
+  mem_max: number;
+  mem_limit: number;
+  samples: number;
+}
+
 export interface NetworkRecord {
   id: string;
   name: string;
@@ -509,6 +519,7 @@ export const api = {
       stack: Stack;
       containers: ContainerInfo[];
       container_stats?: Record<string, ContainerStats>;
+      container_history?: Record<string, ContainerMinuteBucket[]>;
       agent_host_ips?: string[];
     }>(`/api/v1/stacks/${encodeURIComponent(id)}`),
   saveStackWeblinks: (id: string, weblinks: StackWeblink[]) =>

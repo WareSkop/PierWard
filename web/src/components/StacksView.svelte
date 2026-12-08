@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { api, type Agent, type ContainerInfo, type ContainerStats, type NetworkRecord, type Stack, type StackWeblink } from '../lib/api';
+  import { api, type Agent, type ContainerInfo, type ContainerMinuteBucket, type ContainerStats, type NetworkRecord, type Stack, type StackWeblink } from '../lib/api';
   import NewStackModal from './NewStackModal.svelte';
+  import MetricMiniChart from './MetricMiniChart.svelte';
 
   interface Props {
     agents: Agent[];
@@ -13,6 +14,7 @@
   let selected = $state<Stack | null>(null);
   let containers = $state<ContainerInfo[]>([]);
   let containerStats = $state<Record<string, ContainerStats>>({});
+  let containerHistory = $state<Record<string, ContainerMinuteBucket[]>>({});
   let agentHostIPs = $state<string[]>([]);
   let editCompose = $state('');
   let editEnv = $state('');
@@ -110,6 +112,7 @@
       selected = res.stack;
       containers = res.containers ?? [];
       containerStats = res.container_stats ?? {};
+      containerHistory = res.container_history ?? {};
       agentHostIPs = res.agent_host_ips ?? [];
       editCompose = res.stack.compose_yaml;
       editEnv = res.stack.env_plaintext ?? '';
@@ -129,6 +132,7 @@
             selected = res.stack;
             containers = res.containers ?? [];
             containerStats = res.container_stats ?? {};
+            containerHistory = res.container_history ?? {};
             agentHostIPs = res.agent_host_ips ?? [];
           }
         }).catch(() => {});
@@ -426,6 +430,12 @@
     return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
   }
 
+  function formatMinuteLabel(iso: string): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.slice(11, 16);
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
   function stateBadge(state: string) {
     if (state === 'running') return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
     if (state === 'error') return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
@@ -701,37 +711,68 @@
             <div class="space-y-2">
               {#each containers as c}
                 {@const st = containerStats[c.id]}
-                <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs">
-                  <div class="space-y-1">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span class="font-medium text-white">{c.name}</span>
-                      <span class="text-slate-400">{c.image}</span>
-                      <span class="rounded-full border px-2 py-0.5 text-[10px] {stateBadge(c.state)}">{c.state}</span>
+                {@const hist = containerHistory[c.id] ?? []}
+                <div class="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs space-y-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="space-y-1">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="font-medium text-white">{c.name}</span>
+                        <span class="text-slate-400">{c.image}</span>
+                        <span class="rounded-full border px-2 py-0.5 text-[10px] {stateBadge(c.state)}">{c.state}</span>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                        <span class="rounded bg-slate-900 border border-slate-800 px-2 py-0.5">
+                          CPU: <strong class="text-sky-300">{c.state === 'running' && st ? `${st.cpu_percent.toFixed(1)} %` : '–'}</strong>
+                        </span>
+                        <span class="rounded bg-slate-900 border border-slate-800 px-2 py-0.5">
+                          RAM: <strong class="text-emerald-300">{c.state === 'running' && st
+                            ? (st.mem_limit_bytes > 0
+                                ? `${formatBytes(st.mem_usage_bytes)} / ${formatBytes(st.mem_limit_bytes)}`
+                                : formatBytes(st.mem_usage_bytes))
+                            : '–'}</strong>
+                        </span>
+                      </div>
                     </div>
-                    <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                      <span class="rounded bg-slate-900 border border-slate-800 px-2 py-0.5">
-                        CPU: <strong class="text-sky-300">{c.state === 'running' && st ? `${st.cpu_percent.toFixed(1)} %` : '–'}</strong>
-                      </span>
-                      <span class="rounded bg-slate-900 border border-slate-800 px-2 py-0.5">
-                        RAM: <strong class="text-emerald-300">{c.state === 'running' && st
-                          ? (st.mem_limit_bytes > 0
-                              ? `${formatBytes(st.mem_usage_bytes)} / ${formatBytes(st.mem_limit_bytes)}`
-                              : formatBytes(st.mem_usage_bytes))
-                          : '–'}</strong>
-                      </span>
+                    <div class="flex flex-wrap gap-1.5">
+                      <button
+                        onclick={() => openConsole(selected!.agent_id, c)}
+                        disabled={c.state !== 'running'}
+                        class="rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
+                      >
+                        Console
+                      </button>
+                      <button onclick={() => openLogs(selected!.agent_id, c.id)} class="rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-sky-300 hover:bg-sky-500/20">Live-Logs</button>
+                      <button onclick={() => api.containerAction(selected!.agent_id, c.id, 'restart').then(() => selectStack(selected!.id))} class="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700">Restart</button>
                     </div>
                   </div>
-                  <div class="flex flex-wrap gap-1.5">
-                    <button
-                      onclick={() => openConsole(selected!.agent_id, c)}
-                      disabled={c.state !== 'running'}
-                      class="rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
-                    >
-                      Console
-                    </button>
-                    <button onclick={() => openLogs(selected!.agent_id, c.id)} class="rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-sky-300 hover:bg-sky-500/20">Live-Logs</button>
-                    <button onclick={() => api.containerAction(selected!.agent_id, c.id, 'restart').then(() => selectStack(selected!.id))} class="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700">Restart</button>
-                  </div>
+                  {#if c.state === 'running' && hist.length > 0}
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <MetricMiniChart
+                        title="CPU (15 Min.)"
+                        unit="percent"
+                        compact={true}
+                        height={42}
+                        buckets={hist.map((b) => ({
+                          label: formatMinuteLabel(b.minute),
+                          avg: b.cpu_avg,
+                          max: b.cpu_max,
+                          samples: b.samples,
+                        }))}
+                      />
+                      <MetricMiniChart
+                        title="RAM (15 Min.)"
+                        unit="bytes"
+                        compact={true}
+                        height={42}
+                        buckets={hist.map((b) => ({
+                          label: formatMinuteLabel(b.minute),
+                          avg: b.mem_avg,
+                          max: b.mem_max,
+                          samples: b.samples,
+                        }))}
+                      />
+                    </div>
+                  {/if}
                 </div>
               {/each}
             </div>

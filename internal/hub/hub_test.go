@@ -2236,14 +2236,15 @@ func TestGetStackIncludesContainerStatsAndStreamingOutput(t *testing.T) {
 	}
 
 	// Send container metric sample
+	nowTS := time.Now().UTC().Truncate(time.Minute).Add(5 * time.Second).Format(time.RFC3339Nano)
 	if err := ag.SendMetricsBatch(agCtx, protocol.MetricsBatchPayload{
-		Host: protocol.HostMetricSample{Timestamp: time.Now().UTC().Format(time.RFC3339Nano), CPUPercent: 10},
+		Host: protocol.HostMetricSample{Timestamp: nowTS, CPUPercent: 10},
 		Containers: []protocol.ContainerMetricSample{
 			{
 				ContainerID:   "mock-demo-web",
 				ContainerName: "demo-web-1",
 				StackName:     "demo",
-				Timestamp:     time.Now().UTC().Format(time.RFC3339Nano),
+				Timestamp:     nowTS,
 				CPUPercent:    12.5,
 				MemUsageBytes: 64 * 1024 * 1024,
 				MemLimitBytes: 512 * 1024 * 1024,
@@ -2251,20 +2252,45 @@ func TestGetStackIncludesContainerStatsAndStreamingOutput(t *testing.T) {
 			},
 		},
 	}); err != nil {
-		t.Fatalf("SendMetricsBatch: %v", err)
+		t.Fatalf("SendMetricsBatch 1: %v", err)
+	}
+	if err := ag.SendMetricsBatch(agCtx, protocol.MetricsBatchPayload{
+		Host: protocol.HostMetricSample{Timestamp: nowTS, CPUPercent: 15},
+		Containers: []protocol.ContainerMetricSample{
+			{
+				ContainerID:   "mock-demo-web",
+				ContainerName: "demo-web-1",
+				StackName:     "demo",
+				Timestamp:     nowTS,
+				CPUPercent:    27.5,
+				MemUsageBytes: 128 * 1024 * 1024,
+				MemLimitBytes: 512 * 1024 * 1024,
+				PIDs:          4,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SendMetricsBatch 2: %v", err)
 	}
 
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		_, stackResp := doJSON(http.MethodGet, "/api/v1/stacks/"+stackID, "")
-		if statsMap, ok := stackResp["container_stats"].(map[string]any); ok {
+		statsMap, hasStats := stackResp["container_stats"].(map[string]any)
+		histMap, hasHist := stackResp["container_history"].(map[string]any)
+		if hasStats && hasHist {
 			if _, hasC := statsMap["mock-demo-web"]; hasC {
-				return
+				if rawBuckets, ok := histMap["mock-demo-web"].([]any); ok && len(rawBuckets) == 15 {
+					last := rawBuckets[14].(map[string]any)
+					if last["samples"].(float64) >= 2 && last["cpu_max"].(float64) == 27.5 && last["cpu_avg"].(float64) > 0 {
+						return
+					}
+				}
 			}
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatalf("expected GET /api/v1/stacks/%s to include container_stats for mock-demo-web", stackID)
+	_, lastStackResp := doJSON(http.MethodGet, "/api/v1/stacks/"+stackID, "")
+	t.Fatalf("expected GET /api/v1/stacks/%s to include container_stats and 15-minute container_history for mock-demo-web; got stats=%v hist=%v", stackID, lastStackResp["container_stats"], lastStackResp["container_history"])
 }
 
 func TestStackWeblinksAndProxyTunnel(t *testing.T) {

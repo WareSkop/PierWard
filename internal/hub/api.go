@@ -957,11 +957,13 @@ func (s *Server) handleGetStack(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	stats, _ := s.store.LatestContainerMetricsForAgent(r.Context(), st.AgentID)
+	history, _ := s.store.ContainerMinuteHistoryForAgent(r.Context(), st.AgentID, 15)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"stack":           st,
-		"containers":      containers,
-		"container_stats": stats,
-		"agent_host_ips":  hostIPs,
+		"stack":             st,
+		"containers":        containers,
+		"container_stats":   stats,
+		"container_history": history,
+		"agent_host_ips":    hostIPs,
 	})
 }
 
