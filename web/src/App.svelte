@@ -20,7 +20,7 @@
   let loading = $state(true);
   let setupRequired = $state(false);
   let user = $state<User | null>(null);
-  let version = $state('0.3.0');
+  let version = $state('0.3.1');
 
   let view = $state<'stacks' | 'agents' | 'networks' | 'backups' | 'updates' | 'observability' | 'git'>('stacks');
   let agents = $state<Agent[]>([]);

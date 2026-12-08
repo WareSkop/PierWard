@@ -8,9 +8,10 @@ COPY web/ ./
 RUN npm run build
 
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS go-builder
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
-ARG VERSION=0.2.9
+ARG TARGETOS
+ARG TARGETARCH
+ARG TARGETVARIANT
+ARG VERSION=0.3.1
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -18,7 +19,7 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY web/embed.go ./web/embed.go
 COPY --from=ui-builder /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+RUN CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" GOARM="${TARGETVARIANT#v}" \
     go build -trimpath -ldflags="-s -w -X pierward/internal/version.Version=${VERSION}" -o /out/pierward-hub ./cmd/hub
 
 FROM alpine:3.21
