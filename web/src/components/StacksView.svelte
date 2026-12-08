@@ -16,6 +16,14 @@
   let unmanaged = $state<UnmanagedContainer[]>([]);
   let selectedExternalKey = $state<string | null>(null);
   let adoptTarget = $state<{ agentId: string; agentName: string; containers: UnmanagedContainer[]; initialStackName: string } | null>(null);
+
+  // Sidebar view mode, filter & sorting
+  let viewMode = $state<'list' | 'by_agent'>('list');
+  let searchQuery = $state('');
+  let agentFilter = $state('');
+  let sortBy = $state<'name' | 'agent' | 'state' | 'updated'>('name');
+  let sortDir = $state<'asc' | 'desc'>('asc');
+  let collapsedAgents = $state<Record<string, boolean>>({});
   let containers = $state<ContainerInfo[]>([]);
   let containerStats = $state<Record<string, ContainerStats>>({});
   let containerHistory = $state<Record<string, ContainerMinuteBucket[]>>({});
@@ -128,6 +136,139 @@
   const selectedExternal = $derived(
     selectedExternalKey ? externalGroups.find((g) => g.key === selectedExternalKey) ?? null : null,
   );
+
+  const runtimeAgents = $derived.by(() =>
+    agents
+      .filter((a) => a.runtime_type !== 'proxy')
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  );
+
+  function compareStacks(a: Stack, b: Stack): number {
+    let cmp = 0;
+    if (sortBy === 'agent') {
+      cmp = (a.agent_name || a.agent_id).localeCompare(b.agent_name || b.agent_id);
+    } else if (sortBy === 'state') {
+      cmp = (a.state || '').localeCompare(b.state || '');
+    } else if (sortBy === 'updated') {
+      cmp = (a.updated_at || '').localeCompare(b.updated_at || '');
+    }
+    if (cmp === 0) {
+      cmp = a.name.localeCompare(b.name);
+    }
+    return sortDir === 'asc' ? cmp : -cmp;
+  }
+
+  const filteredStacks = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return stacks
+      .filter((st) => {
+        if (agentFilter && st.agent_id !== agentFilter) return false;
+        if (!q) return true;
+        return (
+          st.name.toLowerCase().includes(q) ||
+          (st.agent_name || '').toLowerCase().includes(q) ||
+          st.agent_id.toLowerCase().includes(q) ||
+          (st.state || '').toLowerCase().includes(q)
+        );
+      })
+      .slice()
+      .sort(compareStacks);
+  });
+
+  const filteredExternalGroups = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return externalGroups
+      .filter((grp) => {
+        if (agentFilter && grp.agentId !== agentFilter) return false;
+        if (!q) return true;
+        if (
+          grp.label.toLowerCase().includes(q) ||
+          grp.agentName.toLowerCase().includes(q) ||
+          grp.agentId.toLowerCase().includes(q) ||
+          grp.composeProject.toLowerCase().includes(q)
+        ) {
+          return true;
+        }
+        return grp.containers.some(
+          (c) => c.name.toLowerCase().includes(q) || c.image.toLowerCase().includes(q),
+        );
+      })
+      .slice()
+      .sort((a, b) => {
+        const cmp =
+          sortBy === 'agent'
+            ? a.agentName.localeCompare(b.agentName) || a.label.localeCompare(b.label)
+            : a.label.localeCompare(b.label);
+        return sortDir === 'asc' ? cmp : -cmp;
+      });
+  });
+
+  const filteredExternalCount = $derived(
+    filteredExternalGroups.reduce((acc, g) => acc + g.containers.length, 0),
+  );
+
+  interface AgentStackGroup {
+    agentId: string;
+    agentName: string;
+    status: string;
+    runtime: string;
+    arch: string;
+    stacks: Stack[];
+  }
+
+  const agentGroups = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const map = new Map<string, AgentStackGroup>();
+
+    for (const ag of runtimeAgents) {
+      if (agentFilter && ag.id !== agentFilter) continue;
+      map.set(ag.id, {
+        agentId: ag.id,
+        agentName: ag.name || ag.id,
+        status: ag.status,
+        runtime: ag.runtime_type || '-',
+        arch: ag.os && ag.arch ? `${ag.os}/${ag.arch}` : ag.arch || '',
+        stacks: [],
+      });
+    }
+
+    for (const st of filteredStacks) {
+      let grp = map.get(st.agent_id);
+      if (!grp) {
+        grp = {
+          agentId: st.agent_id,
+          agentName: st.agent_name || st.agent_id,
+          status: 'unknown',
+          runtime: '-',
+          arch: '',
+          stacks: [],
+        };
+        map.set(st.agent_id, grp);
+      }
+      grp.stacks.push(st);
+    }
+
+    let groups = Array.from(map.values());
+    if (q) {
+      groups = groups.filter(
+        (g) =>
+          g.stacks.length > 0 ||
+          g.agentName.toLowerCase().includes(q) ||
+          g.agentId.toLowerCase().includes(q),
+      );
+    }
+
+    groups.sort((a, b) => {
+      const cmp = a.agentName.localeCompare(b.agentName);
+      return sortBy === 'agent' && sortDir === 'desc' ? -cmp : cmp;
+    });
+    return groups;
+  });
+
+  function toggleAgentCollapse(agentId: string) {
+    collapsedAgents = { ...collapsedAgents, [agentId]: !collapsedAgents[agentId] };
+  }
 
   export async function reload() {
     const [res, unmRes] = await Promise.all([
@@ -556,7 +697,9 @@
 <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
   <aside class="lg:col-span-4 space-y-3">
     <div class="flex items-center justify-between">
-      <h2 class="text-sm font-semibold text-slate-200 uppercase tracking-wider">Stacks ({stacks.length})</h2>
+      <h2 class="text-sm font-semibold text-slate-200 uppercase tracking-wider">
+        Stacks ({filteredStacks.length}{filteredStacks.length !== stacks.length ? ` / ${stacks.length}` : ''})
+      </h2>
       <button
         onclick={() => (showNewModal = true)}
         disabled={agents.length === 0}
@@ -566,32 +709,172 @@
       </button>
     </div>
 
-    {#if stacks.length === 0}
-      <div class="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
-        No stacks yet. Click "+ Stack" to create your first service.
+    <!-- View mode, search & sort controls -->
+    <div class="space-y-2 rounded-xl border border-slate-800/80 bg-slate-900/50 p-2.5">
+      <div class="grid grid-cols-2 gap-1 rounded-lg bg-slate-950 p-1 text-[11px] font-medium">
+        <button
+          type="button"
+          onclick={() => (viewMode = 'list')}
+          class="rounded-md px-2 py-1 transition {viewMode === 'list'
+            ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+            : 'text-slate-400 hover:text-slate-200'}"
+        >
+          All Stacks
+        </button>
+        <button
+          type="button"
+          onclick={() => (viewMode = 'by_agent')}
+          class="rounded-md px-2 py-1 transition {viewMode === 'by_agent'
+            ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+            : 'text-slate-400 hover:text-slate-200'}"
+        >
+          By Agent ({agentGroups.length})
+        </button>
       </div>
-    {:else}
-      <div class="space-y-2">
-        {#each stacks as st}
+
+      <div class="relative">
+        <input
+          bind:value={searchQuery}
+          placeholder="Search stacks or agents..."
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 pr-7 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+        />
+        {#if searchQuery}
           <button
-            onclick={() => selectStack(st.id)}
-            class="w-full text-left rounded-xl border p-3.5 transition {selected?.id === st.id
-              ? 'border-sky-500/60 bg-slate-900'
-              : 'border-slate-800/80 bg-slate-900/50 hover:border-slate-700'}"
+            type="button"
+            onclick={() => (searchQuery = '')}
+            title="Clear search"
+            class="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-white"
           >
-            <div class="flex items-center justify-between">
-              <span class="font-medium text-sm text-white">{st.name}</span>
-              <span class="rounded-full border px-2 py-0.5 text-[11px] {stateBadge(st.state)}">{st.state}</span>
-            </div>
-            <div class="mt-1 text-xs text-slate-400">Agent: {st.agent_name || st.agent_id}</div>
+            ×
           </button>
-        {/each}
+        {/if}
       </div>
+
+      <div class="flex items-center gap-1.5 text-[11px]">
+        <select
+          bind:value={agentFilter}
+          aria-label="Filter by agent"
+          class="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 focus:border-sky-500 focus:outline-none"
+        >
+          <option value="">All Agents</option>
+          {#each runtimeAgents as ag}
+            <option value={ag.id}>{ag.name}</option>
+          {/each}
+        </select>
+        <select
+          bind:value={sortBy}
+          aria-label="Sort stacks by"
+          class="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 focus:border-sky-500 focus:outline-none"
+        >
+          <option value="name">Sort: Name</option>
+          <option value="agent">Sort: Agent</option>
+          <option value="state">Sort: Status</option>
+          <option value="updated">Sort: Updated</option>
+        </select>
+        <button
+          type="button"
+          onclick={() => (sortDir = sortDir === 'asc' ? 'desc' : 'asc')}
+          title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
+          class="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 hover:bg-slate-800"
+        >
+          {sortDir === 'asc' ? '↑' : '↓'}
+        </button>
+      </div>
+    </div>
+
+    {#if viewMode === 'list'}
+      {#if stacks.length === 0}
+        <div class="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
+          No stacks yet. Click "+ Stack" to create your first service.
+        </div>
+      {:else if filteredStacks.length === 0}
+        <div class="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
+          No matching stacks found.
+        </div>
+      {:else}
+        <div class="space-y-2">
+          {#each filteredStacks as st}
+            <button
+              onclick={() => selectStack(st.id)}
+              class="w-full text-left rounded-xl border p-3.5 transition {selected?.id === st.id
+                ? 'border-sky-500/60 bg-slate-900'
+                : 'border-slate-800/80 bg-slate-900/50 hover:border-slate-700'}"
+            >
+              <div class="flex items-center justify-between">
+                <span class="font-medium text-sm text-white">{st.name}</span>
+                <span class="rounded-full border px-2 py-0.5 text-[11px] {stateBadge(st.state)}">{st.state}</span>
+              </div>
+              <div class="mt-1 text-xs text-slate-400">Agent: {st.agent_name || st.agent_id}</div>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    {:else}
+      {#if agentGroups.length === 0}
+        <div class="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
+          No matching agents or stacks found.
+        </div>
+      {:else}
+        <div class="space-y-2.5">
+          {#each agentGroups as grp}
+            {@const isCollapsed = Boolean(collapsedAgents[grp.agentId])}
+            <div class="rounded-xl border border-slate-800 bg-slate-900/50 overflow-hidden">
+              <button
+                type="button"
+                onclick={() => toggleAgentCollapse(grp.agentId)}
+                class="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-slate-800/50 transition"
+              >
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs text-slate-400">{isCollapsed ? '▸' : '▾'}</span>
+                    <span class="font-semibold text-sm text-white truncate">{grp.agentName}</span>
+                    <span class="rounded-full border px-1.5 py-0.5 text-[10px] {grp.status === 'online'
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-slate-700 bg-slate-800 text-slate-400'}">
+                      {grp.status}
+                    </span>
+                  </div>
+                  {#if grp.runtime !== '-' || grp.arch}
+                    <div class="text-[10px] text-slate-500 pl-4">{grp.runtime}{grp.arch ? ` · ${grp.arch}` : ''}</div>
+                  {/if}
+                </div>
+                <span class="rounded-full bg-slate-800 border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 shrink-0">
+                  {grp.stacks.length} {grp.stacks.length === 1 ? 'stack' : 'stacks'}
+                </span>
+              </button>
+
+              {#if !isCollapsed}
+                <div class="border-t border-slate-800/80 p-2 space-y-1.5 bg-slate-950/40">
+                  {#if grp.stacks.length === 0}
+                    <div class="px-2 py-2 text-[11px] text-slate-500 italic">No stacks installed on this agent.</div>
+                  {:else}
+                    {#each grp.stacks as st}
+                      <button
+                        onclick={() => selectStack(st.id)}
+                        class="w-full text-left rounded-lg border px-3 py-2 transition {selected?.id === st.id
+                          ? 'border-sky-500/60 bg-slate-900'
+                          : 'border-slate-800/80 bg-slate-900/60 hover:border-slate-700'}"
+                      >
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-medium text-xs text-white truncate">{st.name}</span>
+                          <span class="rounded-full border px-2 py-0.5 text-[10px] shrink-0 {stateBadge(st.state)}">{st.state}</span>
+                        </div>
+                      </button>
+                    {/each}
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
     {/if}
 
     <div class="pt-3 border-t border-slate-800/80 space-y-2">
       <div class="flex items-center justify-between">
-        <h2 class="text-xs font-semibold text-slate-300 uppercase tracking-wider">External Containers ({unmanaged.length})</h2>
+        <h2 class="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+          External Containers ({filteredExternalCount}{filteredExternalCount !== unmanaged.length ? ` / ${unmanaged.length}` : ''})
+        </h2>
         <button
           onclick={() => reload()}
           class="text-[11px] text-slate-400 hover:text-slate-200"
@@ -600,13 +883,13 @@
           ↻ Refresh
         </button>
       </div>
-      {#if externalGroups.length === 0}
+      {#if filteredExternalGroups.length === 0}
         <div class="rounded-xl border border-dashed border-slate-800/80 p-4 text-center text-[11px] text-slate-500">
-          No unmanaged containers found on connected agents.
+          {externalGroups.length === 0 ? 'No unmanaged containers found on connected agents.' : 'No matching external containers found.'}
         </div>
       {:else}
         <div class="space-y-2">
-          {#each externalGroups as grp}
+          {#each filteredExternalGroups as grp}
             {@const runningCount = grp.containers.filter((c) => c.state === 'running').length}
             <button
               onclick={() => selectExternalGroup(grp.key)}
