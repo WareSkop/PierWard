@@ -99,10 +99,10 @@
           appendTerminalOutput(msg.data);
         } else if (msg.type === 'error') {
           status = 'error';
-          errorMsg = msg.error || 'Unbekannter Fehler';
+          errorMsg = msg.error || 'Unknown error';
         } else if (msg.type === 'closed') {
           status = 'closed';
-          appendTerminalOutput('\n[Session beendet]\n');
+          appendTerminalOutput('\n[Session closed]\n');
         }
       } catch {
         // ignore malformed frames
@@ -112,7 +112,7 @@
     ws.onerror = () => {
       if (status !== 'closed') {
         status = 'error';
-        errorMsg = 'WebSocket-Verbindungsfehler';
+        errorMsg = 'WebSocket connection error';
       }
     };
 
@@ -226,19 +226,19 @@
   <header class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-2.5">
     <div class="flex items-center gap-3">
       <span class="rounded-md bg-sky-500/15 border border-sky-500/30 px-2.5 py-1 text-xs font-semibold text-sky-300">
-        Stack: {stackName || 'Unbekannt'}
+        Stack: {stackName || 'Unknown'}
       </span>
       <div class="text-xs text-slate-300">
         Container: <span class="font-semibold text-white">{containerName || containerId}</span>
       </div>
       {#if status === 'connected'}
-        <span class="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[11px] text-emerald-300">Verbunden</span>
+        <span class="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[11px] text-emerald-300">Connected</span>
       {:else if status === 'connecting'}
-        <span class="rounded-full bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[11px] text-amber-300">Verbinde...</span>
+        <span class="rounded-full bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[11px] text-amber-300">Connecting...</span>
       {:else if status === 'error'}
-        <span class="rounded-full bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 text-[11px] text-rose-300">Fehler</span>
+        <span class="rounded-full bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 text-[11px] text-rose-300">Error</span>
       {:else}
-        <span class="rounded-full bg-slate-800 border border-slate-700 px-2 py-0.5 text-[11px] text-slate-400">Getrennt</span>
+        <span class="rounded-full bg-slate-800 border border-slate-700 px-2 py-0.5 text-[11px] text-slate-400">Disconnected</span>
       {/if}
     </div>
 
@@ -256,13 +256,13 @@
         onclick={() => { outputText = ''; termEl?.focus(); }}
         class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-slate-200"
       >
-        Leeren
+        Clear
       </button>
       <button
         onclick={() => connect()}
         class="rounded-lg bg-sky-500 hover:bg-sky-400 px-2.5 py-1 font-semibold text-slate-950"
       >
-        Neu verbinden
+        Reconnect
       </button>
     </div>
   </header>
@@ -283,5 +283,5 @@
     onpaste={handlePaste}
     onclick={() => termEl?.focus()}
     class="flex-1 overflow-y-auto bg-black p-3 font-mono text-[13px] leading-[18px] text-emerald-100 whitespace-pre-wrap break-all focus:outline-none cursor-text select-text"
-  >{outputText || (status === 'connecting' ? 'Verbinde mit Container-Shell...\n' : '')}<span class="inline-block w-2 h-4 align-middle bg-emerald-400/80 animate-pulse"></span></div>
+  >{outputText || (status === 'connecting' ? 'Connecting to container shell...\n' : '')}<span class="inline-block w-2 h-4 align-middle bg-emerald-400/80 animate-pulse"></span></div>
 </div>

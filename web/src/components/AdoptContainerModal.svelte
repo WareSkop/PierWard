@@ -48,7 +48,7 @@
       })
       .catch((err) => {
         if (cancelled) return;
-        error = err instanceof Error ? err.message : 'Vorschau konnte nicht geladen werden';
+        error = err instanceof Error ? err.message : 'Failed to load preview';
       })
       .finally(() => {
         if (!cancelled) loading = false;
@@ -67,7 +67,7 @@
 
   async function submitAdopt() {
     if (!stackName.trim() || !composeYAML.trim()) {
-      error = 'Stack-Name und compose.yaml dürfen nicht leer sein.';
+      error = 'Stack name and compose.yaml must not be empty.';
       return;
     }
     busy = true;
@@ -84,7 +84,7 @@
       });
       onAdopted(res.stack);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Migration fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Migration failed';
     } finally {
       busy = false;
     }
@@ -95,9 +95,9 @@
   <div class="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
     <div class="flex items-center justify-between border-b border-slate-800 px-5 py-4">
       <div>
-        <h2 class="text-base font-semibold text-white">Container in PierWard-Stack migrieren</h2>
+        <h2 class="text-base font-semibold text-white">Migrate Containers to PierWard Stack</h2>
         <p class="text-xs text-slate-400 mt-0.5">
-          Agent: <span class="text-slate-200">{agentName}</span> · {containers.length} Container ausgewählt
+          Agent: <span class="text-slate-200">{agentName}</span> · {containers.length} container(s) selected
         </p>
       </div>
       <button onclick={onClose} class="rounded-lg px-2 py-1 text-slate-400 hover:text-white hover:bg-slate-800 text-sm">✕</button>
@@ -110,16 +110,16 @@
 
       {#if containsSelf}
         <div class="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-rose-200">
-          Hinweis: Einer der ausgewählten Container ist PierWard selbst. Stoppen/Cutover im laufenden Betrieb ist deaktiviert.
+          Note: One of the selected containers is PierWard itself. Stopping/cutover while running is disabled.
         </div>
       {/if}
 
       {#if loading}
-        <div class="py-12 text-center text-slate-400">Inspiziere Container und generiere Compose-Konfiguration...</div>
+        <div class="py-12 text-center text-slate-400">Inspecting containers and generating Compose configuration...</div>
       {:else if preview}
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div>
-            <label for="adopt-stack-name" class="block font-medium text-slate-300 mb-1">Ziel-Stack-Name (Verzeichnis in STACKS_DIR)</label>
+            <label for="adopt-stack-name" class="block font-medium text-slate-300 mb-1">Target Stack Name (directory in STACKS_DIR)</label>
             <input
               id="adopt-stack-name"
               bind:value={stackName}
@@ -127,7 +127,7 @@
             />
           </div>
           <div>
-            <div class="block font-medium text-slate-300 mb-1">Ausgewählte Container</div>
+            <div class="block font-medium text-slate-300 mb-1">Selected Containers</div>
             <div class="flex flex-wrap gap-1.5 pt-1">
               {#each containers as c}
                 <span class="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200">
@@ -140,7 +140,7 @@
 
         <!-- .env Path Detection & Runtime Env -->
         <div class="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
-          <div class="font-semibold text-slate-200 uppercase tracking-wider text-[11px]">.env-Erkennung &amp; übernommene Umgebungsvariablen</div>
+          <div class="font-semibold text-slate-200 uppercase tracking-wider text-[11px]">.env Detection &amp; Extracted Environment Variables</div>
 
           {#each preview.env_file_hints ?? [] as hint}
             <div class="rounded-lg border px-3 py-2 {hint.status === 'detected'
@@ -150,11 +150,11 @@
                 : 'border-slate-700 bg-slate-900 text-slate-300'}">
               <div class="font-medium">
                 {#if hint.status === 'detected'}
-                  ✓ .env-Pfad erkannt: <code class="font-mono text-emerald-100">{hint.path}</code>
+                  ✓ .env path detected: <code class="font-mono text-emerald-100">{hint.path}</code>
                 {:else if hint.status === 'probable'}
-                  ~ Vermuteter .env-Pfad: <code class="font-mono text-amber-100">{hint.path}</code>
+                  ~ Probable .env path: <code class="font-mono text-amber-100">{hint.path}</code>
                 {:else}
-                  ? .env-Dateipfad unbekannt (Container wurde ohne Compose-env_file-Label gestartet)
+                  ? .env file path unknown (container was started without a Compose env_file label)
                 {/if}
               </div>
               <div class="mt-0.5 text-[11px] opacity-90">{hint.explanation}</div>
@@ -163,10 +163,10 @@
 
           <div class="space-y-1.5">
             <div class="text-slate-300 font-medium">
-              Aus dem Container extrahierte Variablen ({preview.extracted_env?.length ?? 0} — automatisch in .env übernommen):
+              Variables extracted from container ({preview.extracted_env?.length ?? 0} — automatically added to .env):
             </div>
             {#if (preview.extracted_env?.length ?? 0) === 0}
-              <div class="text-slate-500 italic">Keine benutzerspezifischen Umgebungsvariablen außerhalb der Image-Defaults gefunden.</div>
+              <div class="text-slate-500 italic">No custom environment variables found outside of image defaults.</div>
             {:else}
               <div class="max-h-32 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900/70 p-2 font-mono text-[11px] space-y-0.5">
                 {#each preview.extracted_env ?? [] as ev}
@@ -186,12 +186,12 @@
                 onclick={() => (showImageDefaults = !showImageDefaults)}
                 class="text-sky-400 hover:text-sky-300 text-[11px] font-medium"
               >
-                {showImageDefaults ? '▾' : '▸'} Image-Standardvariablen ({preview.image_default_env?.length}) als Referenz anzeigen
+                {showImageDefaults ? '▾' : '▸'} Show image default variables ({preview.image_default_env?.length}) as reference
               </button>
               {#if showImageDefaults}
                 <div class="mt-1.5 max-h-32 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900/50 p-2 font-mono text-[11px] space-y-0.5 text-slate-400">
                   {#each preview.image_default_env ?? [] as iv}
-                    <div class="truncate">[{iv.service}] {iv.key}={iv.value || '(leer — ggf. konfigurierbar)'}</div>
+                    <div class="truncate">[{iv.service}] {iv.key}={iv.value || '(empty — configurable if needed)'}</div>
                   {/each}
                 </div>
               {/if}
@@ -200,7 +200,7 @@
 
           {#if (preview.resolved_hints?.length ?? 0) > 0}
             <div class="space-y-1">
-              <div class="text-slate-300 font-medium">Aufgelöste Laufzeitwerte (falls vorher über .env-Platzhalter gesetzt):</div>
+              <div class="text-slate-300 font-medium">Resolved runtime values (in case they were previously set via .env placeholders):</div>
               <div class="space-y-1">
                 {#each preview.resolved_hints ?? [] as rh}
                   <div class="rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1.5 text-[11px] text-slate-300">
@@ -215,7 +215,7 @@
         <!-- Non-migratable checklist & portability warnings -->
         <div class="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2">
           <div class="font-semibold text-slate-200 uppercase tracking-wider text-[11px]">
-            Was nicht automatisch übernommen werden kann &amp; manuelle Hinweise
+            What cannot be migrated automatically &amp; manual notes
           </div>
           <div class="space-y-1.5">
             {#each preview.manual_checklist ?? [] as item}
@@ -226,7 +226,7 @@
             {/each}
             {#each preview.portability_warnings ?? [] as pw}
               <div class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-200">
-                <div class="font-medium">Portabilitäts-Hinweis ({pw.code})</div>
+                <div class="font-medium">Portability notice ({pw.code})</div>
                 <div class="text-[11px] opacity-90 mt-0.5">{pw.message}</div>
               </div>
             {/each}
@@ -241,14 +241,14 @@
               onclick={() => (activeTab = 'compose')}
               class="rounded-lg px-3 py-1.5 font-medium {activeTab === 'compose' ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40' : 'text-slate-400 hover:text-slate-200'}"
             >
-              compose.yaml (bearbeitbar)
+              compose.yaml (editable)
             </button>
             <button
               type="button"
               onclick={() => (activeTab = 'env')}
               class="rounded-lg px-3 py-1.5 font-medium {activeTab === 'env' ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40' : 'text-slate-400 hover:text-slate-200'}"
             >
-              .env / Secrets (wird mit age verschlüsselt)
+              .env / Secrets (encrypted with age)
             </button>
           </div>
           {#if activeTab === 'compose'}
@@ -271,18 +271,18 @@
 
         <!-- Cutover options -->
         <div class="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2">
-          <div class="font-semibold text-slate-200 uppercase tracking-wider text-[11px]">Umschalt-Optionen (Cutover)</div>
+          <div class="font-semibold text-slate-200 uppercase tracking-wider text-[11px]">Cutover Options</div>
           <label class="flex items-center gap-2 text-slate-200 cursor-pointer">
             <input type="checkbox" bind:checked={stopOld} disabled={containsSelf} class="rounded border-slate-700 bg-slate-900" />
-            <span>Alt-Container stoppen &amp; als Backup umbenennen (automatischer Rollback bei Deploy-Fehler)</span>
+            <span>Stop &amp; rename old container(s) as backup (automatic rollback on deploy failure)</span>
           </label>
           <label class="flex items-center gap-2 text-slate-300 cursor-pointer">
             <input type="checkbox" bind:checked={removeOld} disabled={!stopOld || containsSelf} class="rounded border-slate-700 bg-slate-900" />
-            <span>Alt-Container nach erfolgreichem Deploy endgültig entfernen</span>
+            <span>Permanently remove old container(s) after successful deploy</span>
           </label>
           <label class="flex items-center gap-2 text-slate-200 cursor-pointer">
             <input type="checkbox" bind:checked={deployAfter} disabled={containsSelf} class="rounded border-slate-700 bg-slate-900" />
-            <span>Stack direkt im STACKS_DIR deployen</span>
+            <span>Deploy stack immediately in STACKS_DIR</span>
           </label>
         </div>
       {/if}
@@ -290,14 +290,14 @@
 
     <div class="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3.5">
       <button onclick={onClose} disabled={busy} class="rounded-lg border border-slate-700 px-4 py-2 text-xs text-slate-300 hover:bg-slate-800">
-        Abbrechen
+        Cancel
       </button>
       <button
         onclick={submitAdopt}
         disabled={loading || busy || !preview}
         class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-4 py-2 text-xs font-semibold text-slate-950"
       >
-        {busy ? 'Migriere...' : deployAfter && !containsSelf ? 'Stack übernehmen & deployen' : 'Als Entwurf speichern'}
+        {busy ? 'Migrating...' : deployAfter && !containsSelf ? 'Adopt & Deploy Stack' : 'Save as Draft'}
       </button>
     </div>
   </div>

@@ -23,7 +23,7 @@
         : await api.login(username, password);
       onAuthenticated(res.user);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Anmeldung fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Sign-in failed';
     } finally {
       busy = false;
     }
@@ -37,12 +37,12 @@
         PierWard Hub
       </div>
       <h1 class="text-2xl font-semibold tracking-tight text-white">
-        {setupRequired ? 'Ersteinrichtung — Admin-Konto' : 'Anmelden'}
+        {setupRequired ? 'Initial Setup — Admin Account' : 'Sign In'}
       </h1>
       <p class="mt-1 text-sm text-slate-400">
         {setupRequired
-          ? 'Lege das erste Administrator-Konto fest (mindestens 8 Zeichen Passwort).'
-          : 'Melde dich an, um Stacks, Agents und Netzwerke zu verwalten.'}
+          ? 'Create the first administrator account (minimum 8-character password).'
+          : 'Sign in to manage stacks, agents, and networks.'}
       </p>
     </div>
 
@@ -54,7 +54,7 @@
 
     <form onsubmit={submit} class="space-y-4">
       <div>
-        <label for="username" class="block text-xs font-medium text-slate-300 mb-1">Benutzername</label>
+        <label for="username" class="block text-xs font-medium text-slate-300 mb-1">Username</label>
         <input
           id="username"
           type="text"
@@ -64,7 +64,7 @@
         />
       </div>
       <div>
-        <label for="password" class="block text-xs font-medium text-slate-300 mb-1">Passwort</label>
+        <label for="password" class="block text-xs font-medium text-slate-300 mb-1">Password</label>
         <input
           id="password"
           type="password"
@@ -79,7 +79,7 @@
         disabled={busy}
         class="w-full rounded-lg bg-sky-500 px-4 py-2.5 text-sm font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-50 transition"
       >
-        {busy ? 'Bitte warten...' : setupRequired ? 'Admin erstellen & anmelden' : 'Anmelden'}
+        {busy ? 'Please wait...' : setupRequired ? 'Create Admin & Sign In' : 'Sign In'}
       </button>
     </form>
   </div>

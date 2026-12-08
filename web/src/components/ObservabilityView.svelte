@@ -98,7 +98,7 @@
       logEntries = res.entries ?? [];
       lastUpdated = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     } catch (e: any) {
-      if (!silent) errMsg = e.message ?? 'Log-Suche fehlgeschlagen';
+      if (!silent) errMsg = e.message ?? 'Log search failed';
     } finally {
       logLoading = false;
     }
@@ -112,7 +112,7 @@
       defaultMaxAgeDays = res.default_max_age_days;
       defaultMaxSizeMB = res.default_max_size_mb;
     } catch (e: any) {
-      errMsg = e.message ?? 'Retention-Policies konnten nicht geladen werden';
+      errMsg = e.message ?? 'Failed to load retention policies';
     }
   }
 
@@ -126,7 +126,7 @@
       });
       await loadRetention();
     } catch (e: any) {
-      errMsg = e.message ?? 'Speichern fehlgeschlagen';
+      errMsg = e.message ?? 'Failed to save';
     }
   }
 
@@ -136,7 +136,7 @@
       const res = await api.runLogRetention();
       retentionStats = res.stats;
     } catch (e: any) {
-      errMsg = e.message ?? 'Retention-Lauf fehlgeschlagen';
+      errMsg = e.message ?? 'Retention run failed';
     }
   }
 
@@ -163,7 +163,7 @@
       metricPoints = res.points ?? [];
       lastUpdated = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     } catch (e: any) {
-      if (!silent) errMsg = e.message ?? 'Metriken konnten nicht geladen werden';
+      if (!silent) errMsg = e.message ?? 'Failed to load metrics';
     } finally {
       metricsLoading = false;
     }
@@ -261,16 +261,16 @@
 <div class="space-y-5">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
-      <h1 class="text-lg font-semibold text-white">Logs &amp; Metriken</h1>
-      <p class="text-xs text-slate-400">Zstd-Log-Archiv, Retention-Policies und Host-/Container-Telemetrie</p>
+      <h1 class="text-lg font-semibold text-white">Logs &amp; Metrics</h1>
+      <p class="text-xs text-slate-400">Zstd log archive, retention policies, and host/container telemetry</p>
     </div>
     <div class="flex flex-wrap items-center gap-3">
       <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
         <input type="checkbox" bind:checked={autoRefresh} class="rounded border-slate-600 bg-slate-900" />
-        <span>Live-Aktualisierung (10s)</span>
+        <span>Live refresh (10s)</span>
       </label>
       {#if lastUpdated}
-        <span class="text-[11px] text-slate-500">Stand: {lastUpdated}</span>
+        <span class="text-[11px] text-slate-500">Updated: {lastUpdated}</span>
       {/if}
       <div class="flex gap-1.5 bg-slate-900 border border-slate-800 rounded-xl p-1">
         <button
@@ -280,7 +280,7 @@
           }}
           class="px-3 py-1.5 rounded-lg text-xs font-medium {tab === 'logs' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white'}"
         >
-          Log-Explorer
+          Log Explorer
         </button>
         <button
           onclick={() => {
@@ -289,7 +289,7 @@
           }}
           class="px-3 py-1.5 rounded-lg text-xs font-medium {tab === 'metrics' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white'}"
         >
-          Metriken
+          Metrics
         </button>
         <button
           onclick={() => {
@@ -298,7 +298,7 @@
           }}
           class="px-3 py-1.5 rounded-lg text-xs font-medium {tab === 'retention' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white'}"
         >
-          Log-Retention
+          Log Retention
         </button>
       </div>
     </div>
@@ -312,26 +312,26 @@
     <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-4">
       <div class="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs">
         <select bind:value={logAgent} class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200">
-          <option value="">Alle Agents</option>
+          <option value="">All Agents</option>
           {#each agents as a}
             <option value={a.id}>{a.name} ({a.id})</option>
           {/each}
         </select>
-        <input bind:value={logStack} placeholder="Stack (z.B. _standalone)" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
+        <input bind:value={logStack} placeholder="Stack (e.g. _standalone)" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
         <input bind:value={logContainer} placeholder="Container" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
         <select bind:value={logStream} class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200">
-          <option value="">Alle Streams</option>
+          <option value="">All Streams</option>
           <option value="stdout">stdout</option>
           <option value="stderr">stderr</option>
         </select>
-        <input bind:value={logSearch} placeholder="Regex / Suche..." class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
+        <input bind:value={logSearch} placeholder="Regex / Search..." class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
         <div class="flex gap-2">
           <button
             onclick={searchLogs}
             disabled={logLoading}
             class="flex-1 rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 font-medium text-white disabled:opacity-50"
           >
-            {logLoading ? 'Suche...' : 'Suchen'}
+            {logLoading ? 'Searching...' : 'Search'}
           </button>
           <a
             href={api.downloadLogsUrl({
@@ -352,7 +352,7 @@
 
       <div class="rounded-lg bg-slate-950 border border-slate-800 p-3 max-h-[420px] overflow-y-auto font-mono text-[11px] space-y-1">
         {#if logEntries.length === 0}
-          <div class="text-slate-500 py-6 text-center">Keine Log-Einträge für diesen Filter gefunden.</div>
+          <div class="text-slate-500 py-6 text-center">No log entries found for this filter.</div>
         {:else}
           {#each logEntries as entry}
             <div class="flex gap-2 leading-relaxed {entry.stream === 'stderr' ? 'text-rose-300' : 'text-slate-300'}">
@@ -376,7 +376,7 @@
           }}
           class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200"
         >
-          <option value="">Agent wählen...</option>
+          <option value="">Select agent...</option>
           {#each agents as a}
             <option value={a.id}>{a.name} ({a.id})</option>
           {/each}
@@ -386,24 +386,24 @@
           onchange={loadMetrics}
           class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200"
         >
-          <option value="">Host-Übersicht</option>
+          <option value="">Host Overview</option>
           {#each metricContainers as c}
             <option value={c.id}>{c.name} ({c.stack || 'standalone'})</option>
           {/each}
         </select>
         <select bind:value={metricResolution} onchange={loadMetrics} class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200">
-          <option value="raw">Rohdaten (15s)</option>
-          <option value="rollup">5-Min. Rollup</option>
+          <option value="raw">Raw (15s)</option>
+          <option value="rollup">5-min Rollup</option>
         </select>
         <select bind:value={metricRange} onchange={() => loadMetrics()} class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200">
-          <option value="15m">Letzte 15 Min.</option>
-          <option value="1h">Letzte 1h</option>
-          <option value="6h">Letzte 6h</option>
-          <option value="24h">Letzte 24h</option>
-          <option value="7d">Letzte 7 Tage</option>
+          <option value="15m">Last 15m</option>
+          <option value="1h">Last 1h</option>
+          <option value="6h">Last 6h</option>
+          <option value="24h">Last 24h</option>
+          <option value="7d">Last 7 days</option>
         </select>
         <button onclick={() => loadMetrics()} disabled={metricsLoading} class="rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 font-medium text-white">
-          {metricsLoading ? 'Lade...' : 'Aktualisieren'}
+          {metricsLoading ? 'Loading...' : 'Refresh'}
         </button>
       </div>
 
@@ -433,7 +433,7 @@
             </div>
           </div>
           <div class="rounded-lg bg-slate-950 border border-slate-800 p-3">
-            <div class="text-slate-400">{metricContainer ? 'Netzwerk (RX / TX)' : 'Load (1m)'}</div>
+            <div class="text-slate-400">{metricContainer ? 'Network (RX / TX)' : 'Load (1m)'}</div>
             <div class="text-sm font-semibold text-purple-300 mt-1">
               {#if metricContainer}
                 {formatBytes(latestPoint.net_rx_bytes ?? 0)} / {formatBytes(latestPoint.net_tx_bytes ?? 0)}
@@ -447,13 +447,13 @@
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <MetricMiniChart
-          title="CPU Auslastung (%) — pro Minute (Ø Blau / Max Rot)"
+          title="CPU Usage (%) — per minute (Avg Blue / Max Red)"
           unit="percent"
           height={120}
           buckets={cpuBuckets}
         />
         <MetricMiniChart
-          title="RAM Auslastung — pro Minute (Ø Blau / Max Rot)"
+          title="RAM Usage — per minute (Avg Blue / Max Red)"
           unit="bytes"
           height={120}
           buckets={memBuckets}
@@ -464,25 +464,25 @@
     <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-4 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="text-slate-300">
-          Standard: <strong>{defaultMaxAgeDays} Tage</strong> / <strong>{defaultMaxSizeMB} MiB</strong> pro Agent
+          Default: <strong>{defaultMaxAgeDays} days</strong> / <strong>{defaultMaxSizeMB} MiB</strong> per agent
         </div>
         <button onclick={runRetention} class="rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-1.5 text-amber-300 font-medium">
-          Retention jetzt ausführen
+          Run Retention Now
         </button>
       </div>
 
       {#if retentionStats}
         <div class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-300">
-          Bereinigt: {retentionStats.deleted_files} Dateien gelöscht ({formatBytes(retentionStats.freed_bytes)} freigegeben,
-          {formatBytes(retentionStats.remaining_bytes)} verbleibend).
+          Cleaned up: {retentionStats.deleted_files} file(s) deleted ({formatBytes(retentionStats.freed_bytes)} freed,
+          {formatBytes(retentionStats.remaining_bytes)} remaining).
         </div>
       {/if}
 
       <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-        <input bind:value={policyAgent} placeholder="Agent ID oder *" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
-        <input type="number" bind:value={policyAgeDays} min="1" placeholder="Max Alter (Tage)" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
-        <input type="number" bind:value={policySizeMB} min="1" placeholder="Max Größe (MiB)" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
-        <button onclick={saveRetention} class="rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 font-medium text-white">Policy speichern</button>
+        <input bind:value={policyAgent} placeholder="Agent ID or *" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
+        <input type="number" bind:value={policyAgeDays} min="1" placeholder="Max Age (days)" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
+        <input type="number" bind:value={policySizeMB} min="1" placeholder="Max Size (MiB)" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
+        <button onclick={saveRetention} class="rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 font-medium text-white">Save Policy</button>
       </div>
 
       <div class="overflow-x-auto">
@@ -490,22 +490,22 @@
           <thead>
             <tr class="border-b border-slate-800 text-slate-400">
               <th class="py-2 pr-3">Agent</th>
-              <th class="py-2 pr-3">Max Alter</th>
-              <th class="py-2 pr-3">Max Größe</th>
-              <th class="py-2">Aktualisiert</th>
+              <th class="py-2 pr-3">Max Age</th>
+              <th class="py-2 pr-3">Max Size</th>
+              <th class="py-2">Updated</th>
             </tr>
           </thead>
           <tbody>
             {#each policies as p}
               <tr class="border-b border-slate-800/60 text-slate-200">
                 <td class="py-2 pr-3 font-mono">{p.agent_id}</td>
-                <td class="py-2 pr-3">{p.max_age_days} Tage</td>
+                <td class="py-2 pr-3">{p.max_age_days} days</td>
                 <td class="py-2 pr-3">{p.max_size_mb} MiB</td>
                 <td class="py-2 text-slate-400">{p.updated_at}</td>
               </tr>
             {:else}
               <tr>
-                <td colspan="4" class="py-4 text-center text-slate-500">Keine benutzerdefinierten Retention-Policies gespeichert.</td>
+                <td colspan="4" class="py-4 text-center text-slate-500">No custom retention policies saved.</td>
               </tr>
             {/each}
           </tbody>

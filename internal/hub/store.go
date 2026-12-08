@@ -439,7 +439,7 @@ func (s *Store) UpdateStackWeblinks(ctx context.Context, stackID string, links [
 		}
 		parsed, err := url.Parse(rawURL)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return nil, fmt.Errorf("ungültige Weblink-URL %q (nur http:// oder https:// erlaubt)", rawURL)
+			return nil, fmt.Errorf("invalid weblink URL %q (only http:// or https:// allowed)", rawURL)
 		}
 		id := strings.TrimSpace(l.ID)
 		if id == "" {

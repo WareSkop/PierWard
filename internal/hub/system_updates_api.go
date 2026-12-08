@@ -216,7 +216,7 @@ func (s *Server) buildSystemUpdatesStatus(ctx context.Context) (systemUpdatesSta
 		} else {
 			hubStatus.CanSelfUpdate = false
 			hubStatus.AssetAvailable = rel != nil && rel.HubImage != ""
-			hubStatus.SelfUpdateNote = "Container-Hub ohne gemounteten Docker-Socket: Update des Hub-Containers manuell per 'docker compose pull && docker compose up -d' ausführen."
+			hubStatus.SelfUpdateNote = "Container Hub without mounted Docker socket: run 'docker compose pull && docker compose up -d' manually on the host to update the Hub container."
 		}
 	} else {
 		hubStatus.CanSelfUpdate = true
@@ -491,7 +491,7 @@ func (s *Server) handleApplySystemUpdates(w http.ResponseWriter, r *http.Request
 	defer s.sysUpdateMu.Unlock()
 
 	if existing, err := s.store.GetActiveSystemUpdateJob(r.Context()); err == nil && existing.ID != "" {
-		writeError(w, http.StatusConflict, "UPDATE_IN_PROGRESS", "Es läuft bereits ein System-Update-Job ("+existing.ID+").", map[string]any{"job": existing})
+		writeError(w, http.StatusConflict, "UPDATE_IN_PROGRESS", "A system update job is already running ("+existing.ID+").", map[string]any{"job": existing})
 		return
 	}
 
@@ -588,7 +588,7 @@ func (s *Server) handleApplySystemUpdates(w http.ResponseWriter, r *http.Request
 	}
 
 	if len(steps) == 0 {
-		writeError(w, http.StatusBadRequest, "NOTHING_TO_UPDATE", "Alle ausgewählten Komponenten sind bereits auf der neuesten Version v"+rel.Version+".", nil)
+		writeError(w, http.StatusBadRequest, "NOTHING_TO_UPDATE", "All selected components are already on the latest version v"+rel.Version+".", nil)
 		return
 	}
 
@@ -803,7 +803,7 @@ func (s *Server) ResumePendingSystemUpdateJob(ctx context.Context) {
 			}
 			if !updater.IsNewerVersion(HubVersion, job.TargetVersion) {
 				job.Steps[i].Status = "updated"
-				job.Steps[i].Message = "Hub läuft nun auf v" + HubVersion
+				job.Steps[i].Message = "Hub is now running v" + HubVersion
 			} else {
 				job.Steps[i].Status = "failed"
 				job.Steps[i].Message = fmt.Sprintf("Hub-Neustart abgeschlossen, aber laufende Version ist weiterhin v%s (Ziel: v%s)", HubVersion, job.TargetVersion)
@@ -839,7 +839,7 @@ func (s *Server) executeSystemUpdateJob(ctx context.Context, job SystemUpdateJob
 		var rErr error
 		_, rel, rErr = s.refreshGitHubRelease(ctx)
 		if rErr != nil || rel == nil {
-			msg := "GitHub Release-Metadaten nicht verfügbar"
+			msg := "GitHub release metadata unavailable"
 			if rErr != nil {
 				msg = rErr.Error()
 			}
@@ -872,7 +872,7 @@ func (s *Server) executeSystemUpdateJob(ctx context.Context, job SystemUpdateJob
 					}
 				} else {
 					job.Steps[i].Status = "manual_required"
-					job.Steps[i].Message = fmt.Sprintf("Container-Hub ohne gemounteten Docker-Socket: bitte auf dem Host 'docker compose pull && docker compose up -d' mit %s ausführen.", rel.HubImage)
+					job.Steps[i].Message = fmt.Sprintf("Container Hub without mounted Docker socket: please run 'docker compose pull && docker compose up -d' with %s on the host.", rel.HubImage)
 				}
 			} else {
 				assetName := updater.ExpectedBinaryAssetName("hub", stdruntime.GOOS, stdruntime.GOARCH)
@@ -1036,7 +1036,7 @@ func (s *Server) runDownstreamComponentStep(ctx context.Context, job *SystemUpda
 			cancelPush()
 			if pErr != nil {
 				step.Status = "failed"
-				step.Message = fmt.Sprintf("Hub-Push des Agent-Images über Proxy fehlgeschlagen: %v", pErr)
+				step.Message = fmt.Sprintf("Hub push of agent image via proxy failed: %v", pErr)
 				step.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 				_, _ = s.store.UpdateSystemUpdateJob(ctx, *job)
 				s.agents.Broadcast("system.updates.job", *job)
@@ -1124,7 +1124,7 @@ func (s *Server) runDownstreamComponentStep(ctx context.Context, job *SystemUpda
 		step.Message = fmt.Sprintf("Erfolgreich auf v%s aktualisiert", latestVer)
 	} else {
 		step.Status = "failed"
-		step.Message = fmt.Sprintf("Timeout (%s): Komponente hat sich nicht mit v%s zurückgemeldet (aktuell: %s)", waitDur, rel.Version, latestVer)
+		step.Message = fmt.Sprintf("Timeout (%s): component did not reconnect with v%s (current: %s)", waitDur, rel.Version, latestVer)
 	}
 	step.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	_, _ = s.store.UpdateSystemUpdateJob(ctx, *job)

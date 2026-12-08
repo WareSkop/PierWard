@@ -162,7 +162,7 @@
       await api.containerAction(agentId, cid, action);
       await reload();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Container-Aktion fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Container action failed';
     } finally {
       busy = false;
     }
@@ -183,7 +183,7 @@
       const eff = await api.effectiveCompose(id);
       effectivePreview = eff.effective_compose;
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Stack konnte nicht geladen werden';
+      error = err instanceof Error ? err.message : 'Failed to load stack';
     }
   }
 
@@ -220,9 +220,9 @@
         env_plaintext: editEnv,
       });
       await selectStack(selected.id);
-      feedback = 'Gespeichert';
+      feedback = 'Saved';
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Speichern fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Failed to save';
     } finally {
       busy = false;
     }
@@ -237,12 +237,12 @@
     actionLines = [];
     actionStatus =
       action === 'stop'
-        ? 'Stoppe Stack...'
+        ? 'Stopping stack...'
         : pull
-          ? 'Lade Images herunter und deploye Stack...'
+          ? 'Pulling images and deploying stack...'
           : action === 'restart'
-            ? 'Starte Stack neu...'
-            : 'Deploye Stack...';
+            ? 'Restarting stack...'
+            : 'Deploying stack...';
     error = '';
     feedback = '';
 
@@ -251,7 +251,7 @@
         await api.updateStack(stackId, { compose_yaml: editCompose, env_plaintext: editEnv });
       }
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Speichern vor Aktion fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Failed to save before action';
       busy = false;
       actionRunning = false;
       return;
@@ -284,15 +284,15 @@
           if (msg.ok) {
             actionStatus =
               action === 'stop'
-                ? 'Stack gestoppt'
+                ? 'Stack stopped'
                 : msg.duration_ms
-                  ? `Fertig in ${(msg.duration_ms / 1000).toFixed(1)}s`
-                  : 'Fertig';
-            feedback = action === 'stop' ? 'Stack gestoppt' : action === 'restart' ? 'Stack neu gestartet' : 'Stack deployed';
+                  ? `Done in ${(msg.duration_ms / 1000).toFixed(1)}s`
+                  : 'Done';
+            feedback = action === 'stop' ? 'Stack stopped' : action === 'restart' ? 'Stack restarted' : 'Stack deployed';
             await reload();
           } else {
-            actionStatus = 'Fehlgeschlagen';
-            error = msg.error || `${action} fehlgeschlagen`;
+            actionStatus = 'Failed';
+            error = msg.error || `${action} failed`;
             await reload();
           }
           ws.close();
@@ -307,8 +307,8 @@
         finished = true;
         actionRunning = false;
         busy = false;
-        actionStatus = 'Verbindungsfehler';
-        error = 'WebSocket-Verbindung zur Stack-Ausgabe fehlgeschlagen';
+        actionStatus = 'Connection error';
+        error = 'WebSocket connection for stack output failed';
       }
     };
 
@@ -337,7 +337,7 @@
   }
 
   async function deleteSelected() {
-    if (!selected || !confirm(`Stack "${selected.name}" wirklich löschen?`)) return;
+    if (!selected || !confirm(`Really delete stack "${selected.name}"?`)) return;
     busy = true;
     try {
       await api.deleteStack(selected.id);
@@ -360,7 +360,7 @@
       allocIP = '';
       await selectStack(selected.id);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'IP-Zuweisung fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'IP allocation failed';
     }
   }
 
@@ -461,7 +461,7 @@
       selected = { ...selected, weblinks: res.weblinks };
       showWeblinkForm = false;
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Weblink konnte nicht gespeichert werden';
+      error = err instanceof Error ? err.message : 'Failed to save weblink';
     } finally {
       weblinkBusy = false;
     }
@@ -476,7 +476,7 @@
       const res = await api.saveStackWeblinks(selected.id, next);
       selected = { ...selected, weblinks: res.weblinks };
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Weblink konnte nicht gelöscht werden';
+      error = err instanceof Error ? err.message : 'Failed to delete weblink';
     } finally {
       weblinkBusy = false;
     }
@@ -514,7 +514,7 @@
       const res = await api.migrateStack(selected.id, { target_agent_id: migTargetAgent, dry_run: true });
       migPreflight = res.preflight;
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Pre-Flight-Check fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Pre-flight check failed';
     }
   }
 
@@ -527,9 +527,9 @@
       const res = await api.migrateStack(selected.id, { target_agent_id: migTargetAgent });
       migPreflight = res.preflight;
       await reload();
-      feedback = 'Stack erfolgreich migriert';
+      feedback = 'Stack migrated successfully';
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Migration fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Migration failed';
     } finally {
       busy = false;
     }
@@ -544,9 +544,9 @@
       const res = await api.failoverStack(selected.id, { target_agent_id: migTargetAgent, snapshot_id: 'latest' });
       migPreflight = res.preflight;
       await reload();
-      feedback = '1-Klick-Failover ausgeführt';
+      feedback = '1-Click Failover executed';
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failover fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Failover failed';
     } finally {
       busy = false;
     }
@@ -568,7 +568,7 @@
 
     {#if stacks.length === 0}
       <div class="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
-        Noch keine Stacks vorhanden. Klicke auf „+ Stack“, um den ersten Dienst anzulegen.
+        No stacks yet. Click "+ Stack" to create your first service.
       </div>
     {:else}
       <div class="space-y-2">
@@ -591,18 +591,18 @@
 
     <div class="pt-3 border-t border-slate-800/80 space-y-2">
       <div class="flex items-center justify-between">
-        <h2 class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Externe Container ({unmanaged.length})</h2>
+        <h2 class="text-xs font-semibold text-slate-300 uppercase tracking-wider">External Containers ({unmanaged.length})</h2>
         <button
           onclick={() => reload()}
           class="text-[11px] text-slate-400 hover:text-slate-200"
-          title="Containerliste aktualisieren"
+          title="Refresh container list"
         >
-          ↻ Aktualisieren
+          ↻ Refresh
         </button>
       </div>
       {#if externalGroups.length === 0}
         <div class="rounded-xl border border-dashed border-slate-800/80 p-4 text-center text-[11px] text-slate-500">
-          Keine nicht-verwalteten Container auf verbundenen Agents gefunden.
+          No unmanaged containers found on connected agents.
         </div>
       {:else}
         <div class="space-y-2">
@@ -617,13 +617,13 @@
               <div class="flex items-center justify-between gap-2">
                 <span class="font-medium text-sm text-slate-100 truncate">{grp.label}</span>
                 <span class="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300 shrink-0">
-                  Extern ({runningCount}/{grp.containers.length})
+                  External ({runningCount}/{grp.containers.length})
                 </span>
               </div>
               <div class="mt-1 flex items-center justify-between text-[11px] text-slate-400">
                 <span>Agent: {grp.agentName}</span>
                 {#if grp.composeProject}
-                  <span class="text-slate-500">Compose-Projekt</span>
+                  <span class="text-slate-500">Compose Project</span>
                 {/if}
               </div>
             </button>
@@ -649,12 +649,12 @@
             <button onclick={pullAndDeploySelected} disabled={busy} class="rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 px-3 py-1.5 text-xs font-medium text-emerald-300">Pull &amp; Deploy</button>
             <button onclick={restartSelected} disabled={busy} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 px-3 py-1.5 text-xs text-slate-200">Restart</button>
             <button onclick={stopSelected} disabled={busy} class="rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 px-3 py-1.5 text-xs text-amber-300">Stop</button>
-            <button onclick={deleteSelected} disabled={busy} class="rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 px-3 py-1.5 text-xs text-rose-300">Löschen</button>
+            <button onclick={deleteSelected} disabled={busy} class="rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 px-3 py-1.5 text-xs text-rose-300">Delete</button>
             <button
               onclick={() => (showConfig = !showConfig)}
               class="rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-300"
             >
-              {showConfig ? '▴ Konfiguration einklappen' : '▾ Konfiguration (compose.yaml)'}
+              {showConfig ? '▴ Hide Configuration' : '▾ Configuration (compose.yaml)'}
             </button>
           </div>
         </div>
@@ -673,18 +673,18 @@
                 {#if actionRunning}
                   <span class="inline-block h-2.5 w-2.5 rounded-full bg-emerald-400 animate-ping"></span>
                 {/if}
-                <span class="font-medium">Docker-Ausgabe:</span>
+                <span class="font-medium">Docker Output:</span>
                 <span class="text-slate-400">{actionStatus}</span>
               </div>
               <div class="flex items-center gap-3">
-                <button onclick={() => (actionLines = [])} class="text-slate-400 hover:text-slate-200">Leeren</button>
-                <button onclick={() => (showActionOutput = false)} class="text-rose-400 hover:text-rose-300">Schließen</button>
+                <button onclick={() => (actionLines = [])} class="text-slate-400 hover:text-slate-200">Clear</button>
+                <button onclick={() => (showActionOutput = false)} class="text-rose-400 hover:text-rose-300">Close</button>
               </div>
             </div>
             <pre
               bind:this={actionOutputEl}
               class="text-[11px] leading-relaxed text-emerald-100/90 max-h-60 overflow-y-auto whitespace-pre-wrap font-mono"
-            >{actionLines.join('\n') || 'Warte auf Docker-Ausgabe...'}</pre>
+            >{actionLines.join('\n') || 'Waiting for Docker output...'}</pre>
           </div>
         {/if}
 
@@ -731,7 +731,7 @@
                       disabled={weblinkBusy}
                       class="rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2 py-0.5 text-slate-300"
                     >
-                      Bearbeiten
+                      Edit
                     </button>
                     <button
                       onclick={() => deleteWeblink(link.id)}
@@ -745,20 +745,20 @@
               {/each}
             </div>
           {:else if !showWeblinkForm}
-            <div class="text-xs text-slate-500">Noch keine Weblinks hinterlegt.</div>
+            <div class="text-xs text-slate-500">No weblinks configured yet.</div>
           {/if}
 
           {#if showWeblinkForm}
             <div class="rounded-xl border border-slate-800 bg-slate-950/80 p-3 space-y-2.5 text-xs">
               {#if weblinkPresets.length > 0}
                 <div>
-                  <label class="block text-[11px] text-slate-400 mb-1">Vorauswahl (IP + freigegebene Ports)</label>
+                  <label class="block text-[11px] text-slate-400 mb-1">Preset (IP + exposed ports)</label>
                   <select
                     bind:value={weblinkPresetUrl}
                     onchange={onSelectWeblinkPreset}
                     class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
                   >
-                    <option value="">Manuell oder Port-Vorschlag wählen...</option>
+                    <option value="">Manual or select a port suggestion...</option>
                     {#each weblinkPresets as preset}
                       <option value={preset.url}>{preset.label}</option>
                     {/each}
@@ -767,15 +767,15 @@
               {/if}
               <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
                 <div>
-                  <label class="block text-[11px] text-slate-400 mb-1">Bezeichnung</label>
+                  <label class="block text-[11px] text-slate-400 mb-1">Label</label>
                   <input
                     bind:value={weblinkLabel}
-                    placeholder="z. B. Admin UI"
+                    placeholder="e.g. Admin UI"
                     class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                   />
                 </div>
                 <div>
-                  <label class="block text-[11px] text-slate-400 mb-1">URL (inkl. optionalem Subpfad)</label>
+                  <label class="block text-[11px] text-slate-400 mb-1">URL (incl. optional subpath)</label>
                   <input
                     bind:value={weblinkUrl}
                     placeholder="http://192.168.1.50:8080/admin"
@@ -786,7 +786,7 @@
               <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
                   <input type="checkbox" bind:checked={weblinkViaProxy} class="rounded border-slate-600 bg-slate-900" />
-                  <span>Über PierWard-Proxy tunneln (für isolierte/Proxy-Hosts)</span>
+                  <span>Tunnel via PierWard Proxy (for isolated/proxied hosts)</span>
                 </label>
                 <div class="flex gap-2">
                   <button
@@ -794,14 +794,14 @@
                     disabled={weblinkBusy}
                     class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1 text-slate-300"
                   >
-                    Abbrechen
+                    Cancel
                   </button>
                   <button
                     onclick={saveWeblinkForm}
                     disabled={weblinkBusy || !weblinkUrl.trim()}
                     class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-3 py-1 font-semibold text-slate-950"
                   >
-                    Speichern
+                    Save
                   </button>
                 </div>
               </div>
@@ -811,9 +811,9 @@
 
         <!-- Container, Metriken, Console & Live-Logs -->
         <div class="space-y-2">
-          <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Container ({containers.length})</div>
+          <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Containers ({containers.length})</div>
           {#if containers.length === 0}
-            <div class="text-xs text-slate-500">Keine laufenden/erkannten Container (nach Deploy sichtbar).</div>
+            <div class="text-xs text-slate-500">No running/detected containers (visible after deploy).</div>
           {:else}
             <div class="space-y-2">
               {#each containers as c}
@@ -889,10 +889,10 @@
         {#if logContainerId}
           <div class="rounded-xl border border-slate-800 bg-black p-3 space-y-2">
             <div class="flex items-center justify-between text-xs text-slate-400">
-              <span>Live-Log-Stream: <code class="text-sky-300">{logContainerId}</code></span>
-              <button onclick={() => { logSocket?.close(); logContainerId = ''; }} class="text-rose-400">Schließen</button>
+              <span>Live Log Stream: <code class="text-sky-300">{logContainerId}</code></span>
+              <button onclick={() => { logSocket?.close(); logContainerId = ''; }} class="text-rose-400">Close</button>
             </div>
-            <pre class="text-[11px] leading-relaxed text-slate-200 max-h-56 overflow-y-auto whitespace-pre-wrap">{logLines.join('\n') || 'Warte auf Logzeilen...'}</pre>
+            <pre class="text-[11px] leading-relaxed text-slate-200 max-h-56 overflow-y-auto whitespace-pre-wrap">{logLines.join('\n') || 'Waiting for log lines...'}</pre>
           </div>
         {/if}
 
@@ -900,7 +900,7 @@
           <div class="space-y-4 pt-2 border-t border-slate-800">
             {#if selected.portability_warnings?.length > 0}
               <div class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-1">
-                <div class="text-xs font-semibold text-amber-300">Portabilitäts-Hinweise</div>
+                <div class="text-xs font-semibold text-amber-300">Portability Warnings</div>
                 {#each selected.portability_warnings as w}
                   <div class="text-xs text-amber-200/90">• [{w.code}] {w.message}</div>
                 {/each}
@@ -911,9 +911,9 @@
               <div class="flex gap-2">
                 <button onclick={() => (editorTab = 'compose')} class="px-3 py-1 rounded-lg text-xs {editorTab === 'compose' ? 'bg-sky-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}">compose.yaml</button>
                 <button onclick={() => (editorTab = 'env')} class="px-3 py-1 rounded-lg text-xs {editorTab === 'env' ? 'bg-sky-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}">.env</button>
-                <button onclick={() => (editorTab = 'effective')} class="px-3 py-1 rounded-lg text-xs {editorTab === 'effective' ? 'bg-sky-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}">Effektive Compose-Vorschau</button>
+                <button onclick={() => (editorTab = 'effective')} class="px-3 py-1 rounded-lg text-xs {editorTab === 'effective' ? 'bg-sky-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}">Effective Compose Preview</button>
               </div>
-              <button onclick={saveStack} disabled={busy} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 px-3 py-1 text-xs text-slate-200">Speichern</button>
+              <button onclick={saveStack} disabled={busy} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 px-3 py-1 text-xs text-slate-200">Save</button>
             </div>
 
             {#if editorTab === 'compose'}
@@ -924,15 +924,15 @@
               <pre class="w-full rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs text-emerald-200 overflow-x-auto max-h-80">{effectivePreview}</pre>
             {/if}
 
-            <!-- IPAM Zuweisungen -->
+            <!-- IPAM Assignments -->
             <div class="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
-              <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Netzwerk- &amp; IPAM-Zuweisungen</div>
+              <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Network &amp; IPAM Assignments</div>
               {#if selected.allocations && selected.allocations.length > 0}
                 <div class="space-y-1.5">
                   {#each selected.allocations as al}
                     <div class="flex items-center justify-between rounded-lg bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs">
                       <span><strong class="text-white">{al.service_name}</strong> → {al.network_name} (<code class="text-sky-300">{al.ipv4_address}</code>)</span>
-                      <button onclick={() => removeAlloc(al.network_id, al.id)} class="text-rose-400 hover:text-rose-300">Entfernen</button>
+                      <button onclick={() => removeAlloc(al.network_id, al.id)} class="text-rose-400 hover:text-rose-300">Remove</button>
                     </div>
                   {/each}
                 </div>
@@ -940,26 +940,26 @@
               {#if networks.length > 0}
                 <div class="grid grid-cols-1 md:grid-cols-4 gap-2">
                   <select bind:value={allocNetId} class="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs">
-                    <option value="">Netzwerk wählen...</option>
+                    <option value="">Select network...</option>
                     {#each networks as n}
                       <option value={n.id}>{n.name} ({n.driver})</option>
                     {/each}
                   </select>
                   <input bind:value={allocSvc} placeholder="Service" class="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs" />
-                  <input bind:value={allocIP} placeholder="IP (leer = auto)" class="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs" />
+                  <input bind:value={allocIP} placeholder="IP (empty = auto)" class="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs" />
                   <button onclick={assignIP} disabled={!allocNetId} class="rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 hover:bg-sky-500/30 px-3 py-1.5 text-xs font-medium disabled:opacity-40">
-                    IP zuweisen
+                    Assign IP
                   </button>
                 </div>
               {/if}
             </div>
 
-            <!-- Migration & 1-Klick-Failover -->
+            <!-- Migration & 1-Click Failover -->
             <div class="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
-              <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Migration &amp; 1-Klick-Failover</div>
+              <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Migration &amp; 1-Click Failover</div>
               <div class="flex flex-wrap gap-2 items-center text-xs">
                 <select bind:value={migTargetAgent} class="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5">
-                  <option value="">Ziel-Agent wählen...</option>
+                  <option value="">Select target agent...</option>
                   {#each agents.filter((a) => a.id !== selected?.agent_id && a.runtime_type !== 'proxy') as a}
                     <option value={a.id}>{a.name} ({a.os}/{a.arch}, {a.status})</option>
                   {/each}
@@ -968,15 +968,15 @@
                   Pre-Flight (Dry-Run)
                 </button>
                 <button onclick={executeMigration} disabled={!migTargetAgent || busy} class="rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 font-medium text-white disabled:opacity-40">
-                  Migrieren
+                  Migrate
                 </button>
                 <button onclick={executeFailover} disabled={!migTargetAgent || busy} class="rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 font-medium text-amber-300 disabled:opacity-40">
-                  1-Klick-Failover
+                  1-Click Failover
                 </button>
               </div>
               {#if migPreflight}
                 <div class="rounded-lg border p-2.5 text-xs space-y-1 {migPreflight.ok ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200' : 'border-rose-500/40 bg-rose-500/10 text-rose-200'}">
-                  <div class="font-semibold">{migPreflight.ok ? 'Pre-Flight OK' : 'Pre-Flight fehlgeschlagen'}</div>
+                  <div class="font-semibold">{migPreflight.ok ? 'Pre-Flight OK' : 'Pre-Flight failed'}</div>
                   {#each migPreflight.errors as errLine}
                     <div>✗ {errLine}</div>
                   {/each}
@@ -996,13 +996,13 @@
             <div class="flex items-center gap-2">
               <h1 class="text-xl font-semibold text-white">{selectedExternal.label}</h1>
               <span class="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs text-amber-300">
-                Nicht von PierWard verwaltet
+                Not managed by PierWard
               </span>
             </div>
             <p class="text-xs text-slate-400 mt-0.5">
               Agent: {selectedExternal.agentName}
               {#if selectedExternal.composeProject}
-                · Compose-Projekt: <code class="font-mono text-slate-300">{selectedExternal.composeProject}</code>
+                · Compose Project: <code class="font-mono text-slate-300">{selectedExternal.composeProject}</code>
               {/if}
             </p>
           </div>
@@ -1017,7 +1017,7 @@
             disabled={selectedExternal.containers.every((c) => c.is_pierward_self)}
             class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-3.5 py-2 text-xs font-semibold text-slate-950"
           >
-            In PierWard migrieren
+            Migrate to PierWard
           </button>
         </div>
 
@@ -1033,7 +1033,7 @@
                   <span class="font-medium text-sm text-white truncate">{c.name}</span>
                   <span class="rounded-full border px-2 py-0.5 text-[11px] {stateBadge(c.state)}">{c.state}</span>
                   {#if c.is_pierward_self}
-                    <span class="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] text-sky-300">PierWard-Systemcontainer</span>
+                    <span class="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] text-sky-300">PierWard System Container</span>
                   {/if}
                 </div>
                 <div class="flex items-center gap-1.5">
@@ -1054,7 +1054,7 @@
                         })}
                       class="rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-300 hover:bg-sky-500/20"
                     >
-                      Einzeln migrieren
+                      Migrate Individually
                     </button>
                   {/if}
                 </div>
@@ -1080,16 +1080,16 @@
         {#if logContainerId}
           <div class="rounded-xl border border-slate-800 bg-black p-3 space-y-2">
             <div class="flex items-center justify-between text-xs text-slate-400">
-              <span>Live-Logs: {logContainerId.slice(0, 12)}</span>
-              <button onclick={() => { logSocket?.close(); logContainerId = ''; }} class="text-rose-400 hover:text-rose-300">Schließen</button>
+              <span>Live Logs: {logContainerId.slice(0, 12)}</span>
+              <button onclick={() => { logSocket?.close(); logContainerId = ''; }} class="text-rose-400 hover:text-rose-300">Close</button>
             </div>
-            <pre class="text-[11px] leading-relaxed text-slate-200 max-h-60 overflow-y-auto whitespace-pre-wrap font-mono">{logLines.join('\n') || 'Warte auf Logzeilen...'}</pre>
+            <pre class="text-[11px] leading-relaxed text-slate-200 max-h-60 overflow-y-auto whitespace-pre-wrap font-mono">{logLines.join('\n') || 'Waiting for log lines...'}</pre>
           </div>
         {/if}
       </div>
     {:else}
       <div class="rounded-2xl border border-slate-800 bg-slate-900/40 p-12 text-center text-sm text-slate-400">
-        Wähle links einen Stack oder externen Container aus, oder lege einen neuen Stack an.
+        Select a stack or external container on the left, or create a new stack.
       </div>
     {/if}
   </section>

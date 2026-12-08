@@ -268,7 +268,7 @@ func (s *Server) handleAdoptApply(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.StopOld && isSelfContainer(runtime.ContainerInfo{ID: ins.ID, Name: ins.Name}, ag) {
 			cancelInspect()
-			writeError(w, http.StatusBadRequest, "CANNOT_STOP_SELF", "Der PierWard-eigene Container kann nicht während des laufenden Betriebs gestoppt oder übernommen werden.", nil)
+			writeError(w, http.StatusBadRequest, "CANNOT_STOP_SELF", "PierWard's own container cannot be stopped or adopted while running.", nil)
 			return
 		}
 		oldStates = append(oldStates, oldContainerState{
@@ -337,7 +337,7 @@ func (s *Server) handleAdoptApply(w http.ResponseWriter, r *http.Request) {
 					Action:      "stop",
 				}, &res); err != nil {
 					rollbackOld()
-					writeError(w, http.StatusBadGateway, "CUTOVER_STOP_FAILED", fmt.Sprintf("Alt-Container %q konnte nicht gestoppt werden: %v", oldStates[i].origName, err), map[string]any{"rolled_back": true})
+					writeError(w, http.StatusBadGateway, "CUTOVER_STOP_FAILED", fmt.Sprintf("Failed to stop old container %q: %v", oldStates[i].origName, err), map[string]any{"rolled_back": true})
 					return
 				}
 				oldStates[i].stopped = true
@@ -349,7 +349,7 @@ func (s *Server) handleAdoptApply(w http.ResponseWriter, r *http.Request) {
 				NewName:     backupName,
 			}, &renameRes); err != nil {
 				rollbackOld()
-				writeError(w, http.StatusBadGateway, "CUTOVER_RENAME_FAILED", fmt.Sprintf("Alt-Container %q konnte nicht umbenannt werden: %v", oldStates[i].origName, err), map[string]any{"rolled_back": true})
+				writeError(w, http.StatusBadGateway, "CUTOVER_RENAME_FAILED", fmt.Sprintf("Failed to rename old container %q: %v", oldStates[i].origName, err), map[string]any{"rolled_back": true})
 				return
 			}
 			oldStates[i].backupName = backupName
@@ -367,7 +367,7 @@ func (s *Server) handleAdoptApply(w http.ResponseWriter, r *http.Request) {
 			EnvContent:   req.EnvPlaintext,
 		}, &deployRes); err != nil {
 			rollbackOld()
-			writeError(w, http.StatusBadGateway, "ADOPT_DEPLOY_FAILED", fmt.Sprintf("Deploy fehlgeschlagen (Rollback auf Alt-Container durchgeführt): %v", err), map[string]any{"rolled_back": true})
+			writeError(w, http.StatusBadGateway, "ADOPT_DEPLOY_FAILED", fmt.Sprintf("Deploy failed (rolled back to old container): %v", err), map[string]any{"rolled_back": true})
 			return
 		}
 		now := time.Now().UTC().Format(time.RFC3339)

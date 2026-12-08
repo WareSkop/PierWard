@@ -1086,13 +1086,13 @@ func (s *Server) handleDeployStack(w http.ResponseWriter, r *http.Request) {
 		}
 		if (netRec.Driver == "macvlan" || netRec.Driver == "ipvlan") && ag.Rootless {
 			writeError(w, http.StatusBadRequest, "ROOTLESS_INCOMPATIBLE",
-				fmt.Sprintf("Netzwerk %q (%s) erfordert Rootful Docker/Podman, Agent %q läuft aber rootless.", netRec.Name, netRec.Driver, ag.Name), nil)
+				fmt.Sprintf("Network %q (%s) requires rootful Docker/Podman, but agent %q runs rootless.", netRec.Name, netRec.Driver, ag.Name), nil)
 			return
 		}
 		parentIface := netRec.AgentBindings[st.AgentID]
 		if (netRec.Driver == "macvlan" || netRec.Driver == "ipvlan") && parentIface == "" {
 			writeError(w, http.StatusBadRequest, "MISSING_INTERFACE_BINDING",
-				fmt.Sprintf("Für Netzwerk %q fehlt das Host-Interface-Binding für Agent %q.", netRec.Name, ag.Name), nil)
+				fmt.Sprintf("Host interface binding is missing for network %q on agent %q.", netRec.Name, ag.Name), nil)
 			return
 		}
 		var netRes map[string]any
@@ -1526,18 +1526,18 @@ func (s *Server) ensureStackIPAMNetworks(ctx context.Context, st StackRecord, ag
 		if (netRec.Driver == "macvlan" || netRec.Driver == "ipvlan") && ag.Rootless {
 			return &stackActionEnsureErr{
 				code: "ROOTLESS_INCOMPATIBLE",
-				err:  fmt.Errorf("Netzwerk %q (%s) erfordert Rootful Docker/Podman, Agent %q läuft aber rootless.", netRec.Name, netRec.Driver, ag.Name),
+				err:  fmt.Errorf("Network %q (%s) requires rootful Docker/Podman, but agent %q runs rootless.", netRec.Name, netRec.Driver, ag.Name),
 			}
 		}
 		parentIface := netRec.AgentBindings[st.AgentID]
 		if (netRec.Driver == "macvlan" || netRec.Driver == "ipvlan") && parentIface == "" {
 			return &stackActionEnsureErr{
 				code: "MISSING_INTERFACE_BINDING",
-				err:  fmt.Errorf("Für Netzwerk %q fehlt das Host-Interface-Binding für Agent %q.", netRec.Name, ag.Name),
+				err:  fmt.Errorf("Host interface binding is missing for network %q on agent %q.", netRec.Name, ag.Name),
 			}
 		}
 		if onStatus != nil {
-			onStatus(fmt.Sprintf("Stelle IPAM-Netzwerk %q (%s) sicher...", netRec.Name, netRec.Driver))
+			onStatus(fmt.Sprintf("Ensuring IPAM network %q (%s)...", netRec.Name, netRec.Driver))
 		}
 		var netRes map[string]any
 		if err := s.agents.CallAgent(ctx, st.AgentID, protocol.TypeNetworkEnsure, protocol.NetworkEnsurePayload{
@@ -1674,7 +1674,7 @@ func (s *Server) handleUIStackActionWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if pull {
-			sendJSON(map[string]any{"type": "status", "message": fmt.Sprintf("Lade Images für %q herunter und deploye Stack...", st.Name)})
+			sendJSON(map[string]any{"type": "status", "message": fmt.Sprintf("Pulling images for %q and deploying stack...", st.Name)})
 		} else {
 			sendJSON(map[string]any{"type": "status", "message": fmt.Sprintf("Deploye Stack %q...", st.Name)})
 		}

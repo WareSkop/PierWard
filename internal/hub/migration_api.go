@@ -97,15 +97,15 @@ func (s *Server) runMigrationPreflight(ctx context.Context, st StackRecord, srcA
 	}
 	if requireSourceOnline {
 		if _, ok := s.agents.GetConnected(srcAg.ID); !ok || srcAg.Status != "online" {
-			report.Errors = append(report.Errors, fmt.Sprintf("Quell-Agent %q (%s) ist offline (für Notfallwechsel bitte 1-Klick-Failover nutzen)", srcAg.Name, srcAg.ID))
+			report.Errors = append(report.Errors, fmt.Sprintf("Source agent %q (%s) is offline (use 1-click failover for emergency migration)", srcAg.Name, srcAg.ID))
 		}
 	}
 
 	if srcAg.Arch != "" && dstAg.Arch != "" && !strings.EqualFold(srcAg.Arch, dstAg.Arch) {
-		report.Warnings = append(report.Warnings, fmt.Sprintf("Architekturwechsel von %s auf %s (Multi-Arch-Images prüfen)", srcAg.Arch, dstAg.Arch))
+		report.Warnings = append(report.Warnings, fmt.Sprintf("Architecture change from %s to %s (verify multi-arch images)", srcAg.Arch, dstAg.Arch))
 	}
 	if dstAg.RuntimeType == "podman" && dstAg.Rootless {
-		report.Warnings = append(report.Warnings, "Ziel-Agent läuft unter Rootless Podman: Bind-Mount UID/GID-Berechtigungen und privilegierte Ports (<1024) prüfen")
+		report.Warnings = append(report.Warnings, "Target agent runs Rootless Podman: verify bind-mount UID/GID permissions and privileged ports (<1024)")
 	}
 
 	reqPorts := extractPublishedPorts(st.ComposeYAML)
@@ -138,14 +138,14 @@ func (s *Server) runMigrationPreflight(ctx context.Context, st StackRecord, srcA
 		checkedNets[alloc.NetworkID] = true
 		netRec, nErr := s.store.GetNetwork(ctx, alloc.NetworkID)
 		if nErr != nil {
-			report.Errors = append(report.Errors, fmt.Sprintf("Netzwerk %s nicht gefunden", alloc.NetworkID))
+			report.Errors = append(report.Errors, fmt.Sprintf("Network %s not found", alloc.NetworkID))
 			continue
 		}
 		if (netRec.Driver == "macvlan" || netRec.Driver == "ipvlan") && dstAg.Rootless {
-			report.Errors = append(report.Errors, fmt.Sprintf("Netzwerk %q (%s) erfordert Rootful Docker/Podman auf Ziel-Agent %q", netRec.Name, netRec.Driver, dstAg.Name))
+			report.Errors = append(report.Errors, fmt.Sprintf("Network %q (%s) requires rootful Docker/Podman on target agent %q", netRec.Name, netRec.Driver, dstAg.Name))
 		}
 		if (netRec.Driver == "macvlan" || netRec.Driver == "ipvlan") && strings.TrimSpace(netRec.AgentBindings[dstAg.ID]) == "" {
-			report.Errors = append(report.Errors, fmt.Sprintf("Interface-Binding für Netzwerk %q auf Ziel-Agent %q fehlt", netRec.Name, dstAg.Name))
+			report.Errors = append(report.Errors, fmt.Sprintf("Interface binding for network %q on target agent %q is missing", netRec.Name, dstAg.Name))
 		}
 	}
 
@@ -275,7 +275,7 @@ func (s *Server) handleMigrateStack(w http.ResponseWriter, r *http.Request) {
 		snapshotID = run.SnapshotID
 		steps = append(steps, MigrationStepResult{Step: "stop_and_backup_source", Status: "ok", Message: "Snapshot " + snapshotID})
 	} else {
-		steps = append(steps, MigrationStepResult{Step: "stop_and_backup_source", Status: "ok", Message: "Stack auf Quell-Agent gestoppt (kein Backup-Target gewählt)"})
+		steps = append(steps, MigrationStepResult{Step: "stop_and_backup_source", Status: "ok", Message: "Stack stopped on source agent (no backup target selected)"})
 	}
 
 	// Step 2: Reassign stack to Target Agent B, ensure networks, and deploy config
@@ -347,7 +347,7 @@ func (s *Server) handleMigrateStack(w http.ResponseWriter, r *http.Request) {
 		}
 		if !found {
 			_ = s.store.UpdateStackAgent(context.Background(), st.ID, srcAg.ID)
-			writeError(w, http.StatusBadGateway, "TARGET_VERIFY_FAILED", "Stack läuft nach Migration auf Ziel-Agent nicht", nil)
+			writeError(w, http.StatusBadGateway, "TARGET_VERIFY_FAILED", "Stack is not running on target agent after migration", nil)
 			return
 		}
 	}
@@ -505,8 +505,8 @@ func (s *Server) handleFailoverStack(w http.ResponseWriter, r *http.Request) {
 		"snapshot_id":  resolvedSnapID,
 		"completed_at": nowStr,
 	})
-	s.emitMigrationAlert(ctx, "warning", "1-Klick-Failover ausgeführt: "+st.Name,
-		fmt.Sprintf("Stack %q nach Ausfall von %s auf %s übernommen (Snapshot: %s).", st.Name, srcAg.ID, dstAg.Name, resolvedSnapID), st.Name, dstAg.ID)
+	s.emitMigrationAlert(ctx, "warning", "1-click failover executed: "+st.Name,
+		fmt.Sprintf("Stack %q failed over from %s to %s (snapshot: %s).", st.Name, srcAg.ID, dstAg.Name, resolvedSnapID), st.Name, dstAg.ID)
 
 	updated, _ := s.store.GetStack(ctx, st.ID)
 	s.agents.Broadcast("stack.status", map[string]any{"stack_id": st.ID, "state": "running", "agent_id": dstAg.ID})

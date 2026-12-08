@@ -20,7 +20,7 @@
   let loading = $state(true);
   let setupRequired = $state(false);
   let user = $state<User | null>(null);
-  let version = $state('0.2.10');
+  let version = $state('0.3.0');
 
   let view = $state<'stacks' | 'agents' | 'networks' | 'backups' | 'updates' | 'observability' | 'git'>('stacks');
   let agents = $state<Agent[]>([]);
@@ -87,7 +87,7 @@
 </script>
 
 {#if loading}
-  <div class="min-h-screen flex items-center justify-center text-sm text-slate-400">Lade PierWard...</div>
+  <div class="min-h-screen flex items-center justify-center text-sm text-slate-400">Loading PierWard...</div>
 {:else if !user}
   <AuthView {setupRequired} {onAuthenticated} />
 {:else if consoleMode}
@@ -123,7 +123,7 @@
               onclick={() => (view = 'networks')}
               class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'networks' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'text-slate-300 hover:bg-slate-800'}"
             >
-              Netzwerke & IPAM ({networks.length})
+              Networks &amp; IPAM ({networks.length})
             </button>
             <button
               onclick={() => (view = 'backups')}
@@ -146,7 +146,7 @@
               onclick={() => (view = 'observability')}
               class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'observability' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'text-slate-300 hover:bg-slate-800'}"
             >
-              Logs &amp; Metriken
+              Logs &amp; Metrics
             </button>
             <button
               onclick={() => (view = 'git')}
@@ -160,7 +160,7 @@
         <div class="flex items-center gap-3 text-xs">
           <span class="text-slate-400">{user.username}</span>
           <button onclick={logout} class="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-300 hover:bg-slate-800">
-            Abmelden
+            Sign out
           </button>
         </div>
       </div>

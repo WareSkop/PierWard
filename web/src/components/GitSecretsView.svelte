@@ -61,7 +61,7 @@
       gitCfg = gRes.config;
       commits = hRes.commits ?? [];
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Git/Secrets-Status konnte nicht geladen werden';
+      error = err instanceof Error ? err.message : 'Failed to load Git/Secrets status';
     } finally {
       loading = false;
     }
@@ -75,10 +75,10 @@
       const res = await api.generateAgeKey(true);
       keyStatus = res.status;
       generatedPrivateKey = res.private_key;
-      notice = 'Neues age-Schlüsselpaar erzeugt. Bitte Private Key jetzt sicher im Passwortmanager ablegen!';
+      notice = 'New age keypair generated. Save the private key in your password manager now!';
       await loadAll();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Schlüssel konnte nicht erzeugt werden';
+      error = err instanceof Error ? err.message : 'Failed to generate key';
     }
   }
 
@@ -101,9 +101,9 @@
       });
       keyStatus = res.status;
       importPrivateKey = '';
-      notice = 'age-Schlüssel erfolgreich importiert/entsperrt.';
+      notice = 'age key imported/unlocked successfully.';
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Schlüsselimport fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Key import failed';
     }
   }
 
@@ -123,10 +123,10 @@
       gitCfg = res.config;
       patInput = '';
       sshKeyInput = '';
-      notice = res.sync_warning ? `Gespeichert (Sync-Hinweis: ${res.sync_warning})` : 'Git-Konfiguration gespeichert und synchronisiert.';
+      notice = res.sync_warning ? `Saved (Sync warning: ${res.sync_warning})` : 'Git configuration saved and synced.';
       await loadAll();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Git-Konfiguration fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Git configuration failed';
     }
   }
 
@@ -136,10 +136,10 @@
     try {
       const res = await api.gitSync();
       gitCfg = res.config;
-      notice = 'Git-Repository synchronisiert.';
+      notice = 'Git repository synced.';
       await loadAll();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Git-Sync fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Git sync failed';
       await loadAll();
     }
   }
@@ -151,26 +151,26 @@
       selectedDiffSHA = res.sha;
       selectedDiff = res.diff;
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Diff konnte nicht geladen werden';
+      error = err instanceof Error ? err.message : 'Failed to load diff';
     }
   }
 
   async function handleRollback(sha: string) {
     const stack = rollbackStackName.trim() || stackFilter.trim();
     if (!stack) {
-      error = 'Bitte zuerst einen Stack-Namen für das Rollback angeben.';
+      error = 'Please specify a stack name for rollback first.';
       return;
     }
-    if (!confirm(`Stack "${stack}" auf Commit ${sha.slice(0, 7)} zurücksetzen?`)) return;
+    if (!confirm(`Roll back stack "${stack}" to commit ${sha.slice(0, 7)}?`)) return;
     error = '';
     notice = '';
     try {
       const res = await api.gitRollback(stack, sha);
-      notice = `Rollback für "${stack}" als Vorwärts-Commit ${res.commit_sha.slice(0, 7)} übernommen.`;
+      notice = `Rollback for "${stack}" applied as forward commit ${res.commit_sha.slice(0, 7)}.`;
       await onRecovered();
       await loadAll();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Rollback fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Rollback failed';
     }
   }
 
@@ -191,11 +191,11 @@
       recAgeKey = '';
       recPAT = '';
       recSSHKey = '';
-      notice = `1-Key-Recovery abgeschlossen: ${res.recovered_stacks} Stack(s), ${res.recovered_networks} Netzwerk(e), ${res.recovered_agents} Agent(s) wiederhergestellt.`;
+      notice = `1-Key Recovery completed: ${res.recovered_stacks} stack(s), ${res.recovered_networks} network(s), ${res.recovered_agents} agent(s) restored.`;
       await onRecovered();
       await loadAll();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Wiederherstellung fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Recovery failed';
     }
   }
 
@@ -212,21 +212,21 @@
     <div class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300">{notice}</div>
   {/if}
 
-  <!-- 1. age-Schlüsselverwaltung -->
+  <!-- 1. age Key Management -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h2 class="text-base font-semibold text-white">age-Verschlüsselung (Secrets)</h2>
+        <h2 class="text-base font-semibold text-white">age Encryption (Secrets)</h2>
         <p class="text-xs text-slate-400">
-          Stack-<code>.env</code>-Dateien werden mit <code>filippo.io/age</code> verschlüsselt, bevor sie in SQLite oder als <code>.env.age</code> im Git landen.
+          Stack <code>.env</code> files are encrypted with <code>filippo.io/age</code> before being stored in SQLite or committed as <code>.env.age</code> to Git.
         </p>
       </div>
       <div class="flex items-center gap-2 text-xs">
         <span class="rounded-full border px-2.5 py-0.5 {keyStatus.has_public_key ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' : 'border-amber-500/40 bg-amber-500/15 text-amber-300'}">
-          Public Key: {keyStatus.has_public_key ? 'Aktiv' : 'Fehlt'}
+          Public Key: {keyStatus.has_public_key ? 'Active' : 'Missing'}
         </span>
         <span class="rounded-full border px-2.5 py-0.5 {keyStatus.has_private_key ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 bg-slate-800 text-slate-300'}">
-          Private Key: {keyStatus.has_private_key ? (keyStatus.persisted ? 'Entsperrt (0600)' : 'RAM') : 'Gesperrt'}
+          Private Key: {keyStatus.has_private_key ? (keyStatus.persisted ? 'Unlocked (0600)' : 'RAM') : 'Locked'}
         </span>
       </div>
     </div>
@@ -239,16 +239,16 @@
 
     <div class="flex flex-wrap items-center gap-2">
       <button onclick={handleGenerateKey} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-2 text-xs font-semibold text-slate-950">
-        Neues age-Schlüsselpaar erzeugen
+        Generate New age Keypair
       </button>
     </div>
 
     {#if generatedPrivateKey}
       <div class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-semibold text-amber-200">Einmaliger Private Key (niemals im Git speichern — jetzt sichern!):</span>
+          <span class="text-xs font-semibold text-amber-200">One-Time Private Key (never store in Git — back up now!):</span>
           <button onclick={copyPrivateKey} class="rounded border border-amber-400/40 px-2.5 py-1 text-xs text-amber-100 hover:bg-amber-500/20">
-            {copiedKey ? 'Kopiert!' : 'Kopieren'}
+            {copiedKey ? 'Copied!' : 'Copy'}
           </button>
         </div>
         <pre class="text-xs text-amber-100 overflow-x-auto select-all">{generatedPrivateKey}</pre>
@@ -259,25 +259,25 @@
       <input
         type="password"
         bind:value={importPrivateKey}
-        placeholder="AGE-SECRET-KEY-1... zum Entsperren/Importieren einfügen"
+        placeholder="Paste AGE-SECRET-KEY-1... to unlock/import"
         class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 font-mono"
       />
       <label class="flex items-center gap-1.5 text-xs text-slate-300">
         <input type="checkbox" bind:checked={importPersist} class="rounded border-slate-700" />
-        Lokal speichern (0600)
+        Save locally (0600)
       </label>
       <button onclick={handleImportKey} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3.5 py-2 text-xs text-slate-100">
-        Importieren / Entsperren
+        Import / Unlock
       </button>
     </div>
   </section>
 
-  <!-- 2. Git-Sync-Konfiguration -->
+  <!-- 2. Git Sync Configuration -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h2 class="text-base font-semibold text-white">Git-Repository & Auto-Sync</h2>
-        <p class="text-xs text-slate-400">Versioniert alle Stacks, Netzwerke und verschlüsselten <code>.env.age</code>-Dateien inkl. Pre-Commit-Secret-Guard.</p>
+        <h2 class="text-base font-semibold text-white">Git Repository &amp; Auto-Sync</h2>
+        <p class="text-xs text-slate-400">Versions all stacks, networks, and encrypted <code>.env.age</code> files incl. pre-commit secret guard.</p>
       </div>
       <span class="rounded-full border px-2.5 py-0.5 text-xs {gitCfg.status === 'conflict'
         ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
@@ -290,13 +290,13 @@
 
     {#if gitCfg.status === 'conflict' && gitCfg.conflict_files?.length}
       <div class="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-        Merge-/Rebase-Konflikt erkannt bei: {gitCfg.conflict_files.join(', ')}
+        Merge/rebase conflict detected in: {gitCfg.conflict_files.join(', ')}
       </div>
     {/if}
 
     <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
       <label class="space-y-1 md:col-span-2">
-        <span class="text-slate-400">Remote-URL (HTTPS oder SSH)</span>
+        <span class="text-slate-400">Remote URL (HTTPS or SSH)</span>
         <input bind:value={gitCfg.remote_url} placeholder="https://github.com/org/pierward-config.git" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
       </label>
       <label class="space-y-1">
@@ -305,9 +305,9 @@
       </label>
 
       <label class="space-y-1">
-        <span class="text-slate-400">Authentifizierung</span>
+        <span class="text-slate-400">Authentication</span>
         <select bind:value={gitCfg.auth_type} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-          <option value="none">Keine / Lokal</option>
+          <option value="none">None / Local</option>
           <option value="https_pat">HTTPS PAT / Token</option>
           <option value="ssh_key">SSH Private Key</option>
         </select>
@@ -315,16 +315,16 @@
 
       {#if gitCfg.auth_type === 'https_pat'}
         <label class="space-y-1">
-          <span class="text-slate-400">HTTPS Benutzername</span>
+          <span class="text-slate-400">HTTPS Username</span>
           <input bind:value={gitCfg.https_username} placeholder="git" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
         </label>
         <label class="space-y-1">
-          <span class="text-slate-400">Personal Access Token {gitCfg.has_credentials ? '(gespeichert)' : ''}</span>
+          <span class="text-slate-400">Personal Access Token {gitCfg.has_credentials ? '(saved)' : ''}</span>
           <input type="password" bind:value={patInput} placeholder="ghp_..." class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
         </label>
       {:else if gitCfg.auth_type === 'ssh_key'}
         <label class="space-y-1 md:col-span-2">
-          <span class="text-slate-400">SSH Private Key {gitCfg.has_credentials ? '(gespeichert)' : ''}</span>
+          <span class="text-slate-400">SSH Private Key {gitCfg.has_credentials ? '(saved)' : ''}</span>
           <textarea bind:value={sshKeyInput} rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"></textarea>
         </label>
       {/if}
@@ -333,36 +333,36 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
       <label class="flex items-center gap-2 text-xs text-slate-300">
         <input type="checkbox" bind:checked={gitCfg.auto_push} />
-        Auto-Push bei jeder Änderung
+        Auto-push on every change
       </label>
       <div class="flex gap-2">
         <button onclick={handleSaveGit} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-2 text-xs font-semibold text-slate-950">
-          Konfiguration speichern
+          Save Configuration
         </button>
         <button onclick={handleSyncNow} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3.5 py-2 text-xs text-slate-100">
-          Jetzt synchronisieren
+          Sync Now
         </button>
       </div>
     </div>
   </section>
 
-  <!-- 3. Commit-Historie, Diff & Rollback -->
+  <!-- 3. Commit History, Diff & Rollback -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="text-base font-semibold text-white">Commit-Historie, Diff & Stack-Rollback</h2>
+      <h2 class="text-base font-semibold text-white">Commit History, Diff &amp; Stack Rollback</h2>
       <div class="flex flex-wrap gap-2">
-        <input bind:value={stackFilter} placeholder="Filter Stack (z. B. caddy)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
-        <input bind:value={rollbackStackName} placeholder="Ziel-Stack für Rollback" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
+        <input bind:value={stackFilter} placeholder="Filter stack (e.g. caddy)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
+        <input bind:value={rollbackStackName} placeholder="Target stack for rollback" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
         <button onclick={loadAll} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs text-slate-200">
-          Aktualisieren
+          Refresh
         </button>
       </div>
     </div>
 
     {#if loading}
-      <div class="text-xs text-slate-400">Lade Historie...</div>
+      <div class="text-xs text-slate-400">Loading history...</div>
     {:else if commits.length === 0}
-      <div class="text-xs text-slate-400">Noch keine Git-Commits vorhanden.</div>
+      <div class="text-xs text-slate-400">No Git commits yet.</div>
     {:else}
       <div class="space-y-2 max-h-72 overflow-y-auto pr-1">
         {#each commits as c}
@@ -388,26 +388,26 @@
     {#if selectedDiff}
       <div class="rounded-xl border border-slate-800 bg-slate-950 p-3 space-y-1">
         <div class="flex items-center justify-between text-[11px] text-slate-400">
-          <span>Diff für {selectedDiffSHA.slice(0, 7)}</span>
-          <button onclick={() => (selectedDiff = '')} class="text-slate-300 hover:text-white">Schließen</button>
+          <span>Diff for {selectedDiffSHA.slice(0, 7)}</span>
+          <button onclick={() => (selectedDiff = '')} class="text-slate-300 hover:text-white">Close</button>
         </div>
         <pre class="text-[11px] text-slate-200 overflow-x-auto max-h-80">{selectedDiff}</pre>
       </div>
     {/if}
   </section>
 
-  <!-- 4. 1-Key-Disaster-Recovery -->
+  <!-- 4. 1-Key Disaster Recovery -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div>
-      <h2 class="text-base font-semibold text-white">1-Key-Disaster-Recovery</h2>
+      <h2 class="text-base font-semibold text-white">1-Key Disaster Recovery</h2>
       <p class="text-xs text-slate-400">
-        Stellt alle Netzwerke, Stacks und verschlüsselten <code>.env.age</code>-Secrets auf einem frischen Hub allein aus Git-URL und einem <code>AGE-SECRET-KEY-1...</code> wieder her.
+        Restores all networks, stacks, and encrypted <code>.env.age</code> secrets on a fresh Hub using only the Git URL and an <code>AGE-SECRET-KEY-1...</code>.
       </p>
     </div>
 
     <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
       <label class="space-y-1 md:col-span-2">
-        <span class="text-slate-400">Git-Repository-URL</span>
+        <span class="text-slate-400">Git Repository URL</span>
         <input bind:value={recURL} placeholder="https://github.com/org/pierward-config.git" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
       </label>
       <label class="space-y-1">
@@ -415,16 +415,16 @@
         <input bind:value={recBranch} placeholder="main" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
       </label>
       <label class="space-y-1">
-        <span class="text-slate-400">Auth-Typ</span>
+        <span class="text-slate-400">Auth Type</span>
         <select bind:value={recAuthType} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-          <option value="none">Keine / Lokal</option>
+          <option value="none">None / Local</option>
           <option value="https_pat">HTTPS PAT</option>
           <option value="ssh_key">SSH Private Key</option>
         </select>
       </label>
       {#if recAuthType === 'https_pat'}
         <label class="space-y-1">
-          <span class="text-slate-400">Benutzername</span>
+          <span class="text-slate-400">Username</span>
           <input bind:value={recUser} placeholder="git" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
         </label>
         <label class="space-y-1">
@@ -438,7 +438,7 @@
         </label>
       {/if}
       <label class="space-y-1 md:col-span-3">
-        <span class="text-slate-400">age-Private-Key</span>
+        <span class="text-slate-400">age Private Key</span>
         <input type="password" bind:value={recAgeKey} placeholder="AGE-SECRET-KEY-1..." class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
       </label>
     </div>
@@ -446,10 +446,10 @@
     <div class="flex flex-wrap items-center justify-between gap-2">
       <label class="flex items-center gap-2 text-xs text-slate-300">
         <input type="checkbox" bind:checked={recPersist} />
-        Wiederhergestellten Key auf dem Hub speichern (0600)
+        Save recovered key on Hub (0600)
       </label>
       <button onclick={handleRecover} class="rounded-lg bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-semibold text-slate-950">
-        Umgebung aus Git wiederherstellen
+        Recover Environment from Git
       </button>
     </div>
   </section>

@@ -165,7 +165,7 @@ func CheckRepoBeforeCommit(repoDir string, files []string) ([]GuardViolation, er
 			violations = append(violations, GuardViolation{
 				File:     rel,
 				Rule:     "FORBIDDEN_FILE",
-				Message:  fmt.Sprintf("Unverschlüsselte Secret-/Key-/DB-Datei %q darf nicht ins Git committet werden", rel),
+				Message:  fmt.Sprintf("Unencrypted secret/key/DB file %q must not be committed to Git", rel),
 				Severity: "block",
 			})
 			continue
@@ -191,7 +191,7 @@ func CheckRepoBeforeCommit(repoDir string, files []string) ([]GuardViolation, er
 			violations = append(violations, GuardViolation{
 				File:     rel,
 				Rule:     "AGE_PRIVATE_KEY_LEAK",
-				Message:  "Klartext age-Private-Key (AGE-SECRET-KEY-1...) erkannt",
+				Message:  "Plaintext age private key (AGE-SECRET-KEY-1...) detected",
 				Severity: "block",
 			})
 		}
@@ -199,7 +199,7 @@ func CheckRepoBeforeCommit(repoDir string, files []string) ([]GuardViolation, er
 			violations = append(violations, GuardViolation{
 				File:     rel,
 				Rule:     "PRIVATE_KEY_LEAK",
-				Message:  "Unverschlüsselter PEM Private Key erkannt",
+				Message:  "Unencrypted PEM private key detected",
 				Severity: "block",
 			})
 		}
@@ -213,7 +213,7 @@ func CheckRepoBeforeCommit(repoDir string, files []string) ([]GuardViolation, er
 						violations = append(violations, GuardViolation{
 							File:     rel,
 							Rule:     "PLAINTEXT_SECRET_HINT",
-							Message:  fmt.Sprintf("Verdächtiges Klartext-Literal bei Feld %q — bevorzugt ${VAR} über .env.age referenzieren", m[1]),
+							Message:  fmt.Sprintf("Suspicious plaintext literal for field %q — prefer referencing ${VAR} via .env.age", m[1]),
 							Severity: "warn",
 						})
 					}

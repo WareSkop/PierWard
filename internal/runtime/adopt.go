@@ -170,8 +170,8 @@ func BuildAdoptPreview(stackName string, containers []ContainerInspect, existing
 				Code:        "RESOLVED_IMAGE",
 				Severity:    "info",
 				Service:     svc,
-				Title:       fmt.Sprintf("Image-Referenz (%s)", svc),
-				Description: fmt.Sprintf("Aufgelöstes Image: %q. Falls in einer alten .env ein Platzhalter wie ${IMAGE_TAG} verwendet wurde, kann dieser im Compose-Editor wieder eingesetzt werden.", c.Image),
+				Title:       fmt.Sprintf("Image reference (%s)", svc),
+				Description: fmt.Sprintf("Resolved image: %q. If a placeholder such as ${IMAGE_TAG} was used in an old .env file, you can re-insert it in the Compose editor.", c.Image),
 			})
 		}
 		for _, p := range c.Ports {
@@ -180,8 +180,8 @@ func BuildAdoptPreview(stackName string, containers []ContainerInspect, existing
 					Code:        "RESOLVED_PORT",
 					Severity:    "info",
 					Service:     svc,
-					Title:       fmt.Sprintf("Port-Mapping (%s)", svc),
-					Description: fmt.Sprintf("Aufgelöster Port: %s:%d -> %d/%s. Falls über ${APP_PORT} o. ä. konfiguriert, bei Bedarf in compose.yaml/.env nachziehen.", nonEmptyOr(p.HostIP, "0.0.0.0"), p.HostPort, p.ContainerPort, nonEmptyOr(p.Protocol, "tcp")),
+					Title:       fmt.Sprintf("Port mapping (%s)", svc),
+					Description: fmt.Sprintf("Resolved port: %s:%d -> %d/%s. If configured via ${APP_PORT} or similar, adjust in compose.yaml/.env if needed.", nonEmptyOr(p.HostIP, "0.0.0.0"), p.HostPort, p.ContainerPort, nonEmptyOr(p.Protocol, "tcp")),
 				})
 			}
 		}
@@ -191,8 +191,8 @@ func BuildAdoptPreview(stackName string, containers []ContainerInspect, existing
 					Code:        "RESOLVED_BIND_MOUNT",
 					Severity:    "info",
 					Service:     svc,
-					Title:       fmt.Sprintf("Bind-Mount (%s)", svc),
-					Description: fmt.Sprintf("Host-Pfad %q -> %q. Optional in ./data/... unterhalb des Stack-Verzeichnisses verschieben für volle Host-Portabilität.", m.Source, m.Destination),
+					Title:       fmt.Sprintf("Bind mount (%s)", svc),
+					Description: fmt.Sprintf("Host path %q -> %q. Optionally move into ./data/... under the stack directory for full host portability.", m.Source, m.Destination),
 				})
 			}
 		}
@@ -544,7 +544,7 @@ func buildEnvFileHint(c ContainerInspect) AdoptEnvFileHint {
 			Path:        c.ComposeEnvFile,
 			ConfigFiles: c.ComposeConfigFiles,
 			WorkingDir:  c.ComposeWorkingDir,
-			Explanation: fmt.Sprintf("Compose-Label gefunden: %s (alle Laufzeit-Umgebungsvariablen wurden zusätzlich aus dem Container extrahiert).", c.ComposeEnvFile),
+			Explanation: fmt.Sprintf("Compose label found: %s (all runtime environment variables were also extracted from the container).", c.ComposeEnvFile),
 		}
 	}
 	if c.ComposeWorkingDir != "" {
@@ -554,12 +554,12 @@ func buildEnvFileHint(c ContainerInspect) AdoptEnvFileHint {
 			Path:        probable,
 			ConfigFiles: c.ComposeConfigFiles,
 			WorkingDir:  c.ComposeWorkingDir,
-			Explanation: fmt.Sprintf("Kein explizites env_file-Label gesetzt, vermuteter Pfad im Compose-Arbeitsverzeichnis: %s. Alle aktiven Laufzeit-Variablen wurden direkt aus dem Container übernommen.", probable),
+			Explanation: fmt.Sprintf("No explicit env_file label set; probable path in Compose working directory: %s. All active runtime variables were extracted directly from the container.", probable),
 		}
 	}
 	return AdoptEnvFileHint{
 		Status:      "unknown",
-		Explanation: "Pfad der ursprünglichen .env-Datei ist unbekannt (Docker speichert bei `docker run --env-file` keinen Dateipfad). Alle an den Container übergebenen Laufzeit-Variablen (abzüglich der Image-Defaults) wurden automatisch extrahiert.",
+		Explanation: "Original .env file path is unknown (Docker does not store the file path for `docker run --env-file`). All runtime variables passed to the container (minus image defaults) were extracted automatically.",
 	}
 }
 
@@ -574,8 +574,8 @@ func buildManualChecklist(containers []ContainerInspect, svcNames []string) []Ad
 					Code:        "ANONYMOUS_VOLUME",
 					Severity:    "warning",
 					Service:     svc,
-					Title:       fmt.Sprintf("Anonymes Volume (%s)", svc),
-					Description: fmt.Sprintf("Container nutzt das anonyme Volume %s (Ziel: %s). Es wird über external: true eingebunden; mittelfristig empfiehlt sich ein Umzug in ein benanntes Volume oder ./data/.", m.Name[:12], m.Destination),
+					Title:       fmt.Sprintf("Anonymous volume (%s)", svc),
+					Description: fmt.Sprintf("Container uses anonymous volume %s (target: %s). It is attached via external: true; moving it to a named volume or ./data/ is recommended long-term.", m.Name[:12], m.Destination),
 				})
 			}
 		}
@@ -584,8 +584,8 @@ func buildManualChecklist(containers []ContainerInspect, svcNames []string) []Ad
 				Code:        "LOCAL_IMAGE_NO_DIGEST",
 				Severity:    "warning",
 				Service:     svc,
-				Title:       fmt.Sprintf("Lokales Image ohne Registry-Digest (%s)", svc),
-				Description: fmt.Sprintf("Image %q hat keinen RepoDigest (möglicherweise lokal per Dockerfile gebaut). `compose build` und automatische Registry-Updates stehen erst mit einem Registry-Image oder Build-Kontext zur Verfügung.", c.Image),
+				Title:       fmt.Sprintf("Local image without registry digest (%s)", svc),
+				Description: fmt.Sprintf("Image %q has no RepoDigest (possibly built locally via Dockerfile). `compose build` and automatic registry updates require a registry image or build context.", c.Image),
 			})
 		}
 		if strings.HasPrefix(c.NetworkMode, "container:") {
@@ -593,8 +593,8 @@ func buildManualChecklist(containers []ContainerInspect, svcNames []string) []Ad
 				Code:        "CONTAINER_NETWORK_MODE",
 				Severity:    "critical",
 				Service:     svc,
-				Title:       fmt.Sprintf("Abhängiges Container-Netzwerk (%s)", svc),
-				Description: fmt.Sprintf("network_mode=%q verweist auf einen alten Container. Beim Neuerstellen ändert sich die Container-ID — bitte auf `service:<name>` im selben Stack umstellen.", c.NetworkMode),
+				Title:       fmt.Sprintf("Dependent container network (%s)", svc),
+				Description: fmt.Sprintf("network_mode=%q references an old container. Recreating changes the container ID — switch to `service:<name>` within the same stack.", c.NetworkMode),
 			})
 		}
 		if c.Privileged {
@@ -602,8 +602,8 @@ func buildManualChecklist(containers []ContainerInspect, svcNames []string) []Ad
 				Code:        "PRIVILEGED_CONTAINER",
 				Severity:    "warning",
 				Service:     svc,
-				Title:       fmt.Sprintf("Privilegierter Modus (%s)", svc),
-				Description: "Der Container läuft mit `privileged: true`. Prüfe, ob dies weiterhin erforderlich ist.",
+				Title:       fmt.Sprintf("Privileged mode (%s)", svc),
+				Description: "Container runs with `privileged: true`. Verify whether this is still required.",
 			})
 		}
 	}
@@ -612,26 +612,26 @@ func buildManualChecklist(containers []ContainerInspect, svcNames []string) []Ad
 		AdoptManualItem{
 			Code:        "ENV_SUBSTITUTION_VARS",
 			Severity:    "info",
-			Title:       ".env-Platzhalter für Compose-Felder",
-			Description: "Variablen aus einer alten .env-Datei, die nur für Compose-Ersetzungen genutzt wurden (z. B. ${APP_PORT} in ports oder ${TAG} im image), sieht Docker im laufenden Container nur noch als aufgelöste Endwerte. Prüfe die Hinweise oben und ergänze Platzhalter bei Bedarf manuell.",
+			Title:       ".env placeholders for Compose fields",
+			Description: "Variables from an old .env file that were only used for Compose substitutions (e.g. ${APP_PORT} in ports or ${TAG} in image) are only visible to Docker as resolved final values in the running container. Check the hints above and add placeholders manually if needed.",
 		},
 		AdoptManualItem{
 			Code:        "UNMOUNTED_CONTAINER_FS",
 			Severity:    "warning",
-			Title:       "Ungemountete Änderungen im Container-Dateisystem",
-			Description: "Dateien, die manuell per `docker exec` außerhalb von Volumes/Bind-Mounts im Container angelegt wurden, gehen beim Neuerstellen des Containers verloren.",
+			Title:       "Unmounted changes in container filesystem",
+			Description: "Files created or modified manually via `docker exec` outside of volumes/bind mounts inside the container will be lost when recreating the container.",
 		},
 		AdoptManualItem{
 			Code:        "COMPOSE_METADATA_LOST",
 			Severity:    "info",
-			Title:       "Ursprüngliche Compose-Metadaten",
-			Description: "`depends_on` (inkl. condition: service_healthy), `profiles`, YAML-Anker, Kommentare und `build:`-Kontexte werden von Docker nicht im Container gespeichert und müssen bei Bedarf ergänzt werden.",
+			Title:       "Original Compose metadata",
+			Description: "`depends_on` (incl. condition: service_healthy), `profiles`, YAML anchors, comments, and `build:` contexts are not stored by Docker in the container and must be added manually if needed.",
 		},
 		AdoptManualItem{
 			Code:        "CUTOVER_DOWNTIME",
 			Severity:    "info",
-			Title:       "Kurze Unterbrechung beim Umschalten",
-			Description: "Während des Cutovers wird der alte Container gestoppt/umbenannt und der neue PierWard-Stack gestartet (keine Live-RAM-Migration). Bei Fehlern erfolgt ein automatischer Rollback auf den alten Container.",
+			Title:       "Brief downtime during cutover",
+			Description: "During cutover, the old container is stopped/renamed and the new PierWard stack is started (no live RAM migration). On failure, PierWard automatically rolls back to the old container.",
 		},
 	)
 

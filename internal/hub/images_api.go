@@ -90,7 +90,7 @@ func (s *Server) handleCreateRegistry(w http.ResponseWriter, r *http.Request) {
 	var blob string
 	if strings.TrimSpace(req.Secret) != "" {
 		if s.keys == nil || !s.keys.Status().HasPublicKey {
-			writeError(w, http.StatusLocked, "AGE_KEY_REQUIRED", "kein age-Public-Key konfiguriert (bitte zuerst unter Git & Secrets einen age-Schlüssel erzeugen)", nil)
+			writeError(w, http.StatusLocked, "AGE_KEY_REQUIRED", "no age public key configured (please generate an age key under Git & Secrets first)", nil)
 			return
 		}
 		enc, err := s.keys.Encrypt(req.Secret)

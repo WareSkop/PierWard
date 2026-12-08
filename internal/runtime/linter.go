@@ -32,7 +32,7 @@ func LintCompose(composeYAML string) []PortabilityWarning {
 					Code:    "ABS_HOST_PATH",
 					Service: svcName,
 					Detail:  src,
-					Message: fmt.Sprintf("Service %q nutzt absoluten Host-Pfad %q. Relative Pfade (./data/...) oder Named Volumes erleichtern Migration und Failover.", svcName, src),
+					Message: fmt.Sprintf("Service %q uses absolute host path %q. Relative paths (./data/...) or named volumes make migration and failover easier.", svcName, src),
 				})
 			}
 		}
@@ -42,7 +42,7 @@ func LintCompose(composeYAML string) []PortabilityWarning {
 					Code:    "HOST_IP_BINDING",
 					Service: svcName,
 					Detail:  hostIP,
-					Message: fmt.Sprintf("Service %q bindet fest an Host-IP %q. Auf einem anderen Zielserver existiert diese IP möglicherweise nicht.", svcName, hostIP),
+					Message: fmt.Sprintf("Service %q binds to fixed host IP %q. This IP may not exist on another target server.", svcName, hostIP),
 				})
 			}
 		}
@@ -53,7 +53,7 @@ func LintCompose(composeYAML string) []PortabilityWarning {
 					Code:    "DEVICE_PASSTHROUGH",
 					Service: svcName,
 					Detail:  dev,
-					Message: fmt.Sprintf("Service %q nutzt Hardware-Device %q. Prüfe bei Migration, ob dieses Gerät auf dem Zielhost existiert.", svcName, dev),
+					Message: fmt.Sprintf("Service %q uses hardware device %q. Verify during migration that this device exists on the target host.", svcName, dev),
 				})
 			}
 		}

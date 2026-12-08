@@ -192,8 +192,8 @@ func (s *Server) checkUpdatesForStack(ctx context.Context, st StackRecord, pol U
 		if pol.Mode == "auto" {
 			_, _ = s.applyUpdatesForStack(ctx, st, pol, availableServices)
 		} else if pol.Mode == "notify" {
-			s.emitUpdateAlert(ctx, "info", fmt.Sprintf("Image-Updates verfügbar für %s", st.Name),
-				fmt.Sprintf("Für Stack %q stehen neue Digests bereit: %s", st.Name, strings.Join(availableServices, ", ")),
+			s.emitUpdateAlert(ctx, "info", fmt.Sprintf("Image updates available for %s", st.Name),
+				fmt.Sprintf("New digests available for stack %q: %s", st.Name, strings.Join(availableServices, ", ")),
 				st)
 		}
 	}
@@ -272,7 +272,7 @@ func (s *Server) applyUpdatesForStack(ctx context.Context, st StackRecord, pol U
 		targetRefs, tErr := s.resolveHubPushTargetImages(ctx, st, pol, services)
 		if tErr != nil {
 			s.emitUpdateAlert(ctx, "critical", fmt.Sprintf("Update fehlgeschlagen: %s", st.Name),
-				fmt.Sprintf("Image-Ermittlung für Hub-Push fehlgeschlagen: %v", tErr), st)
+				fmt.Sprintf("Image discovery for Hub push failed: %v", tErr), st)
 			return res, tErr
 		}
 		pushed := make(map[string]bool)
@@ -284,7 +284,7 @@ func (s *Server) applyUpdatesForStack(ctx context.Context, st StackRecord, pol U
 			}
 			if _, _, pErr := s.pushRegistryImageToAgent(pushCtx, st.AgentID, imgRef); pErr != nil {
 				s.emitUpdateAlert(ctx, "critical", fmt.Sprintf("Hub-Image-Push fehlgeschlagen: %s", st.Name),
-					fmt.Sprintf("Push von %q für Stack %q fehlgeschlagen: %v", imgRef, st.Name, pErr), st)
+					fmt.Sprintf("Push of %q for stack %q failed: %v", imgRef, st.Name, pErr), st)
 				return res, fmt.Errorf("hub push %s: %w", imgRef, pErr)
 			}
 			pushed[imgRef] = true
@@ -307,7 +307,7 @@ func (s *Server) applyUpdatesForStack(ctx context.Context, st StackRecord, pol U
 		Credentials:           creds,
 	}, &res); err != nil {
 		s.emitUpdateAlert(ctx, "critical", fmt.Sprintf("Update fehlgeschlagen: %s", st.Name),
-			fmt.Sprintf("Update für Stack %q fehlgeschlagen: %v", st.Name, err), st)
+			fmt.Sprintf("Update for stack %q failed: %v", st.Name, err), st)
 		return res, err
 	}
 
@@ -336,7 +336,7 @@ func (s *Server) applyUpdatesForStack(ctx context.Context, st StackRecord, pol U
 	}
 
 	if len(rollbackMsgs) > 0 {
-		s.emitUpdateAlert(ctx, "critical", fmt.Sprintf("Update-Rollback ausgelöst: %s", st.Name),
+		s.emitUpdateAlert(ctx, "critical", fmt.Sprintf("Update rollback triggered: %s", st.Name),
 			strings.Join(rollbackMsgs, "; "), st)
 	}
 	s.agents.Broadcast("updates.applied", map[string]any{"stack_id": st.ID, "outcomes": res.Outcomes})

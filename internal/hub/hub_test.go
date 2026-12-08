@@ -967,7 +967,7 @@ esac
 	defer alertMu.Unlock()
 	foundRBAlert := false
 	for _, al := range alerts {
-		if strings.Contains(al, "Update-Rollback ausgelöst") && strings.Contains(al, "preup112233") {
+		if strings.Contains(al, "Update rollback triggered") && strings.Contains(al, "preup112233") {
 			foundRBAlert = true
 		}
 	}

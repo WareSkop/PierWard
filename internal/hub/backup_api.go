@@ -26,7 +26,7 @@ type backupTargetSecrets struct {
 
 func (s *Server) encryptBackupTargetSecrets(sec backupTargetSecrets) (string, error) {
 	if s.keys == nil || !s.keys.Status().HasPublicKey {
-		return "", errors.New("kein age-Public-Key konfiguriert (bitte zuerst unter Git & Secrets einen age-Schlüssel erzeugen)")
+		return "", errors.New("no age public key configured (please generate an age key under Git & Secrets first)")
 	}
 	raw, err := json.Marshal(sec)
 	if err != nil {
@@ -279,7 +279,7 @@ func (s *Server) handleTestBackupTarget(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if agentID == "" {
-		writeError(w, http.StatusBadRequest, "NO_ONLINE_AGENT", "Kein verbundener Agent für Target-Test verfügbar", nil)
+		writeError(w, http.StatusBadRequest, "NO_ONLINE_AGENT", "No connected agent available for target test", nil)
 		return
 	}
 	protoTarget, err := s.buildProtocolTarget(tRec)
@@ -520,7 +520,7 @@ func (s *Server) emitBackupFailureAlert(ctx context.Context, st StackRecord, tar
 	ev := AlertEvent{
 		Title:     fmt.Sprintf("PierWard Backup fehlgeschlagen: %s", st.Name),
 		Severity:  "critical",
-		Message:   fmt.Sprintf("Backup für Stack %q auf Target %q (Agent %s) fehlgeschlagen: %v", st.Name, target.Name, st.AgentID, cause),
+		Message:   fmt.Sprintf("Backup for stack %q on target %q (agent %s) failed: %v", st.Name, target.Name, st.AgentID, cause),
 		StackName: st.Name,
 		AgentID:   st.AgentID,
 	}
@@ -573,7 +573,7 @@ func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if agentID == "" {
-		writeError(w, http.StatusBadRequest, "NO_ONLINE_AGENT", "Kein verbundener Agent zum Abrufen der Snapshots verfügbar", nil)
+		writeError(w, http.StatusBadRequest, "NO_ONLINE_AGENT", "No connected agent available to fetch snapshots", nil)
 		return
 	}
 	protoTarget, err := s.buildProtocolTarget(tRec)

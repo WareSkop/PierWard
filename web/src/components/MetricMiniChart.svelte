@@ -83,7 +83,7 @@
     <span class="font-medium text-slate-300 truncate">{title}</span>
     <div class="flex items-center gap-2 shrink-0">
       <span class="inline-flex items-center gap-1">
-        <span class="inline-block h-2 w-2 rounded-xs bg-sky-400"></span>Ø
+        <span class="inline-block h-2 w-2 rounded-xs bg-sky-400"></span>Avg
       </span>
       <span class="inline-flex items-center gap-1">
         <span class="inline-block h-2 w-2 rounded-xs bg-rose-500"></span>Max ({formatVal(scaleMax)})
@@ -97,12 +97,12 @@
   >
     {#if barLayout.length === 0}
       <text x={svgWidth / 2} y={svgHeight / 2 + 3} text-anchor="middle" fill="#64748b" font-size="10">
-        Noch keine Messwerte
+        No metrics yet
       </text>
     {:else}
       {#each barLayout as bar}
         <g>
-          <title>{bar.bucket.label}: Ø {formatVal(bar.bucket.avg)} | Max {formatVal(bar.bucket.max)}{bar.bucket.samples !== undefined ? ` (${bar.bucket.samples} Samples)` : ''}</title>
+          <title>{bar.bucket.label}: Avg {formatVal(bar.bucket.avg)} | Max {formatVal(bar.bucket.max)}{bar.bucket.samples !== undefined ? ` (${bar.bucket.samples} samples)` : ''}</title>
           <!-- Baseline slot -->
           <rect
             x={bar.x}

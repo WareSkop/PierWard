@@ -97,7 +97,7 @@
         selectedAgentId = onlineRuntimeAgents[0].id;
       }
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Update-Daten konnten nicht geladen werden';
+      error = err instanceof Error ? err.message : 'Failed to load update data';
     }
   }
 
@@ -111,12 +111,12 @@
       githubRepoInput = res.config?.github_repo ?? '';
       notice = res.config?.github_repo
         ? res.release
-          ? `Repository gespeichert. Neuestes Release: v${res.release.version}.`
-          : 'Repository gespeichert.'
-        : 'Repository-Konfiguration entfernt.';
+          ? `Repository saved. Latest release: v${res.release.version}.`
+          : 'Repository saved.'
+        : 'Repository configuration removed.';
       await onSystemUpdated?.();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Repository konnte nicht gespeichert werden';
+      error = err instanceof Error ? err.message : 'Failed to save repository';
     } finally {
       sysBusy = false;
     }
@@ -130,11 +130,11 @@
       const res = await api.checkSystemUpdates();
       sysStatus = res;
       notice = res.release
-        ? `GitHub-Release geprüft: v${res.release.version} (${res.updates_available_count} Update(s) verfügbar).`
-        : 'GitHub-Release geprüft.';
+        ? `GitHub release checked: v${res.release.version} (${res.updates_available_count} update(s) available).`
+        : 'GitHub release checked.';
       await onSystemUpdated?.();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'GitHub-Update-Check fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'GitHub update check failed';
     } finally {
       sysChecking = false;
     }
@@ -153,9 +153,9 @@
       if (sysStatus) {
         sysStatus = { ...sysStatus, active_job: res.job };
       }
-      notice = `System-Update gestartet (${res.job.steps.length} Komponente(n) -> v${res.job.target_version}).`;
+      notice = `System update started (${res.job.steps.length} component(s) -> v${res.job.target_version}).`;
     } catch (err) {
-      error = err instanceof Error ? err.message : 'System-Update konnte nicht gestartet werden';
+      error = err instanceof Error ? err.message : 'Failed to start system update';
     } finally {
       sysBusy = false;
     }
@@ -234,10 +234,10 @@
         healthcheck_timeout_sec: Number(healthTimeout),
         exclude_services: excludes,
       });
-      notice = 'Update-Policy gespeichert.';
+      notice = 'Update policy saved.';
       await loadAll();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Update-Policy konnte nicht gespeichert werden';
+      error = err instanceof Error ? err.message : 'Failed to save update policy';
     }
   }
 
@@ -260,10 +260,10 @@
       regSecret = '';
       regPlainHTTP = false;
       regSkipTLS = false;
-      notice = 'OCI-Registry gespeichert.';
+      notice = 'OCI registry saved.';
       await loadAll();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Registry konnte nicht gespeichert werden';
+      error = err instanceof Error ? err.message : 'Failed to save registry';
     }
   }
 
@@ -274,26 +274,26 @@
     try {
       const res = await api.testRegistry(id);
       if (res.ok) {
-        notice = res.message || 'Registry erreichbar.';
+        notice = res.message || 'Registry reachable.';
       } else {
-        error = res.message || 'Registry-Test fehlgeschlagen.';
+        error = res.message || 'Registry test failed.';
       }
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Registry-Test fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Registry test failed';
     } finally {
       testingRegId = '';
     }
   }
 
   async function deleteRegistry(id: string) {
-    if (!confirm('Registry wirklich entfernen?')) return;
+    if (!confirm('Really remove this registry?')) return;
     error = '';
     try {
       await api.deleteRegistry(id);
-      notice = 'Registry entfernt.';
+      notice = 'Registry removed.';
       await loadAll();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Registry konnte nicht gelöscht werden';
+      error = err instanceof Error ? err.message : 'Failed to delete registry';
     }
   }
 
@@ -309,9 +309,9 @@
         next[ag.id] = res.images ?? [];
       }
       agentImageResults = next;
-      notice = `Image-Update-Prüfung für ${targets.length} Agent(s) abgeschlossen.`;
+      notice = `Image update check completed for ${targets.length} agent(s).`;
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Agent-Image-Prüfung fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Agent image check failed';
     } finally {
       checkingAgentImages = false;
     }
@@ -325,10 +325,10 @@
     try {
       const res = await api.pushAgentImage(agentId, { image_refs: refs });
       const loaded = (res.results ?? []).flatMap((r) => r.loaded_images ?? []);
-      notice = `Image(s) erfolgreich auf Agent gepusht: ${loaded.join(', ') || refs.join(', ')}`;
+      notice = `Image(s) pushed to agent: ${loaded.join(', ') || refs.join(', ')}`;
       await checkAgentImages(agentId);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Image-Push fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Image push failed';
     } finally {
       pushingKey = '';
     }
@@ -359,10 +359,10 @@
     try {
       const res = await api.checkUpdates(stackId);
       checkResults = res.results ?? [];
-      notice = `Digest-Check abgeschlossen (${checkResults.length} Stack(s) geprüft).`;
+      notice = `Digest check completed (${checkResults.length} stack(s) checked).`;
       await loadAll();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Digest-Check fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Digest check failed';
     } finally {
       checking = false;
     }
@@ -376,10 +376,10 @@
     try {
       const res = await api.applyUpdates(st.id, services);
       const summary = res.result.outcomes.map((o) => `${o.service_name}: ${o.status}`).join(', ');
-      notice = `Update für ${stackName} ausgeführt (${summary || 'fertig'}).`;
+      notice = `Update applied for ${stackName} (${summary || 'done'}).`;
       await loadAll();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Update fehlgeschlagen';
+      error = err instanceof Error ? err.message : 'Update failed';
       await loadAll();
     }
   }
@@ -397,13 +397,13 @@
     <div class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300">{notice}</div>
   {/if}
 
-  <!-- 0. PierWard System-Updates (Hub -> Proxy -> Agents) -->
+  <!-- 0. PierWard System Updates (Hub -> Proxy -> Agents) -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
-        <h2 class="text-base font-semibold text-white">PierWard System-Updates (Hub, Proxy &amp; Agents)</h2>
+        <h2 class="text-base font-semibold text-white">PierWard System Updates (Hub, Proxy &amp; Agents)</h2>
         <p class="text-xs text-slate-400">
-          Hinterlege nur die GitHub-Repository-Adresse — der Hub erkennt automatisch neue Releases für Hub, Proxies und Agents und stößt Updates in der Chain an.
+          Enter only the GitHub repository URL — the Hub automatically detects new releases for Hub, Proxies, and Agents and triggers chain updates.
         </p>
       </div>
       {#if sysStatus && sysStatus.updates_available_count > 0}
@@ -413,7 +413,7 @@
             disabled={sysBusy || !!sysStatus.active_job}
             class="rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-slate-950"
           >
-            Gesamte Chain updaten (Hub → Proxy → Agents)
+            Update Entire Chain (Hub → Proxy → Agents)
           </button>
           {#if sysStatus.proxies.some((p) => p.update_available) || sysStatus.agents.some((a) => a.update_available)}
             <button
@@ -421,7 +421,7 @@
               disabled={sysBusy || !!sysStatus.active_job}
               class="rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-50 px-3 py-2 text-xs font-semibold text-sky-200"
             >
-              Nur Proxies &amp; Agents
+              Proxies &amp; Agents Only
             </button>
           {/if}
         </div>
@@ -439,20 +439,20 @@
         disabled={sysBusy}
         class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-3.5 py-2 font-semibold text-slate-950"
       >
-        {sysBusy ? 'Speichere...' : 'Speichern & Prüfen'}
+        {sysBusy ? 'Saving...' : 'Save & Check'}
       </button>
       <button
         onclick={checkSystemUpdatesNow}
         disabled={sysChecking || !sysStatus?.config?.github_repo}
         class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 px-3.5 py-2 text-slate-200"
       >
-        {sysChecking ? 'Prüfe GitHub...' : 'Jetzt prüfen'}
+        {sysChecking ? 'Checking GitHub...' : 'Check Now'}
       </button>
     </div>
 
     {#if sysStatus?.config?.last_error}
       <div class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-        Letzter Check-Fehler: {sysStatus.config.last_error}
+        Last check error: {sysStatus.config.last_error}
       </div>
     {/if}
 
@@ -460,10 +460,10 @@
       <div class="rounded-xl border border-slate-800 bg-slate-950 p-3.5 text-xs space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="font-semibold text-white">Neuestes GitHub Release: v{sysStatus.release.version}</span>
+            <span class="font-semibold text-white">Latest GitHub Release: v{sysStatus.release.version}</span>
             <span class="rounded bg-slate-800 px-2 py-0.5 font-mono text-slate-300">{sysStatus.release.tag_name}</span>
             {#if sysStatus.config.last_checked_at}
-              <span class="text-slate-500">geprüft: {sysStatus.config.last_checked_at.slice(0, 19).replace('T', ' ')}</span>
+              <span class="text-slate-500">checked: {sysStatus.config.last_checked_at.slice(0, 19).replace('T', ' ')}</span>
             {/if}
           </div>
           {#if sysStatus.release.html_url}
@@ -473,13 +473,13 @@
               rel="noreferrer"
               class="text-sky-400 hover:text-sky-300 underline"
             >
-              Release auf GitHub öffnen
+              Open Release on GitHub
             </a>
           {/if}
         </div>
         {#if sysStatus.release.body}
           <details class="text-slate-400">
-            <summary class="cursor-pointer text-slate-300 hover:text-white">Release Notes anzeigen</summary>
+            <summary class="cursor-pointer text-slate-300 hover:text-white">Show Release Notes</summary>
             <pre class="mt-2 whitespace-pre-wrap rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 text-[11px] text-slate-300">{sysStatus.release.body}</pre>
           </details>
         {/if}
@@ -504,20 +504,20 @@
           </div>
           <div class="flex items-center gap-2">
             {#if sysStatus.hub.update_available}
-              <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update verfügbar</span>
+              <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update available</span>
               {#if sysStatus.hub.can_self_update}
                 <button
                   onclick={() => triggerSystemUpdate('hub')}
                   disabled={sysBusy || !!sysStatus?.active_job}
                   class="rounded border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 px-2.5 py-1 text-emerald-200"
                 >
-                  Hub updaten
+                  Update Hub
                 </button>
               {/if}
             {:else if sysStatus.hub.latest_version}
-              <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">aktuell</span>
+              <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">up to date</span>
             {:else}
-              <span class="rounded bg-slate-800 px-2 py-0.5 text-slate-400">ungeprüft</span>
+              <span class="rounded bg-slate-800 px-2 py-0.5 text-slate-400">unchecked</span>
             {/if}
           </div>
         </div>
@@ -538,7 +538,7 @@
             </div>
             <div class="flex items-center gap-2">
               {#if px.update_available}
-                <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update verfügbar</span>
+                <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update available</span>
                 <button
                   onclick={() => triggerSystemUpdate('single', px.id)}
                   disabled={sysBusy || !!sysStatus?.active_job || px.status !== 'online'}
@@ -547,9 +547,9 @@
                   Update
                 </button>
               {:else if px.latest_version}
-                <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">aktuell</span>
+                <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">up to date</span>
               {:else}
-                <span class="rounded bg-slate-800 px-2 py-0.5 text-slate-400">ungeprüft</span>
+                <span class="rounded bg-slate-800 px-2 py-0.5 text-slate-400">unchecked</span>
               {/if}
             </div>
           </div>
@@ -574,7 +574,7 @@
             </div>
             <div class="flex items-center gap-2">
               {#if ag.update_available}
-                <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update verfügbar</span>
+                <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update available</span>
                 <button
                   onclick={() => triggerSystemUpdate('single', ag.id)}
                   disabled={sysBusy || !!sysStatus?.active_job || ag.status !== 'online'}
@@ -583,9 +583,9 @@
                   Update
                 </button>
               {:else if ag.latest_version}
-                <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">aktuell</span>
+                <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">up to date</span>
               {:else}
-                <span class="rounded bg-slate-800 px-2 py-0.5 text-slate-400">ungeprüft</span>
+                <span class="rounded bg-slate-800 px-2 py-0.5 text-slate-400">unchecked</span>
               {/if}
             </div>
           </div>
@@ -595,7 +595,7 @@
 
     {#if hubReconnecting}
       <div class="rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-xs text-sky-200">
-        Hub startet neu — warte auf Wiederverbindung und Fortsetzung der Update-Chain...
+        Hub is restarting — waiting to reconnect and resume the update chain...
       </div>
     {/if}
 
@@ -603,7 +603,7 @@
       <div class="rounded-xl border border-slate-800 bg-slate-950 p-3.5 space-y-2 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
-            <strong class="text-white">System-Update-Job → v{displayedJob.target_version}</strong>
+            <strong class="text-white">System Update Job → v{displayedJob.target_version}</strong>
             <span class="rounded px-2 py-0.5 {stepStatusClass(displayedJob.status === 'completed' ? 'updated' : displayedJob.status === 'running' ? 'updating' : displayedJob.status)}">
               {displayedJob.status} (Phase: {displayedJob.current_phase})
             </span>
@@ -625,13 +625,13 @@
     {/if}
   </section>
 
-  <!-- 1. Update-Policies -->
+  <!-- 1. Update Policies -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h2 class="text-base font-semibold text-white">Image-Update-Policies & Digest-Checks</h2>
+        <h2 class="text-base font-semibold text-white">Image Update Policies &amp; Digest Checks</h2>
         <p class="text-xs text-slate-400">
-          Prüft OCI-Registry-Digests per <code>HEAD</code> ohne Layer-Pull. Unterstützt Pre-Update-Backup und automatischen Healthcheck-Rollback.
+          Checks OCI registry digests via <code>HEAD</code> without pulling layers. Supports pre-update backups and automatic healthcheck rollbacks.
         </p>
       </div>
       <button
@@ -639,7 +639,7 @@
         disabled={checking}
         class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-slate-950"
       >
-        {checking ? 'Prüfe Digests...' : 'Alle Stacks prüfen'}
+        {checking ? 'Checking Digests...' : 'Check All Stacks'}
       </button>
     </div>
 
@@ -652,38 +652,38 @@
         {#each stacks as st}<option value={st.id}>{st.name}</option>{/each}
       </select>
       <select bind:value={mode} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-        <option value="off">Aus (off)</option>
-        <option value="notify">Benachrichtigen (notify)</option>
-        <option value="auto">Automatisch (auto)</option>
+        <option value="off">Off (off)</option>
+        <option value="notify">Notify (notify)</option>
+        <option value="auto">Automatic (auto)</option>
       </select>
       <select bind:value={imageDelivery} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-        <option value="agent_pull">Agent pullt direkt (agent_pull)</option>
-        <option value="hub_push">Hub pusht Image (hub_push / Air-Gapped &amp; Proxy)</option>
+        <option value="agent_pull">Agent pulls directly (agent_pull)</option>
+        <option value="hub_push">Hub pushes image (hub_push / Air-Gapped &amp; Proxy)</option>
       </select>
       <select bind:value={tagStrategy} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-        <option value="same_tag">Gleiches Tag (Digest-Check)</option>
+        <option value="same_tag">Same Tag (Digest Check)</option>
         <option value="semver_patch">SemVer Patch</option>
         <option value="semver_minor">SemVer Minor</option>
       </select>
       <input bind:value={scheduleCron} placeholder="0 4 * * *" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
-      <input bind:value={excludeText} placeholder="Ausgenommene Services (z. B. postgres, redis)" class="md:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <input type="number" bind:value={healthTimeout} min="10" placeholder="Health-Timeout (s)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+      <input bind:value={excludeText} placeholder="Excluded services (e.g. postgres, redis)" class="md:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+      <input type="number" bind:value={healthTimeout} min="10" placeholder="Health timeout (s)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
       <button onclick={savePolicy} class="md:col-span-4 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-2 font-semibold text-sky-200">
-        Policy speichern
+        Save Policy
       </button>
     </div>
 
     <div class="flex flex-wrap gap-4 text-xs text-slate-300">
-      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={preUpdateBackup} /> Pre-Update-Backup ausführen</label>
-      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={autoRollback} /> Auto-Rollback bei Healthcheck-Fehler</label>
-      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={allowPrerelease} /> Prereleases erlauben</label>
+      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={preUpdateBackup} /> Run pre-update backup</label>
+      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={autoRollback} /> Auto-rollback on healthcheck failure</label>
+      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={allowPrerelease} /> Allow prereleases</label>
     </div>
   </section>
 
-  <!-- 2. Verfügbare Updates -->
+  <!-- 2. Available Updates -->
   {#if checkResults.length > 0}
     <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
-      <h2 class="text-base font-semibold text-white">Ergebnis des Digest-Checks</h2>
+      <h2 class="text-base font-semibold text-white">Digest Check Results</h2>
       {#each checkResults as cr}
         <div class="rounded-xl border border-slate-800 bg-slate-950 p-3.5 space-y-2 text-xs">
           <div class="flex items-center justify-between">
@@ -693,7 +693,7 @@
                 onclick={() => applyUpdate(cr.stack_name, cr.services.filter((s) => s.update_available).map((s) => s.service_name))}
                 class="rounded bg-emerald-500 hover:bg-emerald-400 px-3 py-1 font-semibold text-slate-950"
               >
-                1-Klick-Update anwenden
+                Apply 1-Click Update
               </button>
             {/if}
           </div>
@@ -705,13 +705,13 @@
               </div>
               <div>
                 {#if svc.skipped}
-                  <span class="rounded bg-slate-800 px-2 py-0.5 text-slate-400">übersprungen ({svc.skip_reason})</span>
+                  <span class="rounded bg-slate-800 px-2 py-0.5 text-slate-400">skipped ({svc.skip_reason})</span>
                 {:else if svc.error}
                   <span class="rounded bg-rose-500/15 px-2 py-0.5 text-rose-300">{svc.error}</span>
                 {:else if svc.update_available}
-                  <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update verfügbar</span>
+                  <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update available</span>
                 {:else}
-                  <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">aktuell</span>
+                  <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">up to date</span>
                 {/if}
               </div>
             </div>
@@ -721,28 +721,28 @@
     </section>
   {/if}
 
-  <!-- 2a. OCI-Registries (Hub-Zugang) -->
+  <!-- 2a. OCI Registries (Hub Access) -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div>
-      <h2 class="text-base font-semibold text-white">OCI-Registries (Hub-Zugang für Image-Checks &amp; Push)</h2>
+      <h2 class="text-base font-semibold text-white">OCI Registries (Hub Access for Image Checks &amp; Push)</h2>
       <p class="text-xs text-slate-400">
-        Zugangsdaten für private/interne Registries werden mit <code>age</code> verschlüsselt im Hub gespeichert und für <code>hub_push</code> verwendet.
+        Credentials for private/internal registries are encrypted with <code>age</code> in the Hub and used for <code>hub_push</code>.
       </p>
     </div>
 
     <div class="grid grid-cols-1 md:grid-cols-5 gap-2.5 text-xs">
-      <input bind:value={regName} placeholder="Name (z. B. harbor-intern)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <input bind:value={regHost} placeholder="Host (z. B. ghcr.io, registry.lan:5000)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <input bind:value={regUser} placeholder="Benutzername (optional)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <input type="password" bind:value={regSecret} placeholder="Passwort / Token (optional)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+      <input bind:value={regName} placeholder="Name (e.g. internal-harbor)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+      <input bind:value={regHost} placeholder="Host (e.g. ghcr.io, registry.lan:5000)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+      <input bind:value={regUser} placeholder="Username (optional)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+      <input type="password" bind:value={regSecret} placeholder="Password / Token (optional)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
       <button onclick={saveRegistry} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-3 py-2 font-semibold text-slate-950">
-        Registry hinzufügen
+        Add Registry
       </button>
     </div>
 
     <div class="flex flex-wrap gap-4 text-xs text-slate-300">
-      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={regPlainHTTP} /> Plain HTTP (ohne TLS)</label>
-      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={regSkipTLS} /> Selbstsignierte TLS-Zertifikate erlauben</label>
+      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={regPlainHTTP} /> Plain HTTP (no TLS)</label>
+      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={regSkipTLS} /> Allow self-signed TLS certificates</label>
     </div>
 
     {#if registries.length > 0}
@@ -753,7 +753,7 @@
               <strong class="text-white">{reg.name}</strong>
               <span class="font-mono text-sky-300">{reg.registry_host}</span>
               {#if reg.username}<span class="text-slate-400">User: {reg.username}</span>{/if}
-              {#if reg.has_secret}<span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">Secret gespeichert</span>{/if}
+              {#if reg.has_secret}<span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">Secret saved</span>{/if}
               {#if reg.plain_http}<span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-200">HTTP</span>{/if}
               {#if reg.insecure_skip_tls}<span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-200">Skip-TLS</span>{/if}
             </div>
@@ -763,13 +763,13 @@
                 disabled={testingRegId === reg.id}
                 class="rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-slate-200 disabled:opacity-50"
               >
-                {testingRegId === reg.id ? 'Teste...' : 'Testen'}
+                {testingRegId === reg.id ? 'Testing...' : 'Test'}
               </button>
               <button
                 onclick={() => deleteRegistry(reg.id)}
                 class="rounded border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 px-2.5 py-1 text-rose-300"
               >
-                Entfernen
+                Remove
               </button>
             </div>
           </div>
@@ -778,13 +778,13 @@
     {/if}
   </section>
 
-  <!-- 2b. Images & Updates pro Agent (Hub-Push) -->
+  <!-- 2b. Images & Updates per Agent (Hub-Push) -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h2 class="text-base font-semibold text-white">Images &amp; Updates pro Agent (Hub-Push)</h2>
+        <h2 class="text-base font-semibold text-white">Images &amp; Updates per Agent (Hub-Push)</h2>
         <p class="text-xs text-slate-400">
-          Prüft vom Hub aus, welche lokalen Images auf deinen Agents veraltet sind, und pusht Updates bei Bedarf auch durch einen Proxy-Agent.
+          Checks from the Hub which local images on your agents are outdated, and pushes updates through a Proxy-Agent if needed.
         </p>
       </div>
       <div class="flex flex-wrap gap-2">
@@ -793,7 +793,7 @@
           disabled={checkingAgentImages || onlineRuntimeAgents.length === 0}
           class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-slate-950"
         >
-          {checkingAgentImages ? 'Prüfe Agent-Images...' : 'Alle Online-Agents prüfen'}
+          {checkingAgentImages ? 'Checking Agent Images...' : 'Check All Online Agents'}
         </button>
       </div>
     </div>
@@ -806,7 +806,7 @@
       </select>
       <input
         bind:value={manualPushRef}
-        placeholder="Image vom Hub pushen (z. B. nginx:alpine)"
+        placeholder="Push image from Hub (e.g. nginx:alpine)"
         class="flex-1 min-w-56 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
       />
       <button
@@ -814,14 +814,14 @@
         disabled={!selectedAgentId || !manualPushRef.trim() || pushingKey !== ''}
         class="rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 px-3.5 py-2 font-semibold text-emerald-200"
       >
-        {pushingKey ? 'Pushe...' : 'Image auf Agent pushen'}
+        {pushingKey ? 'Pushing...' : 'Push Image to Agent'}
       </button>
       <button
         onclick={() => checkAgentImages(selectedAgentId)}
         disabled={!selectedAgentId || checkingAgentImages}
         class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 px-3 py-2 text-slate-200"
       >
-        Nur diesen Agent prüfen
+        Check This Agent Only
       </button>
     </div>
 
@@ -843,13 +843,13 @@
                 disabled={pushingKey !== ''}
                 class="rounded bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 px-3 py-1 font-semibold text-slate-950"
               >
-                Alle veralteten pushen ({outdated.length})
+                Push All Outdated ({outdated.length})
               </button>
             {/if}
           </div>
 
           {#if agentImageResults[ag.id].length === 0}
-            <div class="text-slate-400">Keine getaggten Images auf diesem Agent gefunden.</div>
+            <div class="text-slate-400">No tagged images found on this agent.</div>
           {:else}
             {#each agentImageResults[ag.id] as img}
               <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-900 pt-1.5">
@@ -861,16 +861,16 @@
                   {#if img.error}
                     <span class="rounded bg-rose-500/15 px-2 py-0.5 text-rose-300">{img.error}</span>
                   {:else if img.update_available}
-                    <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update verfügbar</span>
+                    <span class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200">Update available</span>
                     <button
                       onclick={() => pushImagesToAgent(ag.id, [img.repo_tag])}
                       disabled={pushingKey !== ''}
                       class="rounded border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 px-2.5 py-0.5 text-emerald-200"
                     >
-                      Jetzt pushen
+                      Push Now
                     </button>
                   {:else}
-                    <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">aktuell</span>
+                    <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">up to date</span>
                   {/if}
                 </div>
               </div>
@@ -881,11 +881,11 @@
     {/each}
   </section>
 
-  <!-- 3. Update- & Rollback-Historie -->
+  <!-- 3. Update & Rollback History -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
-    <h2 class="text-base font-semibold text-white">Update- & Rollback-Historie</h2>
+    <h2 class="text-base font-semibold text-white">Update &amp; Rollback History</h2>
     {#if events.length === 0}
-      <div class="text-xs text-slate-400">Noch keine Update-Ereignisse vorhanden.</div>
+      <div class="text-xs text-slate-400">No update events yet.</div>
     {:else}
       <div class="space-y-1.5 max-h-72 overflow-y-auto">
         {#each events as ev}
