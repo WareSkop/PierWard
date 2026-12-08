@@ -5,7 +5,7 @@ ISCC ?= iscc
 PATH_WITH_LOCAL := /home/ingo/.local/bin:$(PATH)
 IMAGE_PREFIX ?= ghcr.io/wareskop
 IMAGE_TAG ?= latest
-PLATFORMS ?= linux/amd64,linux/arm64
+PLATFORMS ?= linux/amd64,linux/arm64,linux/arm/v7
 VERSION ?= $(shell cat VERSION)
 GO_BUILD_FLAGS := -trimpath -ldflags="-s -w -X pierward/internal/version.Version=$(VERSION)"
 

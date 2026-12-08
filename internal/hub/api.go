@@ -602,8 +602,18 @@ func (s *Server) handleCreateEnrollToken(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		AgentName string `json:"agent_name"`
 		ProxyURL  string `json:"proxy_url"`
+		Platform  string `json:"platform"`
 	}
 	_ = decodeJSON(r, &req)
+	platform := strings.ToLower(strings.TrimSpace(req.Platform))
+	switch platform {
+	case "", "auto":
+		platform = ""
+	case "linux/amd64", "linux/arm64", "linux/arm/v7":
+	default:
+		writeError(w, http.StatusBadRequest, "INVALID_PLATFORM", "Supported platforms: auto, linux/amd64, linux/arm64, linux/arm/v7", nil)
+		return
+	}
 	agentID := "agent-" + uuid.NewString()[:8]
 	agentName := strings.TrimSpace(req.AgentName)
 	if agentName == "" {
@@ -633,9 +643,16 @@ func (s *Server) handleCreateEnrollToken(w http.ResponseWriter, r *http.Request)
 		agentImage = defaultAgentImage
 	}
 
+	dockerPlatformFlag := ""
+	composePlatformLine := ""
+	if platform != "" {
+		dockerPlatformFlag = fmt.Sprintf("  --platform %s \\\n", platform)
+		composePlatformLine = fmt.Sprintf("    platform: %s\n", platform)
+	}
+
 	dockerCmd := fmt.Sprintf(
-		"docker run -d \\\n  --name pierward-agent \\\n  --restart unless-stopped \\\n  --network host \\\n  -v /var/run/docker.sock:/var/run/docker.sock \\\n  -v pierward_agent_data:/data \\\n  -v /opt/pierward/stacks:/opt/pierward/stacks \\\n  -e PIERWARD_HUB_URL=%q \\\n  -e PIERWARD_AGENT_ID=%q \\\n  -e PIERWARD_AGENT_NAME=%q \\\n  -e PIERWARD_ENROLL_TOKEN=%q \\\n  %s",
-		hubWS, agentID, agentName, rawTok, agentImage,
+		"docker run -d \\\n  --name pierward-agent \\\n  --restart unless-stopped \\\n%s  --network host \\\n  -v /var/run/docker.sock:/var/run/docker.sock \\\n  -v pierward_agent_data:/data \\\n  -v /opt/pierward/stacks:/opt/pierward/stacks \\\n  -e PIERWARD_HUB_URL=%q \\\n  -e PIERWARD_AGENT_ID=%q \\\n  -e PIERWARD_AGENT_NAME=%q \\\n  -e PIERWARD_ENROLL_TOKEN=%q \\\n  %s",
+		dockerPlatformFlag, hubWS, agentID, agentName, rawTok, agentImage,
 	)
 
 	proxyBase := strings.TrimRight(strings.TrimSpace(req.ProxyURL), "/")
@@ -661,14 +678,14 @@ func (s *Server) handleCreateEnrollToken(w http.ResponseWriter, r *http.Request)
 	}
 	proxyAgentImg := proxyHost + "/pierward-agent:latest"
 	proxyDockerCmd := fmt.Sprintf(
-		"docker run -d \\\n  --name pierward-agent \\\n  --restart unless-stopped \\\n  --network host \\\n  -v /var/run/docker.sock:/var/run/docker.sock \\\n  -v pierward_agent_data:/data \\\n  -v /opt/pierward/stacks:/opt/pierward/stacks \\\n  -e PIERWARD_HUB_URL=%q \\\n  -e PIERWARD_AGENT_ID=%q \\\n  -e PIERWARD_AGENT_NAME=%q \\\n  -e PIERWARD_ENROLL_TOKEN=%q \\\n  %s",
-		proxyAgentWS, agentID, agentName, rawTok, proxyAgentImg,
+		"docker run -d \\\n  --name pierward-agent \\\n  --restart unless-stopped \\\n%s  --network host \\\n  -v /var/run/docker.sock:/var/run/docker.sock \\\n  -v pierward_agent_data:/data \\\n  -v /opt/pierward/stacks:/opt/pierward/stacks \\\n  -e PIERWARD_HUB_URL=%q \\\n  -e PIERWARD_AGENT_ID=%q \\\n  -e PIERWARD_AGENT_NAME=%q \\\n  -e PIERWARD_ENROLL_TOKEN=%q \\\n  %s",
+		dockerPlatformFlag, proxyAgentWS, agentID, agentName, rawTok, proxyAgentImg,
 	)
 
 	composeYAML := fmt.Sprintf(`services:
   pierward-agent:
     image: %s
-    container_name: pierward-agent
+%s    container_name: pierward-agent
     restart: unless-stopped
     network_mode: host
     environment:
@@ -686,7 +703,7 @@ func (s *Server) handleCreateEnrollToken(w http.ResponseWriter, r *http.Request)
       - /sys:/host/sys:ro
 
 volumes:
-  pierward_agent_data:`, agentImage, hubWS, agentID, agentName, rawTok)
+  pierward_agent_data:`, agentImage, composePlatformLine, hubWS, agentID, agentName, rawTok)
 
 	binaryCmd := fmt.Sprintf(`pierward-agent --hub-url %s --agent-id %s --agent-name %q --token %s`, hubWS, agentID, agentName, rawTok)
 	proxyWS := strings.TrimSuffix(hubWS, "/api/v1/agent/ws") + "/api/v1/proxy/ws"
@@ -695,6 +712,7 @@ volumes:
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"agent_id":             agentID,
 		"agent_name":           agentName,
+		"platform":             platform,
 		"token":                rawTok,
 		"expires_at":           expires.Format(time.RFC3339),
 		"command":              dockerCmd,

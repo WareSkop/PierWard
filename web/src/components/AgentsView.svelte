@@ -20,6 +20,7 @@
 
   let newAgentName = $state('');
   let enrollProxyUrl = $state('');
+  let enrollPlatform = $state('');
   let enrollMode = $state<EnrollMode>('docker');
   let enrollDocker = $state('');
   let enrollViaProxy = $state('');
@@ -75,7 +76,7 @@
     error = '';
     copied = false;
     try {
-      const res = await api.createEnrollToken(newAgentName.trim() || 'remote-node', enrollProxyUrl.trim());
+      const res = await api.createEnrollToken(newAgentName.trim() || 'remote-node', enrollProxyUrl.trim(), enrollPlatform);
       enrollDocker = res.docker_command || res.command;
       enrollViaProxy = res.proxy_docker_command || '';
       enrollCompose = res.compose_yaml || '';
@@ -259,6 +260,16 @@
         placeholder="Optional: Proxy URL (e.g. http://192.168.10.5:8443)"
         class="flex-1 min-w-56 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 font-mono"
       />
+      <select
+        bind:value={enrollPlatform}
+        aria-label="Target Platform"
+        class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+      >
+        <option value="">Platform: Auto (Host Default)</option>
+        <option value="linux/amd64">linux/amd64 (x86_64)</option>
+        <option value="linux/arm64">linux/arm64 (ARM64 / aarch64)</option>
+        <option value="linux/arm/v7">linux/arm/v7 (ARM 32-bit)</option>
+      </select>
       <button onclick={generateEnroll} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-semibold text-slate-950">
         Generate Enrollment Command
       </button>

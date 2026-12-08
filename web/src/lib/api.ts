@@ -553,10 +553,11 @@ export const api = {
   me: () => req<{ user: User }>('/api/v1/auth/me'),
 
   listAgents: () => req<{ agents: Agent[] }>('/api/v1/agents'),
-  createEnrollToken: (agent_name: string, proxy_url = '') =>
+  createEnrollToken: (agent_name: string, proxy_url = '', platform = '') =>
     req<{
       agent_id: string;
       agent_name: string;
+      platform?: string;
       token: string;
       expires_at: string;
       command: string;
@@ -565,7 +566,7 @@ export const api = {
       compose_yaml?: string;
       binary_command?: string;
       proxy_command?: string;
-    }>('/api/v1/agents/enroll-token', { method: 'POST', body: JSON.stringify({ agent_name, proxy_url }) }),
+    }>('/api/v1/agents/enroll-token', { method: 'POST', body: JSON.stringify({ agent_name, proxy_url, platform }) }),
   selfUpdateAgent: (agentId: string, payload: { target_version?: string; image_ref?: string } = {}) =>
     req<{ result: { agent_id: string; deploy_mode: string; status: string; message?: string } }>(
       `/api/v1/agents/${encodeURIComponent(agentId)}/self-update`,
