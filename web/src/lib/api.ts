@@ -7,6 +7,9 @@ export interface User {
 export interface Agent {
   id: string;
   name: string;
+  description?: string;
+  hostname?: string;
+  ip_address?: string;
   status: string;
   os: string;
   arch: string;
@@ -553,6 +556,11 @@ export const api = {
   me: () => req<{ user: User }>('/api/v1/auth/me'),
 
   listAgents: () => req<{ agents: Agent[] }>('/api/v1/agents'),
+  updateAgent: (agentId: string, payload: { name?: string; description?: string }) =>
+    req<{ agent: Agent }>(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   createEnrollToken: (agent_name: string, proxy_url = '', platform = '') =>
     req<{
       agent_id: string;

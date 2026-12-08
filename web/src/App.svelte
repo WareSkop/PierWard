@@ -20,7 +20,7 @@
   let loading = $state(true);
   let setupRequired = $state(false);
   let user = $state<User | null>(null);
-  let version = $state('0.4.0');
+  let version = $state('0.4.1');
 
   let view = $state<'stacks' | 'agents' | 'networks' | 'backups' | 'updates' | 'observability' | 'git'>('stacks');
   let agents = $state<Agent[]>([]);
@@ -168,7 +168,7 @@
 
     <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
       {#if view === 'stacks'}
-        <StacksView {agents} {networks} />
+        <StacksView {agents} {networks} onAgentsChanged={refreshShared} />
       {:else if view === 'agents'}
         <AgentsView {agents} onChanged={refreshShared} />
       {:else if view === 'networks'}

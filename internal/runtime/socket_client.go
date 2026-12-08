@@ -86,6 +86,16 @@ func (c *SocketClient) Version(ctx context.Context) (engineVersionResp, error) {
 	return res, err
 }
 
+type engineInfoResp struct {
+	Name string `json:"Name"`
+}
+
+func (c *SocketClient) Info(ctx context.Context) (engineInfoResp, error) {
+	var res engineInfoResp
+	err := c.doJSON(ctx, http.MethodGet, "/info", nil, &res)
+	return res, err
+}
+
 type engineContainer struct {
 	ID     string            `json:"Id"`
 	Names  []string          `json:"Names"`

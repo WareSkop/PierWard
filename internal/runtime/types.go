@@ -23,6 +23,7 @@ const (
 type RuntimeInfo struct {
 	Kind            RuntimeKind `json:"kind"`
 	Version         string      `json:"version"`
+	Hostname        string      `json:"hostname,omitempty"`
 	SocketPath      string      `json:"socket_path"`
 	Rootless        bool        `json:"rootless"`
 	ComposeProvider string      `json:"compose_provider"`

@@ -63,6 +63,9 @@ func (a *LocalAdapter) Info(ctx context.Context) (RuntimeInfo, error) {
 	if v, err := a.client.Version(ctx); err == nil {
 		info.Version = v.Version
 	}
+	if ei, err := a.client.Info(ctx); err == nil {
+		info.Hostname = strings.TrimSpace(ei.Name)
+	}
 	return info, nil
 }
 

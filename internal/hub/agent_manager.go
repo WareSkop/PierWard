@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -94,9 +95,32 @@ func (m *AgentManager) Broadcast(event string, data any) {
 	}
 }
 
+func selectCommunicationIP(remoteIP, reportedIP string) string {
+	rIP := net.ParseIP(strings.TrimSpace(remoteIP))
+	repIP := net.ParseIP(strings.TrimSpace(reportedIP))
+	if rIP != nil && !rIP.IsLoopback() && !rIP.IsUnspecified() {
+		return rIP.String()
+	}
+	if repIP != nil && !repIP.IsLoopback() && !repIP.IsUnspecified() {
+		return repIP.String()
+	}
+	if rIP != nil {
+		return rIP.String()
+	}
+	if repIP != nil {
+		return repIP.String()
+	}
+	return ""
+}
+
 // AttachTransport registers an Agent transport (WebSocket or in-memory PipeTransport) and runs its message loop.
 // If issuedToken is non-empty, it is delivered to the Agent in agent.welcome.
 func (m *AgentManager) AttachTransport(ctx context.Context, agentID, initialName, issuedToken string, tr protocol.Transport) error {
+	return m.AttachTransportWithRemoteIP(ctx, agentID, initialName, issuedToken, "", tr)
+}
+
+// AttachTransportWithRemoteIP registers an Agent transport with the observed peer IP of the Hub/Proxy connection.
+func (m *AgentManager) AttachTransportWithRemoteIP(ctx context.Context, agentID, initialName, issuedToken, remoteIP string, tr protocol.Transport) error {
 	disp := protocol.NewDispatcher("hub", tr)
 	ca := &ConnectedAgent{
 		ID:         agentID,
@@ -128,6 +152,8 @@ func (m *AgentManager) AttachTransport(ctx context.Context, agentID, initialName
 		_ = m.store.UpsertAgent(hCtx, AgentRecord{
 			ID:           agentID,
 			Name:         name,
+			Hostname:     strings.TrimSpace(hello.Hostname),
+			IPAddress:    selectCommunicationIP(remoteIP, hello.IPAddress),
 			Status:       "online",
 			OS:           hello.OS,
 			Arch:         hello.Arch,
@@ -209,6 +235,11 @@ type ProxyAuthFunc func(ctx context.Context, agentID, rawToken string) (resolved
 // AttachProxyTransport manages a Proxy-Agent connection and bridges each connected downstream agent
 // over an isolated in-memory PipePair into AttachTransport so all RPCs and streams work identically.
 func (m *AgentManager) AttachProxyTransport(ctx context.Context, proxyID, proxyName string, tr protocol.Transport, authFn ProxyAuthFunc) error {
+	return m.AttachProxyTransportWithRemoteIP(ctx, proxyID, proxyName, "", tr, authFn)
+}
+
+// AttachProxyTransportWithRemoteIP manages a Proxy-Agent connection with the observed peer IP.
+func (m *AgentManager) AttachProxyTransportWithRemoteIP(ctx context.Context, proxyID, proxyName, remoteIP string, tr protocol.Transport, authFn ProxyAuthFunc) error {
 	if tr == nil {
 		return fmt.Errorf("proxy transport is nil")
 	}
@@ -311,6 +342,7 @@ func (m *AgentManager) AttachProxyTransport(ctx context.Context, proxyID, proxyN
 	_ = m.store.UpsertAgent(ctx, AgentRecord{
 		ID:           proxyID,
 		Name:         proxyName,
+		IPAddress:    selectCommunicationIP(remoteIP, ""),
 		Status:       "online",
 		RuntimeType:  "proxy",
 		LastSeenAt:   time.Now().UTC().Format(time.RFC3339),
@@ -335,6 +367,8 @@ func (m *AgentManager) AttachProxyTransport(ctx context.Context, proxyID, proxyN
 				_ = m.store.UpsertAgent(ctx, AgentRecord{
 					ID:          proxyID,
 					Name:        name,
+					Hostname:    strings.TrimSpace(reg.Hostname),
+					IPAddress:   selectCommunicationIP(remoteIP, reg.IPAddress),
 					Status:      "online",
 					OS:          reg.OS,
 					Arch:        reg.Arch,
@@ -396,7 +430,7 @@ func (m *AgentManager) AttachProxyTransport(ctx context.Context, proxyID, proxyN
 			bridgedMu.Unlock()
 
 			logging.SafeGo(slog.Default(), "proxy-bridge-attach-"+resolvedID, func() {
-				_ = m.AttachTransport(aCtx, resolvedID, initialName, issuedToken, hubSide)
+				_ = m.AttachTransportWithRemoteIP(aCtx, resolvedID, initialName, issuedToken, st.RemoteIP, hubSide)
 				_ = proxySide.Close()
 			})
 

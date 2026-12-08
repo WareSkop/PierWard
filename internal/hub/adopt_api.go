@@ -74,7 +74,25 @@ func isSelfContainer(c runtime.ContainerInfo, ag AgentRecord) bool {
 		}
 	}
 	lowerName := strings.ToLower(strings.TrimSpace(c.Name))
-	return lowerName == "pierward-agent" || lowerName == "pierward-hub"
+	if lowerName == "pierward-agent" || lowerName == "pierward-hub" || lowerName == "pierward-proxy" ||
+		strings.HasPrefix(lowerName, "pierward-agent-") || strings.HasPrefix(lowerName, "pierward-agent_") ||
+		strings.HasPrefix(lowerName, "pierward-proxy-") || strings.HasPrefix(lowerName, "pierward-proxy_") {
+		return true
+	}
+	lowerImg := strings.ToLower(strings.TrimSpace(c.Image))
+	imgBase := lowerImg
+	if idx := strings.LastIndex(imgBase, "@"); idx >= 0 {
+		imgBase = imgBase[:idx]
+	}
+	if idx := strings.LastIndex(imgBase, ":"); idx >= 0 {
+		if !strings.Contains(imgBase[idx:], "/") {
+			imgBase = imgBase[:idx]
+		}
+	}
+	if idx := strings.LastIndex(imgBase, "/"); idx >= 0 {
+		imgBase = imgBase[idx+1:]
+	}
+	return imgBase == "pierward-agent" || imgBase == "pierward-hub" || imgBase == "pierward-proxy"
 }
 
 func (s *Server) handleListUnmanagedContainers(w http.ResponseWriter, r *http.Request) {

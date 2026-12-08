@@ -42,10 +42,10 @@ This document defines the HTTP and WebSocket interfaces between the embedded Sve
 ### 2.2 Agents
 | Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/v1/agents` | List all agents (status, runtime, arch, `proxy_agent_id`, capabilities) |
+| `GET` | `/api/v1/agents` | List all agents (status, `description`, `hostname`, `ip_address`, runtime, arch, `proxy_agent_id`, capabilities) |
 | `POST` | `/api/v1/agents/enroll-token` | Generate time-limited enrollment token + snippets (`agent_name`, optional `proxy_url`, optional `platform`: `""`\|`"auto"`\|`"linux/amd64"`\|`"linux/arm64"`\|`"linux/arm/v7"`; returns `docker_command`, `compose_yaml`, `binary_command`, `proxy_command`, optional `proxy_docker_command` when `proxy_url` is set) |
-| `GET` | `/api/v1/agents/{id}` | Agent details incl. capabilities & used host ports |
-| `PATCH` | `/api/v1/agents/{id}` | Update name or proxy assignment |
+| `GET` | `/api/v1/agents/{id}` | Agent details incl. `description`, `hostname`, `ip_address`, capabilities & used host ports |
+| `PATCH` | `/api/v1/agents/{id}` | Update agent `name` and/or `description` |
 | `POST` | `/api/v1/agents/{id}/self-update` | Trigger Agent or Proxy self-update ([Deployment & Self-Update](../deployment.md)) |
 | `DELETE` | `/api/v1/agents/{id}` | Deregister agent |
 

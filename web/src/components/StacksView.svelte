@@ -1,21 +1,57 @@
 <script lang="ts">
-  import { api, type Agent, type ContainerInfo, type ContainerMinuteBucket, type ContainerStats, type NetworkRecord, type Stack, type StackWeblink, type UnmanagedContainer } from '../lib/api';
+  import {
+    api,
+    type Agent,
+    type ContainerInfo,
+    type ContainerMinuteBucket,
+    type ContainerStats,
+    type NetworkRecord,
+    type Stack,
+    type StackWeblink,
+    type SystemComponentStatus,
+    type SystemUpdatesStatus,
+    type UnmanagedContainer,
+  } from '../lib/api';
   import NewStackModal from './NewStackModal.svelte';
   import AdoptContainerModal from './AdoptContainerModal.svelte';
   import MetricMiniChart from './MetricMiniChart.svelte';
+  import AgentDetailCard from './AgentDetailCard.svelte';
 
   interface Props {
     agents: Agent[];
     networks: NetworkRecord[];
+    onAgentsChanged?: () => void | Promise<void>;
   }
 
-  let { agents, networks }: Props = $props();
+  let { agents, networks, onAgentsChanged }: Props = $props();
 
   let stacks = $state<Stack[]>([]);
   let selected = $state<Stack | null>(null);
+  let selectedAgentId = $state<string | null>(null);
   let unmanaged = $state<UnmanagedContainer[]>([]);
+  let showAgentContainers = $state(false);
   let selectedExternalKey = $state<string | null>(null);
   let adoptTarget = $state<{ agentId: string; agentName: string; containers: UnmanagedContainer[]; initialStackName: string } | null>(null);
+  let sysStatus = $state<SystemUpdatesStatus | null>(null);
+
+  const selectedAgent = $derived(
+    selectedAgentId ? agents.find((a) => a.id === selectedAgentId) ?? null : null,
+  );
+
+  const componentUpdatesById = $derived.by(() => {
+    const map: Record<string, SystemComponentStatus> = {};
+    for (const p of sysStatus?.proxies ?? []) map[p.id] = p;
+    for (const a of sysStatus?.agents ?? []) map[a.id] = a;
+    return map;
+  });
+
+  async function loadSystemUpdateStatus() {
+    try {
+      sysStatus = await api.systemUpdatesStatus();
+    } catch {
+      // optional
+    }
+  }
 
   // Sidebar view mode, filter & sorting
   let viewMode = $state<'list' | 'by_agent'>('list');
@@ -111,9 +147,18 @@
     containers: UnmanagedContainer[];
   }
 
+  const hiddenAgentContainerCount = $derived(
+    unmanaged.filter((c) => c.is_pierward_self).length,
+  );
+
+  const visibleUnmanagedCount = $derived(
+    showAgentContainers ? unmanaged.length : unmanaged.length - hiddenAgentContainerCount,
+  );
+
   const externalGroups = $derived.by(() => {
     const map = new Map<string, ExternalGroup>();
     for (const c of unmanaged) {
+      if (!showAgentContainers && c.is_pierward_self) continue;
       const proj = c.compose_project || '';
       const key = proj ? `${c.agent_id}::proj::${proj}` : `${c.agent_id}::cid::${c.id}`;
       let grp = map.get(key);
@@ -211,6 +256,9 @@
   interface AgentStackGroup {
     agentId: string;
     agentName: string;
+    hostname: string;
+    ipAddress: string;
+    description: string;
     status: string;
     runtime: string;
     arch: string;
@@ -226,6 +274,9 @@
       map.set(ag.id, {
         agentId: ag.id,
         agentName: ag.name || ag.id,
+        hostname: ag.hostname || '',
+        ipAddress: ag.ip_address || '',
+        description: ag.description || '',
         status: ag.status,
         runtime: ag.runtime_type || '-',
         arch: ag.os && ag.arch ? `${ag.os}/${ag.arch}` : ag.arch || '',
@@ -239,6 +290,9 @@
         grp = {
           agentId: st.agent_id,
           agentName: st.agent_name || st.agent_id,
+          hostname: '',
+          ipAddress: '',
+          description: '',
           status: 'unknown',
           runtime: '-',
           arch: '',
@@ -255,7 +309,10 @@
         (g) =>
           g.stacks.length > 0 ||
           g.agentName.toLowerCase().includes(q) ||
-          g.agentId.toLowerCase().includes(q),
+          g.agentId.toLowerCase().includes(q) ||
+          g.hostname.toLowerCase().includes(q) ||
+          g.ipAddress.toLowerCase().includes(q) ||
+          g.description.toLowerCase().includes(q),
       );
     }
 
@@ -284,13 +341,22 @@
       } else {
         selected = null;
       }
-    } else if (!selectedExternalKey && stacks.length > 0) {
+    } else if (!selectedExternalKey && !selectedAgentId && stacks.length > 0) {
       await selectStack(stacks[0].id);
     }
   }
 
+  function selectAgent(agentId: string) {
+    selected = null;
+    selectedExternalKey = null;
+    selectedAgentId = agentId;
+    error = '';
+    feedback = '';
+  }
+
   function selectExternalGroup(key: string) {
     selected = null;
+    selectedAgentId = null;
     selectedExternalKey = key;
     error = '';
     feedback = '';
@@ -311,6 +377,7 @@
 
   async function selectStack(id: string) {
     selectedExternalKey = null;
+    selectedAgentId = null;
     error = '';
     try {
       const res = await api.getStack(id);
@@ -330,6 +397,7 @@
 
   $effect(() => {
     reload();
+    loadSystemUpdateStatus();
     const timer = setInterval(() => {
       if (selected && !busy && !actionRunning) {
         api.getStack(selected.id).then((res) => {
@@ -818,30 +886,42 @@
         <div class="space-y-2.5">
           {#each agentGroups as grp}
             {@const isCollapsed = Boolean(collapsedAgents[grp.agentId])}
-            <div class="rounded-xl border border-slate-800 bg-slate-900/50 overflow-hidden">
-              <button
-                type="button"
-                onclick={() => toggleAgentCollapse(grp.agentId)}
-                class="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-slate-800/50 transition"
-              >
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="text-xs text-slate-400">{isCollapsed ? '▸' : '▾'}</span>
-                    <span class="font-semibold text-sm text-white truncate">{grp.agentName}</span>
-                    <span class="rounded-full border px-1.5 py-0.5 text-[10px] {grp.status === 'online'
-                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                      : 'border-slate-700 bg-slate-800 text-slate-400'}">
-                      {grp.status}
-                    </span>
+            {@const isSelectedAgent = selectedAgentId === grp.agentId}
+            <div class="rounded-xl border bg-slate-900/50 overflow-hidden transition {isSelectedAgent ? 'border-sky-500/60 bg-slate-900' : 'border-slate-800'}">
+              <div class="flex items-center gap-1 px-2 py-2 hover:bg-slate-800/50 transition">
+                <button
+                  type="button"
+                  onclick={() => toggleAgentCollapse(grp.agentId)}
+                  aria-label={isCollapsed ? 'Expand agent stacks' : 'Collapse agent stacks'}
+                  class="rounded px-1.5 py-1 text-xs text-slate-400 hover:text-white hover:bg-slate-800 shrink-0"
+                >
+                  {isCollapsed ? '▸' : '▾'}
+                </button>
+                <button
+                  type="button"
+                  onclick={() => selectAgent(grp.agentId)}
+                  class="flex-1 min-w-0 flex items-center justify-between gap-2 px-1.5 py-0.5 text-left"
+                >
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="font-semibold text-sm text-white truncate">{grp.agentName}</span>
+                      <span class="rounded-full border px-1.5 py-0.5 text-[10px] shrink-0 {grp.status === 'online'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-slate-700 bg-slate-800 text-slate-400'}">
+                        {grp.status}
+                      </span>
+                    </div>
+                    {#if grp.hostname || grp.ipAddress || grp.runtime !== '-' || grp.arch}
+                      <div class="text-[10px] text-slate-500 truncate">
+                        {[grp.hostname, grp.ipAddress, grp.runtime !== '-' ? grp.runtime : '', grp.arch].filter(Boolean).join(' · ')}
+                      </div>
+                    {/if}
                   </div>
-                  {#if grp.runtime !== '-' || grp.arch}
-                    <div class="text-[10px] text-slate-500 pl-4">{grp.runtime}{grp.arch ? ` · ${grp.arch}` : ''}</div>
-                  {/if}
-                </div>
-                <span class="rounded-full bg-slate-800 border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 shrink-0">
-                  {grp.stacks.length} {grp.stacks.length === 1 ? 'stack' : 'stacks'}
-                </span>
-              </button>
+                  <span class="rounded-full bg-slate-800 border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 shrink-0">
+                    {grp.stacks.length} {grp.stacks.length === 1 ? 'stack' : 'stacks'}
+                  </span>
+                </button>
+              </div>
 
               {#if !isCollapsed}
                 <div class="border-t border-slate-800/80 p-2 space-y-1.5 bg-slate-950/40">
@@ -873,7 +953,7 @@
     <div class="pt-3 border-t border-slate-800/80 space-y-2">
       <div class="flex items-center justify-between">
         <h2 class="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-          External Containers ({filteredExternalCount}{filteredExternalCount !== unmanaged.length ? ` / ${unmanaged.length}` : ''})
+          External Containers ({filteredExternalCount}{filteredExternalCount !== visibleUnmanagedCount ? ` / ${visibleUnmanagedCount}` : ''})
         </h2>
         <button
           onclick={() => reload()}
@@ -883,6 +963,16 @@
           ↻ Refresh
         </button>
       </div>
+      <label class="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          bind:checked={showAgentContainers}
+          class="rounded border-slate-700 bg-slate-950 text-sky-500 focus:ring-0"
+        />
+        <span>
+          Show agent containers{hiddenAgentContainerCount > 0 ? ` (${hiddenAgentContainerCount})` : ''}
+        </span>
+      </label>
       {#if filteredExternalGroups.length === 0}
         <div class="rounded-xl border border-dashed border-slate-800/80 p-4 text-center text-[11px] text-slate-500">
           {externalGroups.length === 0 ? 'No unmanaged containers found on connected agents.' : 'No matching external containers found.'}
@@ -1272,6 +1362,24 @@
           </div>
         {/if}
       </div>
+    {:else if selectedAgent}
+      <AgentDetailCard
+        agent={selectedAgent}
+        componentUpdate={componentUpdatesById[selectedAgent.id]}
+        hasGithubRepo={Boolean(sysStatus?.config?.github_repo)}
+        onChanged={async () => {
+          await onAgentsChanged?.();
+          await reload();
+        }}
+        onDeleted={async (id) => {
+          if (selectedAgentId === id) {
+            selectedAgentId = null;
+          }
+          await onAgentsChanged?.();
+          await reload();
+        }}
+        onSystemUpdateTriggered={loadSystemUpdateStatus}
+      />
     {:else if selectedExternal}
       <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-3">

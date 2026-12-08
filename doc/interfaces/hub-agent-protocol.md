@@ -26,6 +26,8 @@ Immediately after connecting, the Agent sends `agent.hello` with its capabilitie
   "agent_version": "0.2.3",
   "deploy_mode": "container",
   "container_id": "a1b2c3d4e5f6",
+  "hostname": "homeserver-01.lan",
+  "ip_address": "192.168.10.20",
   "os": "linux",
   "arch": "amd64",
   "runtime": "podman",
@@ -36,6 +38,8 @@ Immediately after connecting, the Agent sends `agent.hello` with its capabilitie
   "stacks_dir": "/home/podman/.local/share/pierward/stacks"
 }
 ```
+- `hostname`: Host node name (from the container runtime engine `/info` or OS hostname).
+- `ip_address`: Optional fallback outbound/hub-communication IP; the Hub prefers the observed non-loopback peer IP of the WebSocket connection so Docker bridge IPs are never reported.
 
 ### Reconnect Behavior
 - Exponential backoff with jitter: starts at `1s`, doubles up to `60s`, ±20% jitter.
@@ -87,8 +91,8 @@ type Envelope struct {
 | `agent.hello` | Agent → Hub | Capabilities, runtime info, host metadata after connect |
 | `agent.welcome` | Hub → Agent | Confirmation, assigned token (if enrolled) and heartbeat interval |
 | `agent.heartbeat` | Bidirectional | Keepalive including timestamp & offline buffer usage |
-| `proxy.register` | Proxy → Hub | Proxy-Agent registers as relay |
-| `proxy.agent_status` | Proxy → Hub | Proxy reports connect/disconnect of a downstream agent |
+| `proxy.register` | Proxy → Hub | Proxy-Agent registers as relay (incl. `hostname`, `ip_address`) |
+| `proxy.agent_status` | Proxy → Hub | Proxy reports connect/disconnect of a downstream agent (incl. `remote_ip` on connect) |
 | `proxy.route_error` | Proxy ↔ Hub | Target agent unreachable, unauthorized, or `hop_count` exceeded |
 
 ### 3.2 RPC Request / Response (`<action>` & `<action>.result`)

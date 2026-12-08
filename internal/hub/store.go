@@ -54,6 +54,18 @@ func OpenStore(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate update_policies.image_delivery: %w", err)
 	}
+	if err := ensureColumn(db, "agents", "description", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate agents.description: %w", err)
+	}
+	if err := ensureColumn(db, "agents", "hostname", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate agents.hostname: %w", err)
+	}
+	if err := ensureColumn(db, "agents", "ip_address", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate agents.ip_address: %w", err)
+	}
 	return &Store{db: db}, nil
 }
 
@@ -161,6 +173,9 @@ func (s *Store) DeleteSession(ctx context.Context, tokenHash string) error {
 type AgentRecord struct {
 	ID           string         `json:"id"`
 	Name         string         `json:"name"`
+	Description  string         `json:"description"`
+	Hostname     string         `json:"hostname"`
+	IPAddress    string         `json:"ip_address"`
 	Status       string         `json:"status"`
 	OS           string         `json:"os"`
 	Arch         string         `json:"arch"`
@@ -179,10 +194,13 @@ func (s *Store) UpsertAgent(ctx context.Context, a AgentRecord) error {
 		rootlessInt = 1
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO agents (id, name, status, os, arch, runtime_type, rootless, proxy_agent_id, token_hash, last_seen_at, capabilities_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO agents (id, name, description, hostname, ip_address, status, os, arch, runtime_type, rootless, proxy_agent_id, token_hash, last_seen_at, capabilities_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
-			name = COALESCE(NULLIF(excluded.name, ''), agents.name),
+			name = CASE WHEN agents.name = '' OR agents.name = agents.id THEN COALESCE(NULLIF(excluded.name, ''), agents.name) ELSE agents.name END,
+			description = CASE WHEN agents.description = '' THEN excluded.description ELSE agents.description END,
+			hostname = COALESCE(NULLIF(excluded.hostname, ''), agents.hostname),
+			ip_address = COALESCE(NULLIF(excluded.ip_address, ''), agents.ip_address),
 			status = excluded.status,
 			os = excluded.os,
 			arch = excluded.arch,
@@ -192,7 +210,7 @@ func (s *Store) UpsertAgent(ctx context.Context, a AgentRecord) error {
 			capabilities_json = excluded.capabilities_json,
 			proxy_agent_id = COALESCE(NULLIF(excluded.proxy_agent_id, ''), agents.proxy_agent_id),
 			token_hash = COALESCE(NULLIF(excluded.token_hash, ''), agents.token_hash)
-	`, a.ID, a.Name, a.Status, a.OS, a.Arch, a.RuntimeType, rootlessInt, a.ProxyAgentID, a.TokenHash, a.LastSeenAt, string(capsBytes))
+	`, a.ID, a.Name, a.Description, a.Hostname, a.IPAddress, a.Status, a.OS, a.Arch, a.RuntimeType, rootlessInt, a.ProxyAgentID, a.TokenHash, a.LastSeenAt, string(capsBytes))
 	return err
 }
 
@@ -208,7 +226,25 @@ func (s *Store) UpdateAgentStatus(ctx context.Context, id, status string) error 
 }
 
 func (s *Store) UpdateAgentName(ctx context.Context, id, name string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE agents SET name = ? WHERE id = ?`, name, id)
+	return s.UpdateAgentMetadata(ctx, id, &name, nil)
+}
+
+func (s *Store) UpdateAgentMetadata(ctx context.Context, id string, name *string, description *string) error {
+	setClauses := make([]string, 0, 2)
+	args := make([]any, 0, 3)
+	if name != nil {
+		setClauses = append(setClauses, "name = ?")
+		args = append(args, *name)
+	}
+	if description != nil {
+		setClauses = append(setClauses, "description = ?")
+		args = append(args, *description)
+	}
+	if len(setClauses) == 0 {
+		return nil
+	}
+	args = append(args, id)
+	res, err := s.db.ExecContext(ctx, "UPDATE agents SET "+strings.Join(setClauses, ", ")+" WHERE id = ?", args...)
 	if err != nil {
 		return err
 	}
@@ -223,9 +259,9 @@ func (s *Store) GetAgent(ctx context.Context, id string) (AgentRecord, error) {
 	var rootlessInt int
 	var capsStr string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, status, os, arch, runtime_type, rootless, proxy_agent_id, token_hash, last_seen_at, capabilities_json
+		`SELECT id, name, description, hostname, ip_address, status, os, arch, runtime_type, rootless, proxy_agent_id, token_hash, last_seen_at, capabilities_json
 		 FROM agents WHERE id = ?`, id).
-		Scan(&a.ID, &a.Name, &a.Status, &a.OS, &a.Arch, &a.RuntimeType, &rootlessInt, &a.ProxyAgentID, &a.TokenHash, &a.LastSeenAt, &capsStr)
+		Scan(&a.ID, &a.Name, &a.Description, &a.Hostname, &a.IPAddress, &a.Status, &a.OS, &a.Arch, &a.RuntimeType, &rootlessInt, &a.ProxyAgentID, &a.TokenHash, &a.LastSeenAt, &capsStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, ErrNotFound
 	}
@@ -239,7 +275,7 @@ func (s *Store) GetAgent(ctx context.Context, id string) (AgentRecord, error) {
 
 func (s *Store) ListAgents(ctx context.Context) ([]AgentRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, status, os, arch, runtime_type, rootless, proxy_agent_id, last_seen_at, capabilities_json
+		`SELECT id, name, description, hostname, ip_address, status, os, arch, runtime_type, rootless, proxy_agent_id, last_seen_at, capabilities_json
 		 FROM agents ORDER BY name, id`)
 	if err != nil {
 		return nil, err
@@ -250,7 +286,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]AgentRecord, error) {
 		var a AgentRecord
 		var rootlessInt int
 		var capsStr string
-		if err := rows.Scan(&a.ID, &a.Name, &a.Status, &a.OS, &a.Arch, &a.RuntimeType, &rootlessInt, &a.ProxyAgentID, &a.LastSeenAt, &capsStr); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Description, &a.Hostname, &a.IPAddress, &a.Status, &a.OS, &a.Arch, &a.RuntimeType, &rootlessInt, &a.ProxyAgentID, &a.LastSeenAt, &capsStr); err != nil {
 			return nil, err
 		}
 		a.Rootless = rootlessInt != 0

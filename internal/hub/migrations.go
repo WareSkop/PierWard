@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS agents (
     id                TEXT PRIMARY KEY,
     name              TEXT NOT NULL,
+    description       TEXT NOT NULL DEFAULT '',
+    hostname          TEXT NOT NULL DEFAULT '',
+    ip_address        TEXT NOT NULL DEFAULT '',
     status            TEXT NOT NULL DEFAULT 'offline',
     os                TEXT NOT NULL DEFAULT '',
     arch              TEXT NOT NULL DEFAULT '',

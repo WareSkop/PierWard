@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -70,6 +71,7 @@ type Agent struct {
 	prevProcStat *telemetry.ProcStatSample
 	token        string
 	tokenMu      sync.RWMutex
+	localIP      string
 	standalone   bool
 }
 
@@ -138,9 +140,134 @@ func (a *Agent) connectOnce(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("dial hub ws: %w", err)
 	}
+	a.setLocalIP(extractLocalConnIP(conn.LocalAddr()))
 	tr := protocol.NewWSTransport(conn)
 	defer tr.Close()
 	return a.RunWithTransport(ctx, tr)
+}
+
+func (a *Agent) setLocalIP(ip string) {
+	a.mu.Lock()
+	a.localIP = ip
+	a.mu.Unlock()
+}
+
+func (a *Agent) getLocalIP() string {
+	a.mu.Lock()
+	ip := a.localIP
+	a.mu.Unlock()
+	return ip
+}
+
+func isDockerOrVirtualInterface(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	for _, prefix := range []string{
+		"lo", "docker", "br-", "veth", "cni", "podman", "flannel", "cali", "virbr", "lxcbr", "kube",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isIPOnVirtualInterface(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, ifc := range ifaces {
+		if !isDockerOrVirtualInterface(ifc.Name) {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var ifIP net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ifIP = v.IP
+			case *net.IPAddr:
+				ifIP = v.IP
+			}
+			if ifIP != nil && ifIP.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractLocalConnIP(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	var ip net.IP
+	if ta, ok := addr.(*net.TCPAddr); ok {
+		ip = ta.IP
+	} else if ua, ok := addr.(*net.UDPAddr); ok {
+		ip = ua.IP
+	} else {
+		host, _, err := net.SplitHostPort(addr.String())
+		if err != nil {
+			host = addr.String()
+		}
+		ip = net.ParseIP(strings.TrimSpace(host))
+	}
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return ""
+	}
+	if isIPOnVirtualInterface(ip) {
+		return ""
+	}
+	return ip.String()
+}
+
+func detectPrimaryHostIP() string {
+	conn, err := net.DialTimeout("udp4", "1.1.1.1:80", 500*time.Millisecond)
+	if err == nil {
+		ip := extractLocalConnIP(conn.LocalAddr())
+		_ = conn.Close()
+		if ip != "" {
+			return ip
+		}
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if isDockerOrVirtualInterface(ifc.Name) {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			v4 := ipNet.IP.To4()
+			if v4 == nil || v4.IsLoopback() || v4.IsLinkLocalUnicast() || v4.IsUnspecified() {
+				continue
+			}
+			return v4.String()
+		}
+	}
+	return ""
 }
 
 // RunWithTransport runs the Agent protocol loop over any Transport (WebSocket or PipeTransport).
@@ -169,12 +296,25 @@ func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) err
 
 	resticVer, _ := a.cfg.BackupRunner.Version(runCtx)
 
+	hostname := strings.TrimSpace(info.Hostname)
+	if hostname == "" {
+		if h, hErr := os.Hostname(); hErr == nil {
+			hostname = strings.TrimSpace(h)
+		}
+	}
+	ipAddr := a.getLocalIP()
+	if ipAddr == "" {
+		ipAddr = detectPrimaryHostIP()
+	}
+
 	var welcome protocol.AgentWelcomePayload
 	err = disp.CallRPC(runCtx, "hub", protocol.TypeAgentHello, protocol.AgentHelloPayload{
 		AgentName:       a.cfg.AgentName,
 		AgentVersion:    AgentVersion,
 		DeployMode:      a.cfg.DeployMode,
 		ContainerID:     a.cfg.ContainerID,
+		Hostname:        hostname,
+		IPAddress:       ipAddr,
 		OS:              info.OS,
 		Arch:            info.Arch,
 		Runtime:         string(info.Kind),

@@ -74,6 +74,8 @@ type AgentHelloPayload struct {
 	AgentVersion    string `json:"agent_version"`
 	DeployMode      string `json:"deploy_mode,omitempty"`  // "container" | "binary"
 	ContainerID     string `json:"container_id,omitempty"` // Container ID when deploy_mode == "container"
+	Hostname        string `json:"hostname,omitempty"`
+	IPAddress       string `json:"ip_address,omitempty"`
 	OS              string `json:"os"`
 	Arch            string `json:"arch"`
 	Runtime         string `json:"runtime"`
@@ -414,11 +416,13 @@ type MetricsBatchPayload struct {
 
 // ProxyRegisterPayload announces a Proxy-Agent relay to the Hub.
 type ProxyRegisterPayload struct {
-	ProxyID string `json:"proxy_id"`
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	OS      string `json:"os"`
-	Arch    string `json:"arch"`
+	ProxyID   string `json:"proxy_id"`
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	Hostname  string `json:"hostname,omitempty"`
+	IPAddress string `json:"ip_address,omitempty"`
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
 }
 
 // ProxyAgentStatusPayload notifies the Hub when a downstream agent connects or disconnects at a proxy.
@@ -427,6 +431,7 @@ type ProxyAgentStatusPayload struct {
 	AgentID   string `json:"agent_id"`
 	Status    string `json:"status"` // connected | disconnected
 	AuthToken string `json:"auth_token,omitempty"`
+	RemoteIP  string `json:"remote_ip,omitempty"`
 }
 
 // ProxyRouteErrorPayload signals a hop-limit violation, unreachable downstream agent, or auth rejection.

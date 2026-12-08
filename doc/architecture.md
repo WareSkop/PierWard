@@ -95,7 +95,7 @@ All persistent metadata in the Hub resides in SQLite (`PRAGMA journal_mode=WAL; 
 | Table | Purpose & Key Columns |
 | :--- | :--- |
 | `users` | Web UI users (`id`, `username`, `password_hash` Argon2id, `role`, `created_at`) |
-| `agents` | Registered hosts & proxies (`id`, `name`, `status`, `os`, `arch`, `runtime_type`, `rootless`, `proxy_agent_id`, `token_hash`, `last_seen_at`, `capabilities_json`) |
+| `agents` | Registered hosts & proxies (`id`, `name`, `description`, `hostname`, `ip_address`, `status`, `os`, `arch`, `runtime_type`, `rootless`, `proxy_agent_id`, `token_hash`, `last_seen_at`, `capabilities_json`) |
 | `stacks` | Host-independent stack definitions (`id`, `name`, `compose_yaml`, `env_age_blob`, `stack_meta_yaml`, `git_commit_sha`, `updated_at`) |
 | `stack_deployments` | Current stack-to-agent assignment (`id`, `stack_id`, `agent_id`, `deploy_path`, `state`, `last_deployed_at`, `portability_warnings_json`) |
 | `networks` | Logical networks (`id`, `name`, `driver`, `subnet`, `gateway`, `ip_range`, `vlan_id`, `internal`, `agent_bindings_json`) |

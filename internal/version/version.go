@@ -1,4 +1,4 @@
 package version
 
 // Version is the semantic version of PierWard components, injected at build time via -ldflags.
-var Version = "0.4.0"
+var Version = "0.4.1"

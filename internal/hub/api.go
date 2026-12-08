@@ -515,6 +515,31 @@ func (s *Server) authenticateProxyInboundAgent(ctx context.Context, agentID, raw
 	return s.authenticateAgentCredential(ctx, agentID, rawToken, "")
 }
 
+func extractRequestClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		first := strings.TrimSpace(strings.Split(xff, ",")[0])
+		if ip := net.ParseIP(first); ip != nil {
+			return ip.String()
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if ip := net.ParseIP(xri); ip != nil {
+			return ip.String()
+		}
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return ""
+}
+
 func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	agentID := strings.TrimSpace(r.Header.Get("X-PierWard-Agent-ID"))
 	authHdr := r.Header.Get("Authorization")
@@ -536,7 +561,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	tr := protocol.NewWSTransport(conn)
 	defer tr.Close()
 
-	_ = s.agents.AttachTransport(r.Context(), resolvedID, initialName, issuedToken, tr)
+	_ = s.agents.AttachTransportWithRemoteIP(r.Context(), resolvedID, initialName, issuedToken, extractRequestClientIP(r), tr)
 }
 
 func (s *Server) handleProxyWS(w http.ResponseWriter, r *http.Request) {
@@ -560,7 +585,7 @@ func (s *Server) handleProxyWS(w http.ResponseWriter, r *http.Request) {
 	tr := protocol.NewWSTransport(conn)
 	defer tr.Close()
 
-	_ = s.agents.AttachProxyTransport(r.Context(), resolvedID, initialName, tr, s.authenticateProxyInboundAgent)
+	_ = s.agents.AttachProxyTransportWithRemoteIP(r.Context(), resolvedID, initialName, extractRequestClientIP(r), tr, s.authenticateProxyInboundAgent)
 }
 
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
@@ -747,13 +772,30 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePatchAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		Name string `json:"name"`
+		Name        *string `json:"name"`
+		Description *string `json:"description"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
 		return
 	}
-	if err := s.store.UpdateAgentName(r.Context(), id, strings.TrimSpace(req.Name)); err != nil {
+	if req.Name == nil && req.Description == nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "At least one of name or description is required", nil)
+		return
+	}
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(*req.Name)
+		if trimmed == "" {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Agent name must not be empty", nil)
+			return
+		}
+		req.Name = &trimmed
+	}
+	if req.Description != nil {
+		trimmed := strings.TrimSpace(*req.Description)
+		req.Description = &trimmed
+	}
+	if err := s.store.UpdateAgentMetadata(r.Context(), id, req.Name, req.Description); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeError(w, http.StatusNotFound, "NOT_FOUND", "Agent not found", nil)
 			return
@@ -762,6 +804,7 @@ func (s *Server) handlePatchAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ag, _ := s.store.GetAgent(r.Context(), id)
+	s.agents.Broadcast("agent.updated", map[string]any{"agent": ag})
 	writeJSON(w, http.StatusOK, map[string]any{"agent": ag})
 }
 

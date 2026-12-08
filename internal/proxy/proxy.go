@@ -69,9 +69,10 @@ type Proxy struct {
 	cfg    Config
 	logger *slog.Logger
 
-	hubMu   sync.RWMutex
-	hubTr   protocol.Transport
-	hubSend sync.Mutex
+	hubMu      sync.RWMutex
+	hubTr      protocol.Transport
+	hubSend    sync.Mutex
+	hubLocalIP string
 
 	agentsMu sync.RWMutex
 	agents   map[string]*downstreamAgent
@@ -148,9 +149,34 @@ func (p *Proxy) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	tr := protocol.NewWSTransport(conn)
 	defer func() { _ = tr.Close() }()
 
-	if err := p.AcceptAgentTransport(r.Context(), agentID, authToken, tr); err != nil {
+	if err := p.AcceptAgentTransportWithRemoteIP(r.Context(), agentID, authToken, extractClientIP(r), tr); err != nil {
 		p.logger.Debug("downstream agent session closed", "agent_id", agentID, "reason", err)
 	}
+}
+
+func extractClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		first := strings.TrimSpace(strings.Split(xff, ",")[0])
+		if ip := net.ParseIP(first); ip != nil {
+			return ip.String()
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if ip := net.ParseIP(xri); ip != nil {
+			return ip.String()
+		}
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 func (p *Proxy) hasHubConnection() bool {
@@ -251,6 +277,13 @@ func (p *Proxy) connectHubOnce(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("dial hub proxy ws: %w", err)
 	}
+	localIP := ""
+	if ta, ok := conn.LocalAddr().(*net.TCPAddr); ok && ta.IP != nil && !ta.IP.IsLoopback() && !ta.IP.IsUnspecified() {
+		localIP = ta.IP.String()
+	}
+	p.hubMu.Lock()
+	p.hubLocalIP = localIP
+	p.hubMu.Unlock()
 	tr := protocol.NewWSTransport(conn)
 	defer func() { _ = tr.Close() }()
 	return p.RunWithHubTransport(ctx, tr)
@@ -275,12 +308,19 @@ func (p *Proxy) RunWithHubTransport(ctx context.Context, hubTr protocol.Transpor
 		p.closeAllHTTPStreams()
 	}()
 
+	hostname, _ := os.Hostname()
+	p.hubMu.RLock()
+	localIP := p.hubLocalIP
+	p.hubMu.RUnlock()
+
 	regEnv, err := protocol.NewEnvelope(p.cfg.ProxyID, "hub", protocol.TypeProxyRegister, protocol.ProxyRegisterPayload{
-		ProxyID: p.cfg.ProxyID,
-		Name:    p.cfg.Name,
-		Version: ProxyVersion,
-		OS:      runtime.GOOS,
-		Arch:    runtime.GOARCH,
+		ProxyID:   p.cfg.ProxyID,
+		Name:      p.cfg.Name,
+		Version:   ProxyVersion,
+		Hostname:  strings.TrimSpace(hostname),
+		IPAddress: localIP,
+		OS:        runtime.GOOS,
+		Arch:      runtime.GOARCH,
 	})
 	if err != nil {
 		return err
@@ -348,6 +388,11 @@ func (p *Proxy) RunWithHubTransport(ctx context.Context, hubTr protocol.Transpor
 
 // AcceptAgentTransport registers a downstream Agent transport and forwards all valid envelopes upstream.
 func (p *Proxy) AcceptAgentTransport(ctx context.Context, agentID, authToken string, agentTr protocol.Transport) error {
+	return p.AcceptAgentTransportWithRemoteIP(ctx, agentID, authToken, "", agentTr)
+}
+
+// AcceptAgentTransportWithRemoteIP registers a downstream Agent transport with its observed peer IP.
+func (p *Proxy) AcceptAgentTransportWithRemoteIP(ctx context.Context, agentID, authToken, remoteIP string, agentTr protocol.Transport) error {
 	if agentID == "" || authToken == "" || agentTr == nil {
 		return errors.New("agentID, authToken, and transport are required")
 	}
@@ -388,6 +433,7 @@ func (p *Proxy) AcceptAgentTransport(ctx context.Context, agentID, authToken str
 		AgentID:   agentID,
 		Status:    "connected",
 		AuthToken: authToken,
+		RemoteIP:  remoteIP,
 	})
 	if err != nil {
 		return err
