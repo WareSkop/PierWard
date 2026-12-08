@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { api, type Agent, type ContainerInfo, type ContainerMinuteBucket, type ContainerStats, type NetworkRecord, type Stack, type StackWeblink } from '../lib/api';
+  import { api, type Agent, type ContainerInfo, type ContainerMinuteBucket, type ContainerStats, type NetworkRecord, type Stack, type StackWeblink, type UnmanagedContainer } from '../lib/api';
   import NewStackModal from './NewStackModal.svelte';
+  import AdoptContainerModal from './AdoptContainerModal.svelte';
   import MetricMiniChart from './MetricMiniChart.svelte';
 
   interface Props {
@@ -12,6 +13,9 @@
 
   let stacks = $state<Stack[]>([]);
   let selected = $state<Stack | null>(null);
+  let unmanaged = $state<UnmanagedContainer[]>([]);
+  let selectedExternalKey = $state<string | null>(null);
+  let adoptTarget = $state<{ agentId: string; agentName: string; containers: UnmanagedContainer[]; initialStackName: string } | null>(null);
   let containers = $state<ContainerInfo[]>([]);
   let containerStats = $state<Record<string, ContainerStats>>({});
   let containerHistory = $state<Record<string, ContainerMinuteBucket[]>>({});
@@ -90,9 +94,48 @@
     return items;
   });
 
+  interface ExternalGroup {
+    key: string;
+    label: string;
+    agentId: string;
+    agentName: string;
+    composeProject: string;
+    containers: UnmanagedContainer[];
+  }
+
+  const externalGroups = $derived.by(() => {
+    const map = new Map<string, ExternalGroup>();
+    for (const c of unmanaged) {
+      const proj = c.compose_project || '';
+      const key = proj ? `${c.agent_id}::proj::${proj}` : `${c.agent_id}::cid::${c.id}`;
+      let grp = map.get(key);
+      if (!grp) {
+        grp = {
+          key,
+          label: proj || c.name,
+          agentId: c.agent_id,
+          agentName: c.agent_name,
+          composeProject: proj,
+          containers: [],
+        };
+        map.set(key, grp);
+      }
+      grp.containers.push(c);
+    }
+    return Array.from(map.values());
+  });
+
+  const selectedExternal = $derived(
+    selectedExternalKey ? externalGroups.find((g) => g.key === selectedExternalKey) ?? null : null,
+  );
+
   export async function reload() {
-    const res = await api.listStacks();
+    const [res, unmRes] = await Promise.all([
+      api.listStacks(),
+      api.listUnmanagedContainers().catch(() => ({ containers: [] as UnmanagedContainer[] })),
+    ]);
     stacks = res.stacks ?? [];
+    unmanaged = unmRes.containers ?? [];
     if (selected) {
       const stillThere = stacks.find((s) => s.id === selected?.id);
       if (stillThere) {
@@ -100,12 +143,33 @@
       } else {
         selected = null;
       }
-    } else if (stacks.length > 0) {
+    } else if (!selectedExternalKey && stacks.length > 0) {
       await selectStack(stacks[0].id);
     }
   }
 
+  function selectExternalGroup(key: string) {
+    selected = null;
+    selectedExternalKey = key;
+    error = '';
+    feedback = '';
+  }
+
+  async function externalContainerAction(agentId: string, cid: string, action: string) {
+    busy = true;
+    error = '';
+    try {
+      await api.containerAction(agentId, cid, action);
+      await reload();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Container-Aktion fehlgeschlagen';
+    } finally {
+      busy = false;
+    }
+  }
+
   async function selectStack(id: string) {
+    selectedExternalKey = null;
     error = '';
     try {
       const res = await api.getStack(id);
@@ -524,6 +588,49 @@
         {/each}
       </div>
     {/if}
+
+    <div class="pt-3 border-t border-slate-800/80 space-y-2">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Externe Container ({unmanaged.length})</h2>
+        <button
+          onclick={() => reload()}
+          class="text-[11px] text-slate-400 hover:text-slate-200"
+          title="Containerliste aktualisieren"
+        >
+          ↻ Aktualisieren
+        </button>
+      </div>
+      {#if externalGroups.length === 0}
+        <div class="rounded-xl border border-dashed border-slate-800/80 p-4 text-center text-[11px] text-slate-500">
+          Keine nicht-verwalteten Container auf verbundenen Agents gefunden.
+        </div>
+      {:else}
+        <div class="space-y-2">
+          {#each externalGroups as grp}
+            {@const runningCount = grp.containers.filter((c) => c.state === 'running').length}
+            <button
+              onclick={() => selectExternalGroup(grp.key)}
+              class="w-full text-left rounded-xl border p-3 transition {selectedExternalKey === grp.key
+                ? 'border-amber-500/60 bg-slate-900'
+                : 'border-slate-800/80 bg-slate-900/40 hover:border-slate-700'}"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-medium text-sm text-slate-100 truncate">{grp.label}</span>
+                <span class="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300 shrink-0">
+                  Extern ({runningCount}/{grp.containers.length})
+                </span>
+              </div>
+              <div class="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                <span>Agent: {grp.agentName}</span>
+                {#if grp.composeProject}
+                  <span class="text-slate-500">Compose-Projekt</span>
+                {/if}
+              </div>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
   </aside>
 
   <section class="lg:col-span-8 space-y-4">
@@ -882,9 +989,107 @@
           </div>
         {/if}
       </div>
+    {:else if selectedExternal}
+      <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2">
+              <h1 class="text-xl font-semibold text-white">{selectedExternal.label}</h1>
+              <span class="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs text-amber-300">
+                Nicht von PierWard verwaltet
+              </span>
+            </div>
+            <p class="text-xs text-slate-400 mt-0.5">
+              Agent: {selectedExternal.agentName}
+              {#if selectedExternal.composeProject}
+                · Compose-Projekt: <code class="font-mono text-slate-300">{selectedExternal.composeProject}</code>
+              {/if}
+            </p>
+          </div>
+          <button
+            onclick={() =>
+              (adoptTarget = {
+                agentId: selectedExternal.agentId,
+                agentName: selectedExternal.agentName,
+                containers: selectedExternal.containers,
+                initialStackName: selectedExternal.label,
+              })}
+            disabled={selectedExternal.containers.every((c) => c.is_pierward_self)}
+            class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-3.5 py-2 text-xs font-semibold text-slate-950"
+          >
+            In PierWard migrieren
+          </button>
+        </div>
+
+        {#if error}
+          <div class="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{error}</div>
+        {/if}
+
+        <div class="space-y-2">
+          {#each selectedExternal.containers as c}
+            <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-2 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="font-medium text-sm text-white truncate">{c.name}</span>
+                  <span class="rounded-full border px-2 py-0.5 text-[11px] {stateBadge(c.state)}">{c.state}</span>
+                  {#if c.is_pierward_self}
+                    <span class="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] text-sky-300">PierWard-Systemcontainer</span>
+                  {/if}
+                </div>
+                <div class="flex items-center gap-1.5">
+                  {#if !c.is_pierward_self}
+                    <button onclick={() => externalContainerAction(c.agent_id, c.id, 'start')} disabled={busy} class="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-800">Start</button>
+                    <button onclick={() => externalContainerAction(c.agent_id, c.id, 'restart')} disabled={busy} class="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-800">Restart</button>
+                    <button onclick={() => externalContainerAction(c.agent_id, c.id, 'stop')} disabled={busy} class="rounded border border-amber-500/40 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-500/10">Stop</button>
+                  {/if}
+                  <button onclick={() => openLogs(c.agent_id, c.id)} class="rounded border border-sky-500/40 px-2 py-1 text-[11px] text-sky-300 hover:bg-sky-500/10">Logs</button>
+                  {#if selectedExternal.containers.length > 1 && !c.is_pierward_self}
+                    <button
+                      onclick={() =>
+                        (adoptTarget = {
+                          agentId: c.agent_id,
+                          agentName: c.agent_name,
+                          containers: [c],
+                          initialStackName: c.name,
+                        })}
+                      class="rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-300 hover:bg-sky-500/20"
+                    >
+                      Einzeln migrieren
+                    </button>
+                  {/if}
+                </div>
+              </div>
+              <div class="text-slate-400">
+                Image: <code class="font-mono text-slate-300">{c.image}</code> · Status: {c.status}
+              </div>
+              {#if (c.ports?.length ?? 0) > 0}
+                <div class="text-slate-400">
+                  Ports: {(c.ports ?? []).map((p) => `${p.host_ip || '0.0.0.0'}:${p.host_port}->${p.container_port}/${p.protocol}`).join(', ')}
+                </div>
+              {/if}
+              {#if c.working_dir || c.env_file}
+                <div class="text-slate-500 text-[11px]">
+                  {#if c.working_dir}WorkingDir: <code class="font-mono">{c.working_dir}</code>{/if}
+                  {#if c.env_file} · Env-File: <code class="font-mono">{c.env_file}</code>{/if}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+
+        {#if logContainerId}
+          <div class="rounded-xl border border-slate-800 bg-black p-3 space-y-2">
+            <div class="flex items-center justify-between text-xs text-slate-400">
+              <span>Live-Logs: {logContainerId.slice(0, 12)}</span>
+              <button onclick={() => { logSocket?.close(); logContainerId = ''; }} class="text-rose-400 hover:text-rose-300">Schließen</button>
+            </div>
+            <pre class="text-[11px] leading-relaxed text-slate-200 max-h-60 overflow-y-auto whitespace-pre-wrap font-mono">{logLines.join('\n') || 'Warte auf Logzeilen...'}</pre>
+          </div>
+        {/if}
+      </div>
     {:else}
       <div class="rounded-2xl border border-slate-800 bg-slate-900/40 p-12 text-center text-sm text-slate-400">
-        Wähle links einen Stack aus oder lege einen neuen Stack an.
+        Wähle links einen Stack oder externen Container aus, oder lege einen neuen Stack an.
       </div>
     {/if}
   </section>
@@ -897,6 +1102,22 @@
     onClose={() => (showNewModal = false)}
     onCreated={async (st) => {
       showNewModal = false;
+      await reload();
+      await selectStack(st.id);
+    }}
+  />
+{/if}
+
+{#if adoptTarget}
+  <AdoptContainerModal
+    agentId={adoptTarget.agentId}
+    agentName={adoptTarget.agentName}
+    containers={adoptTarget.containers}
+    initialStackName={adoptTarget.initialStackName}
+    onClose={() => (adoptTarget = null)}
+    onAdopted={async (st) => {
+      adoptTarget = null;
+      selectedExternalKey = null;
       await reload();
       await selectStack(st.id);
     }}

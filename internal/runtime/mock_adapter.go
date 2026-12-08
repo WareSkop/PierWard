@@ -30,12 +30,18 @@ type mockStackState struct {
 	imageIDs     map[string]string
 }
 
+type mockUnmanagedContainer struct {
+	info    ContainerInfo
+	inspect ContainerInspect
+}
+
 // MockAdapter implements RuntimeAdapter in memory for unit tests and --mock-runtime demos.
 type MockAdapter struct {
 	mu         sync.RWMutex
 	kind       RuntimeKind
 	rootless   bool
 	stacks     map[string]*mockStackState
+	unmanaged  map[string]*mockUnmanagedContainer
 	networks   map[string]NetworkInfo
 	images     map[string]ImageInfo
 	interfaces []HostInterface
@@ -43,9 +49,10 @@ type MockAdapter struct {
 
 func NewMockAdapter() *MockAdapter {
 	return &MockAdapter{
-		kind:     RuntimeMock,
-		rootless: false,
-		stacks:   make(map[string]*mockStackState),
+		kind:      RuntimeMock,
+		rootless:  false,
+		stacks:    make(map[string]*mockStackState),
+		unmanaged: make(map[string]*mockUnmanagedContainer),
 		networks: map[string]NetworkInfo{
 			"bridge": {ID: "net-bridge", Name: "bridge", Driver: "bridge", Subnet: "172.17.0.0/16", Gateway: "172.17.0.1"},
 		},
@@ -55,6 +62,25 @@ func NewMockAdapter() *MockAdapter {
 			{Name: "enp3s0", MAC: "52:54:00:12:34:57", Addresses: []string{"10.10.0.10/24"}, Up: true},
 		},
 	}
+}
+
+// AddUnmanagedContainer registers a pre-existing external container for tests and demos.
+func (m *MockAdapter) AddUnmanagedContainer(info ContainerInfo, inspect ContainerInspect) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if inspect.ID == "" {
+		inspect.ID = info.ID
+	}
+	if inspect.Name == "" {
+		inspect.Name = info.Name
+	}
+	if inspect.Image == "" {
+		inspect.Image = info.Image
+	}
+	if inspect.State == "" {
+		inspect.State = info.State
+	}
+	m.unmanaged[info.ID] = &mockUnmanagedContainer{info: info, inspect: inspect}
 }
 
 func (m *MockAdapter) Info(_ context.Context) (RuntimeInfo, error) {
@@ -197,6 +223,11 @@ func (m *MockAdapter) ListContainers(_ context.Context, stackFilter string) ([]C
 		}
 		out = append(out, s.containers...)
 	}
+	if stackFilter == "" {
+		for _, u := range m.unmanaged {
+			out = append(out, u.info)
+		}
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
@@ -239,7 +270,56 @@ func (m *MockAdapter) InspectContainer(_ context.Context, containerID string) (C
 			}
 		}
 	}
+	for _, u := range m.unmanaged {
+		if u.info.ID == containerID || u.info.Name == containerID {
+			return u.inspect, nil
+		}
+	}
 	return ContainerInspect{}, fmt.Errorf("container %q not found", containerID)
+}
+
+func (m *MockAdapter) RenameContainer(_ context.Context, containerID, newName string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.TrimSpace(newName) == "" {
+		return errors.New("new container name is required")
+	}
+	for _, u := range m.unmanaged {
+		if u.info.ID == containerID || u.info.Name == containerID {
+			u.info.Name = newName
+			u.inspect.Name = newName
+			return nil
+		}
+	}
+	for _, s := range m.stacks {
+		for i := range s.containers {
+			if s.containers[i].ID == containerID || s.containers[i].Name == containerID {
+				s.containers[i].Name = newName
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("container %q not found", containerID)
+}
+
+func (m *MockAdapter) RemoveContainer(_ context.Context, containerID string, _ bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, u := range m.unmanaged {
+		if u.info.ID == containerID || u.info.Name == containerID {
+			delete(m.unmanaged, id)
+			return nil
+		}
+	}
+	for _, s := range m.stacks {
+		for i := range s.containers {
+			if s.containers[i].ID == containerID || s.containers[i].Name == containerID {
+				s.containers = append(s.containers[:i], s.containers[i+1:]...)
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("container %q not found", containerID)
 }
 
 func (m *MockAdapter) ContainerAction(_ context.Context, containerID string, action ContainerAction) error {
@@ -261,6 +341,25 @@ func (m *MockAdapter) ContainerAction(_ context.Context, containerID string, act
 				}
 				return nil
 			}
+		}
+	}
+	for _, u := range m.unmanaged {
+		if u.info.ID == containerID || u.info.Name == containerID {
+			switch action {
+			case ActionStart, ActionRestart, ActionUnpause:
+				u.info.State = "running"
+				u.info.Status = "Up just now"
+				u.inspect.State = "running"
+			case ActionStop:
+				u.info.State = "exited"
+				u.info.Status = "Exited (0)"
+				u.inspect.State = "exited"
+			case ActionPause:
+				u.info.State = "paused"
+				u.info.Status = "Paused"
+				u.inspect.State = "paused"
+			}
+			return nil
 		}
 	}
 	return fmt.Errorf("container %q not found", containerID)

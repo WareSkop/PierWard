@@ -103,7 +103,9 @@ Every request carries `id`; the reply sets `correlation_id = request.id`. Errors
 | `stack.effective` | Hub → Agent | Render merged Compose config (`compose config`) |
 | `container.list` | Hub → Agent | List containers (optionally filtered by stack) |
 | `container.action` | Hub → Agent | `container_id`, `action` (`start`\|`stop`\|`restart`\|`pause`\|`unpause`) |
-| `container.inspect` | Hub → Agent | Full runtime inspect JSON incl. `ImageID`, `RepoDigests`, mounts & health |
+| `container.inspect` | Hub → Agent | Full runtime inspect JSON incl. `ImageID`, `RepoDigests`, `Env`, `ImageEnv`, mounts, ports, networks, healthcheck & Compose labels |
+| `container.rename` | Hub → Agent | Rename a container (`container_id`, `new_name`) for safe adoption cutover/rollback |
+| `container.remove` | Hub → Agent | Remove a container (`container_id`, `force: bool`) |
 | `host.ports` | Hub → Agent | Currently bound host TCP/UDP ports for migration checks |
 | `host.interfaces` | Hub → Agent | Available host network interfaces for `macvlan`/`ipvlan` bindings |
 | `network.list` | Hub → Agent | List container networks incl. subnet/driver |

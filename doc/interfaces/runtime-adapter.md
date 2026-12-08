@@ -55,11 +55,18 @@ type RuntimeAdapter interface {
     ListHostInterfaces(ctx context.Context) ([]HostInterface, error)
     RenderEffectiveCompose(ctx context.Context, stackName string) (string, error)
 }
+
+// ContainerLifecycleAdapter is an optional RuntimeAdapter extension for renaming and removing individual containers (used during container adoption cutover/rollback).
+type ContainerLifecycleAdapter interface {
+    RenameContainer(ctx context.Context, containerID, newName string) error
+    RemoveContainer(ctx context.Context, containerID string, force bool) error
+}
 ```
 
 ### Key Data Structures
 - `DeployStackRequest`: `StackName`, `ComposeYAML`, `OverrideYAML` (optional for `compose.pierward.yaml`), `EnvContent` (passed in RAM, written `0600`), `PullBeforeUp bool`, `WaitHealthyTimeout time.Duration`.
-- `ContainerInspect`: `ID`, `Name`, `Image`, `ImageID` (local config digest `sha256:...`), `RepoDigests []string`, `State` (`running`, `exited`, `restarting`), `HealthStatus` (`healthy`, `unhealthy`, `none`), `Mounts []MountInfo` (Name, Type `volume|bind`, Source, Destination), `Labels map[string]string`.
+- `ContainerInspect`: `ID`, `Name`, `Image`, `ImageID` (local config digest `sha256:...`), `RepoDigests []string`, `State` (`running`, `exited`, `restarting`), `HealthStatus` (`healthy`, `unhealthy`, `none`), `Mounts []MountInfo` (Name, Type `volume|bind|tmpfs`, Source, Destination, RW), `Labels map[string]string`, plus full runtime configuration (`Env`, `ImageEnv`, `Cmd`, `Entrypoint`, `WorkingDir`, `User`, `Hostname`, `Tty`, `OpenStdin`, `StopSignal`, `RestartPolicy`, `RestartMaxRetry`, `NetworkMode`, `Ports`, `Networks`, `ExtraHosts`, `DNS`, `Devices`, `CapAdd`, `CapDrop`, `Privileged`, `ShmSize`, `MemoryBytes`, `NanoCPUs`, `Tmpfs`, `Healthcheck`, `LogDriver`, `LogOpts`, `SecurityOpt`, `Sysctls`, and Compose labels `ComposeProject`, `ComposeService`, `ComposeWorkingDir`, `ComposeConfigFiles`, `ComposeEnvFile`).
+- `BuildAdoptPreview(stackName, containers, existingNetworks)`: Reconstructs a clean `compose.yaml` + `.env` (`Container.Env - Image.Env`), detects `.env` file paths (`detected` | `probable` | `unknown`), extracts image defaults & resolved runtime hints, and builds a manual migration checklist.
 - `ImageInfo`: `ID`, `RepoTags []string`, `RepoDigests []string`, `Size int64`, `Created int64`.
 - `ImageLoadResult`: `LoadedImages []string`, `Output string`, `BytesTransferred int64`, `DurationMs int64`.
 - `HostPortBinding`: `Protocol` (`tcp`|`udp`), `HostIP`, `HostPort`, `ContainerName`.

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -127,6 +128,14 @@ func (c *SocketClient) ListContainers(ctx context.Context, all bool) ([]Containe
 		if workingDir == "" {
 			workingDir = rc.Labels["io.podman.compose.project.working_dir"]
 		}
+		configFiles := rc.Labels["com.docker.compose.project.config_files"]
+		if configFiles == "" {
+			configFiles = rc.Labels["io.podman.compose.project.config_files"]
+		}
+		envFile := rc.Labels["com.docker.compose.project.environment_file"]
+		if envFile == "" {
+			envFile = rc.Labels["io.podman.compose.project.environment_file"]
+		}
 		ports := make([]HostPortBinding, 0, len(rc.Ports))
 		for _, p := range rc.Ports {
 			if p.PublicPort > 0 {
@@ -140,15 +149,17 @@ func (c *SocketClient) ListContainers(ctx context.Context, all bool) ([]Containe
 			}
 		}
 		out = append(out, ContainerInfo{
-			ID:         rc.ID,
-			Name:       name,
-			Image:      rc.Image,
-			Stack:      stack,
-			Service:    service,
-			WorkingDir: workingDir,
-			State:      strings.ToLower(rc.State),
-			Status:     rc.Status,
-			Ports:      ports,
+			ID:          rc.ID,
+			Name:        name,
+			Image:       rc.Image,
+			Stack:       stack,
+			Service:     service,
+			WorkingDir:  workingDir,
+			ConfigFiles: configFiles,
+			EnvFile:     envFile,
+			State:       strings.ToLower(rc.State),
+			Status:      rc.Status,
+			Ports:       ports,
 		})
 	}
 	return out, nil
@@ -159,9 +170,65 @@ type engineInspectResp struct {
 	Name   string `json:"Name"`
 	Image  string `json:"Image"`
 	Config struct {
-		Image  string            `json:"Image"`
-		Labels map[string]string `json:"Labels"`
+		Hostname    string            `json:"Hostname"`
+		User        string            `json:"User"`
+		Tty         bool              `json:"Tty"`
+		OpenStdin   bool              `json:"OpenStdin"`
+		Env         []string          `json:"Env"`
+		Cmd         []string          `json:"Cmd"`
+		Image       string            `json:"Image"`
+		WorkingDir  string            `json:"WorkingDir"`
+		Entrypoint  []string          `json:"Entrypoint"`
+		Labels      map[string]string `json:"Labels"`
+		StopSignal  string            `json:"StopSignal"`
+		Healthcheck *struct {
+			Test        []string `json:"Test"`
+			Interval    int64    `json:"Interval"`
+			Timeout     int64    `json:"Timeout"`
+			StartPeriod int64    `json:"StartPeriod"`
+			Retries     int      `json:"Retries"`
+		} `json:"Healthcheck"`
 	} `json:"Config"`
+	HostConfig struct {
+		NetworkMode   string `json:"NetworkMode"`
+		RestartPolicy struct {
+			Name              string `json:"Name"`
+			MaximumRetryCount int    `json:"MaximumRetryCount"`
+		} `json:"RestartPolicy"`
+		Privileged  bool              `json:"Privileged"`
+		CapAdd      []string          `json:"CapAdd"`
+		CapDrop     []string          `json:"CapDrop"`
+		ExtraHosts  []string          `json:"ExtraHosts"`
+		DNS         []string          `json:"Dns"`
+		ShmSize     int64             `json:"ShmSize"`
+		Memory      int64             `json:"Memory"`
+		NanoCPUs    int64             `json:"NanoCpus"`
+		SecurityOpt []string          `json:"SecurityOpt"`
+		Sysctls     map[string]string `json:"Sysctls"`
+		Tmpfs       map[string]string `json:"Tmpfs"`
+		Devices     []struct {
+			PathOnHost        string `json:"PathOnHost"`
+			PathInContainer   string `json:"PathInContainer"`
+			CgroupPermissions string `json:"CgroupPermissions"`
+		} `json:"Devices"`
+		LogConfig struct {
+			Type   string            `json:"Type"`
+			Config map[string]string `json:"Config"`
+		} `json:"LogConfig"`
+		PortBindings map[string][]struct {
+			HostIP   string `json:"HostIp"`
+			HostPort string `json:"HostPort"`
+		} `json:"PortBindings"`
+	} `json:"HostConfig"`
+	NetworkSettings struct {
+		Networks map[string]struct {
+			NetworkID  string   `json:"NetworkID"`
+			IPAddress  string   `json:"IPAddress"`
+			Gateway    string   `json:"Gateway"`
+			MacAddress string   `json:"MacAddress"`
+			Aliases    []string `json:"Aliases"`
+		} `json:"Networks"`
+	} `json:"NetworkSettings"`
 	State struct {
 		Status string `json:"Status"`
 		Health *struct {
@@ -182,6 +249,7 @@ func (c *SocketClient) InspectContainer(ctx context.Context, id string) (Contain
 	if err := c.doJSON(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil, &raw); err != nil {
 		return ContainerInspect{}, err
 	}
+	name := strings.TrimPrefix(raw.Name, "/")
 	health := "none"
 	if raw.State.Health != nil && raw.State.Health.Status != "" {
 		health = strings.ToLower(raw.State.Health.Status)
@@ -196,16 +264,171 @@ func (c *SocketClient) InspectContainer(ctx context.Context, id string) (Contain
 			RW:          m.RW,
 		})
 	}
+	var ports []HostPortBinding
+	for containerPortProto, bindings := range raw.HostConfig.PortBindings {
+		parts := strings.SplitN(containerPortProto, "/", 2)
+		cPort, _ := strconv.Atoi(parts[0])
+		proto := "tcp"
+		if len(parts) == 2 && parts[1] != "" {
+			proto = parts[1]
+		}
+		for _, b := range bindings {
+			hPort, _ := strconv.Atoi(b.HostPort)
+			if hPort > 0 || cPort > 0 {
+				ports = append(ports, HostPortBinding{
+					Protocol:      proto,
+					HostIP:        b.HostIP,
+					HostPort:      hPort,
+					ContainerPort: cPort,
+					ContainerName: name,
+				})
+			}
+		}
+	}
+	sort.Slice(ports, func(i, j int) bool {
+		if ports[i].HostPort != ports[j].HostPort {
+			return ports[i].HostPort < ports[j].HostPort
+		}
+		if ports[i].ContainerPort != ports[j].ContainerPort {
+			return ports[i].ContainerPort < ports[j].ContainerPort
+		}
+		return ports[i].Protocol < ports[j].Protocol
+	})
+
+	var networks map[string]ContainerNetworkEndpoint
+	if len(raw.NetworkSettings.Networks) > 0 {
+		networks = make(map[string]ContainerNetworkEndpoint, len(raw.NetworkSettings.Networks))
+		for netName, ep := range raw.NetworkSettings.Networks {
+			networks[netName] = ContainerNetworkEndpoint{
+				NetworkID:  ep.NetworkID,
+				IPAddress:  ep.IPAddress,
+				Gateway:    ep.Gateway,
+				MacAddress: ep.MacAddress,
+				Aliases:    ep.Aliases,
+			}
+		}
+	}
+
+	var devices []DeviceMapping
+	for _, d := range raw.HostConfig.Devices {
+		devices = append(devices, DeviceMapping{
+			PathOnHost:        d.PathOnHost,
+			PathInContainer:   d.PathInContainer,
+			CgroupPermissions: d.CgroupPermissions,
+		})
+	}
+
+	var hc *HealthcheckConfig
+	if raw.Config.Healthcheck != nil && len(raw.Config.Healthcheck.Test) > 0 {
+		hc = &HealthcheckConfig{
+			Test:          raw.Config.Healthcheck.Test,
+			IntervalNs:    raw.Config.Healthcheck.Interval,
+			TimeoutNs:     raw.Config.Healthcheck.Timeout,
+			StartPeriodNs: raw.Config.Healthcheck.StartPeriod,
+			Retries:       raw.Config.Healthcheck.Retries,
+		}
+	}
+
+	labels := raw.Config.Labels
+	composeProject := labels["com.docker.compose.project"]
+	if composeProject == "" {
+		composeProject = labels["io.podman.compose.project"]
+	}
+	composeService := labels["com.docker.compose.service"]
+	if composeService == "" {
+		composeService = labels["io.podman.compose.service"]
+	}
+	composeWorkingDir := labels["com.docker.compose.project.working_dir"]
+	if composeWorkingDir == "" {
+		composeWorkingDir = labels["io.podman.compose.project.working_dir"]
+	}
+	composeConfigFiles := labels["com.docker.compose.project.config_files"]
+	if composeConfigFiles == "" {
+		composeConfigFiles = labels["io.podman.compose.project.config_files"]
+	}
+	composeEnvFile := labels["com.docker.compose.project.environment_file"]
+	if composeEnvFile == "" {
+		composeEnvFile = labels["io.podman.compose.project.environment_file"]
+	}
+
 	return ContainerInspect{
-		ID:           raw.ID,
-		Name:         strings.TrimPrefix(raw.Name, "/"),
-		Image:        raw.Config.Image,
-		ImageID:      raw.Image,
-		State:        strings.ToLower(raw.State.Status),
-		HealthStatus: health,
-		Mounts:       mounts,
-		Labels:       raw.Config.Labels,
+		ID:                 raw.ID,
+		Name:               name,
+		Image:              raw.Config.Image,
+		ImageID:            raw.Image,
+		State:              strings.ToLower(raw.State.Status),
+		HealthStatus:       health,
+		Mounts:             mounts,
+		Labels:             labels,
+		Env:                raw.Config.Env,
+		Cmd:                raw.Config.Cmd,
+		Entrypoint:         raw.Config.Entrypoint,
+		WorkingDir:         raw.Config.WorkingDir,
+		User:               raw.Config.User,
+		Hostname:           raw.Config.Hostname,
+		Tty:                raw.Config.Tty,
+		OpenStdin:          raw.Config.OpenStdin,
+		StopSignal:         raw.Config.StopSignal,
+		RestartPolicy:      raw.HostConfig.RestartPolicy.Name,
+		RestartMaxRetry:    raw.HostConfig.RestartPolicy.MaximumRetryCount,
+		NetworkMode:        raw.HostConfig.NetworkMode,
+		Ports:              ports,
+		Networks:           networks,
+		ExtraHosts:         raw.HostConfig.ExtraHosts,
+		DNS:                raw.HostConfig.DNS,
+		Devices:            devices,
+		CapAdd:             raw.HostConfig.CapAdd,
+		CapDrop:            raw.HostConfig.CapDrop,
+		Privileged:         raw.HostConfig.Privileged,
+		ShmSize:            raw.HostConfig.ShmSize,
+		MemoryBytes:        raw.HostConfig.Memory,
+		NanoCPUs:           raw.HostConfig.NanoCPUs,
+		Tmpfs:              raw.HostConfig.Tmpfs,
+		Healthcheck:        hc,
+		LogDriver:          raw.HostConfig.LogConfig.Type,
+		LogOpts:            raw.HostConfig.LogConfig.Config,
+		SecurityOpt:        raw.HostConfig.SecurityOpt,
+		Sysctls:            raw.HostConfig.Sysctls,
+		ComposeProject:     composeProject,
+		ComposeService:     composeService,
+		ComposeWorkingDir:  composeWorkingDir,
+		ComposeConfigFiles: composeConfigFiles,
+		ComposeEnvFile:     composeEnvFile,
 	}, nil
+}
+
+type engineImageInspectResp struct {
+	RepoDigests []string `json:"RepoDigests"`
+	Config      struct {
+		Env []string `json:"Env"`
+	} `json:"Config"`
+}
+
+func (c *SocketClient) InspectImage(ctx context.Context, imageIDOrRef string) ([]string, []string, error) {
+	if strings.TrimSpace(imageIDOrRef) == "" {
+		return nil, nil, errors.New("empty image reference")
+	}
+	var raw engineImageInspectResp
+	if err := c.doJSON(ctx, http.MethodGet, "/images/"+url.PathEscape(imageIDOrRef)+"/json", nil, &raw); err != nil {
+		return nil, nil, err
+	}
+	return raw.Config.Env, raw.RepoDigests, nil
+}
+
+func (c *SocketClient) RenameContainer(ctx context.Context, id, newName string) error {
+	if strings.TrimSpace(newName) == "" {
+		return errors.New("new container name is required")
+	}
+	endpoint := fmt.Sprintf("/containers/%s/rename?name=%s", url.PathEscape(id), url.QueryEscape(newName))
+	return c.doJSON(ctx, http.MethodPost, endpoint, nil, nil)
+}
+
+func (c *SocketClient) RemoveContainer(ctx context.Context, id string, force bool) error {
+	endpoint := fmt.Sprintf("/containers/%s", url.PathEscape(id))
+	if force {
+		endpoint += "?force=1"
+	}
+	return c.doJSON(ctx, http.MethodDelete, endpoint, nil, nil)
 }
 
 func (c *SocketClient) ContainerAction(ctx context.Context, id string, action ContainerAction) error {

@@ -55,3 +55,9 @@ type ExecSession interface {
 type InteractiveExecAdapter interface {
 	ExecInteractive(ctx context.Context, containerID string, cmd []string, rows, cols int) (ExecSession, error)
 }
+
+// ContainerLifecycleAdapter is an optional RuntimeAdapter extension for renaming and removing individual containers.
+type ContainerLifecycleAdapter interface {
+	RenameContainer(ctx context.Context, containerID, newName string) error
+	RemoveContainer(ctx context.Context, containerID string, force bool) error
+}

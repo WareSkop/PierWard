@@ -54,16 +54,18 @@ type DeployStackResult struct {
 }
 
 type ContainerInfo struct {
-	ID         string            `json:"id"`
-	Name       string            `json:"name"`
-	Image      string            `json:"image"`
-	Stack      string            `json:"stack,omitempty"`
-	Service    string            `json:"service,omitempty"`
-	WorkingDir string            `json:"working_dir,omitempty"`
-	State      string            `json:"state"`
-	Status     string            `json:"status"`
-	Health     string            `json:"health,omitempty"`
-	Ports      []HostPortBinding `json:"ports,omitempty"`
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Image       string            `json:"image"`
+	Stack       string            `json:"stack,omitempty"`
+	Service     string            `json:"service,omitempty"`
+	WorkingDir  string            `json:"working_dir,omitempty"`
+	ConfigFiles string            `json:"config_files,omitempty"`
+	EnvFile     string            `json:"env_file,omitempty"`
+	State       string            `json:"state"`
+	Status      string            `json:"status"`
+	Health      string            `json:"health,omitempty"`
+	Ports       []HostPortBinding `json:"ports,omitempty"`
 }
 
 type MountInfo struct {
@@ -74,16 +76,110 @@ type MountInfo struct {
 	RW          bool   `json:"rw"`
 }
 
+type ContainerNetworkEndpoint struct {
+	NetworkID  string   `json:"network_id,omitempty"`
+	IPAddress  string   `json:"ip_address,omitempty"`
+	Gateway    string   `json:"gateway,omitempty"`
+	MacAddress string   `json:"mac_address,omitempty"`
+	Aliases    []string `json:"aliases,omitempty"`
+}
+
+type HealthcheckConfig struct {
+	Test          []string `json:"test,omitempty"`
+	IntervalNs    int64    `json:"interval_ns,omitempty"`
+	TimeoutNs     int64    `json:"timeout_ns,omitempty"`
+	StartPeriodNs int64    `json:"start_period_ns,omitempty"`
+	Retries       int      `json:"retries,omitempty"`
+}
+
+type DeviceMapping struct {
+	PathOnHost        string `json:"path_on_host"`
+	PathInContainer   string `json:"path_in_container"`
+	CgroupPermissions string `json:"cgroup_permissions,omitempty"`
+}
+
 type ContainerInspect struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Image        string            `json:"image"`
-	ImageID      string            `json:"image_id,omitempty"`
-	RepoDigests  []string          `json:"repo_digests,omitempty"`
-	State        string            `json:"state"`
-	HealthStatus string            `json:"health_status"`
-	Mounts       []MountInfo       `json:"mounts,omitempty"`
-	Labels       map[string]string `json:"labels,omitempty"`
+	ID                 string                              `json:"id"`
+	Name               string                              `json:"name"`
+	Image              string                              `json:"image"`
+	ImageID            string                              `json:"image_id,omitempty"`
+	RepoDigests        []string                            `json:"repo_digests,omitempty"`
+	State              string                              `json:"state"`
+	HealthStatus       string                              `json:"health_status"`
+	Mounts             []MountInfo                         `json:"mounts,omitempty"`
+	Labels             map[string]string                   `json:"labels,omitempty"`
+	Env                []string                            `json:"env,omitempty"`
+	ImageEnv           []string                            `json:"image_env,omitempty"`
+	Cmd                []string                            `json:"cmd,omitempty"`
+	Entrypoint         []string                            `json:"entrypoint,omitempty"`
+	WorkingDir         string                              `json:"working_dir,omitempty"`
+	User               string                              `json:"user,omitempty"`
+	Hostname           string                              `json:"hostname,omitempty"`
+	Tty                bool                                `json:"tty,omitempty"`
+	OpenStdin          bool                                `json:"open_stdin,omitempty"`
+	StopSignal         string                              `json:"stop_signal,omitempty"`
+	RestartPolicy      string                              `json:"restart_policy,omitempty"`
+	RestartMaxRetry    int                                 `json:"restart_max_retry,omitempty"`
+	NetworkMode        string                              `json:"network_mode,omitempty"`
+	Ports              []HostPortBinding                   `json:"ports,omitempty"`
+	Networks           map[string]ContainerNetworkEndpoint `json:"networks,omitempty"`
+	ExtraHosts         []string                            `json:"extra_hosts,omitempty"`
+	DNS                []string                            `json:"dns,omitempty"`
+	Devices            []DeviceMapping                     `json:"devices,omitempty"`
+	CapAdd             []string                            `json:"cap_add,omitempty"`
+	CapDrop            []string                            `json:"cap_drop,omitempty"`
+	Privileged         bool                                `json:"privileged,omitempty"`
+	ShmSize            int64                               `json:"shm_size,omitempty"`
+	MemoryBytes        int64                               `json:"memory_bytes,omitempty"`
+	NanoCPUs           int64                               `json:"nano_cpus,omitempty"`
+	Tmpfs              map[string]string                   `json:"tmpfs,omitempty"`
+	Healthcheck        *HealthcheckConfig                  `json:"healthcheck,omitempty"`
+	LogDriver          string                              `json:"log_driver,omitempty"`
+	LogOpts            map[string]string                   `json:"log_opts,omitempty"`
+	SecurityOpt        []string                            `json:"security_opt,omitempty"`
+	Sysctls            map[string]string                   `json:"sysctls,omitempty"`
+	ComposeProject     string                              `json:"compose_project,omitempty"`
+	ComposeService     string                              `json:"compose_service,omitempty"`
+	ComposeWorkingDir  string                              `json:"compose_working_dir,omitempty"`
+	ComposeConfigFiles string                              `json:"compose_config_files,omitempty"`
+	ComposeEnvFile     string                              `json:"compose_env_file,omitempty"`
+}
+
+type AdoptEnvFileHint struct {
+	Status      string `json:"status"` // detected | probable | unknown
+	Path        string `json:"path,omitempty"`
+	ConfigFiles string `json:"config_files,omitempty"`
+	WorkingDir  string `json:"working_dir,omitempty"`
+	Explanation string `json:"explanation"`
+}
+
+type AdoptEnvVar struct {
+	Key     string `json:"key"`
+	Value   string `json:"value"`
+	Service string `json:"service"`
+	Source  string `json:"source"` // container | image_default
+}
+
+type AdoptManualItem struct {
+	Code        string `json:"code"`
+	Severity    string `json:"severity"` // info | warning | critical
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Service     string `json:"service,omitempty"`
+}
+
+type AdoptPreviewResult struct {
+	StackName           string               `json:"stack_name"`
+	ComposeYAML         string               `json:"compose_yaml"`
+	EnvPlaintext        string               `json:"env_plaintext"`
+	EnvFileHints        []AdoptEnvFileHint   `json:"env_file_hints,omitempty"`
+	ExtractedEnv        []AdoptEnvVar        `json:"extracted_env,omitempty"`
+	ImageDefaultEnv     []AdoptEnvVar        `json:"image_default_env,omitempty"`
+	ResolvedHints       []AdoptManualItem    `json:"resolved_hints,omitempty"`
+	ManualChecklist     []AdoptManualItem    `json:"manual_checklist,omitempty"`
+	PortabilityWarnings []PortabilityWarning `json:"portability_warnings,omitempty"`
+	ExternalNetworks    []string             `json:"external_networks,omitempty"`
+	ExternalVolumes     []string             `json:"external_volumes,omitempty"`
 }
 
 type ImageInfo struct {

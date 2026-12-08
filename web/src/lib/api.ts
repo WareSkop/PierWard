@@ -78,10 +78,76 @@ export interface ContainerInfo {
   image: string;
   stack?: string;
   service?: string;
+  working_dir?: string;
+  config_files?: string;
+  env_file?: string;
   state: string;
   status: string;
   health?: string;
   ports?: HostPortBinding[];
+}
+
+export interface UnmanagedContainer extends ContainerInfo {
+  agent_id: string;
+  agent_name: string;
+  compose_project?: string;
+  is_pierward_self: boolean;
+}
+
+export interface AdoptEnvFileHint {
+  status: 'detected' | 'probable' | 'unknown';
+  path?: string;
+  config_files?: string;
+  working_dir?: string;
+  explanation: string;
+}
+
+export interface AdoptEnvVar {
+  key: string;
+  value: string;
+  service: string;
+  source: 'container' | 'image_default';
+}
+
+export interface AdoptManualItem {
+  code: string;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  description: string;
+  service?: string;
+}
+
+export interface AdoptPreviewResult {
+  stack_name: string;
+  compose_yaml: string;
+  env_plaintext: string;
+  env_file_hints?: AdoptEnvFileHint[];
+  extracted_env?: AdoptEnvVar[];
+  image_default_env?: AdoptEnvVar[];
+  resolved_hints?: AdoptManualItem[];
+  manual_checklist?: AdoptManualItem[];
+  portability_warnings?: PortabilityWarning[];
+  external_networks?: string[];
+  external_volumes?: string[];
+}
+
+export interface AdoptApplyRequest {
+  stack_name: string;
+  container_ids: string[];
+  compose_yaml: string;
+  env_plaintext: string;
+  stop_old: boolean;
+  remove_old: boolean;
+  deploy: boolean;
+}
+
+export interface AdoptApplyResponse {
+  stack: Stack;
+  cutover: {
+    stopped_old: boolean;
+    removed_old: boolean;
+    backup_names?: string[];
+  };
 }
 
 export interface ContainerStats {
@@ -511,6 +577,17 @@ export const api = {
     req<{ ok: boolean }>(`/api/v1/agents/${encodeURIComponent(agentId)}/containers/${encodeURIComponent(cid)}/action`, {
       method: 'POST',
       body: JSON.stringify({ action }),
+    }),
+  listUnmanagedContainers: () => req<{ containers: UnmanagedContainer[] }>('/api/v1/containers/unmanaged'),
+  adoptPreview: (agentId: string, containerIds: string[], stackName = '') =>
+    req<{ preview: AdoptPreviewResult }>(`/api/v1/agents/${encodeURIComponent(agentId)}/containers/adopt/preview`, {
+      method: 'POST',
+      body: JSON.stringify({ container_ids: containerIds, stack_name: stackName }),
+    }),
+  adoptApply: (agentId: string, payload: AdoptApplyRequest) =>
+    req<AdoptApplyResponse>(`/api/v1/agents/${encodeURIComponent(agentId)}/containers/adopt/apply`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   listStacks: () => req<{ stacks: Stack[] }>('/api/v1/stacks'),

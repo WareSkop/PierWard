@@ -18,6 +18,8 @@ const (
 	TypeContainerList    = "container.list"
 	TypeContainerAction  = "container.action"
 	TypeContainerInspect = "container.inspect"
+	TypeContainerRename  = "container.rename"
+	TypeContainerRemove  = "container.remove"
 	TypeExecStart        = "exec.start"
 	TypeExecInput        = "exec.input"
 	TypeExecOutput       = "exec.output"
@@ -140,6 +142,16 @@ type ContainerActionPayload struct {
 
 type ContainerInspectPayload struct {
 	ContainerID string `json:"container_id"`
+}
+
+type ContainerRenamePayload struct {
+	ContainerID string `json:"container_id"`
+	NewName     string `json:"new_name"`
+}
+
+type ContainerRemovePayload struct {
+	ContainerID string `json:"container_id"`
+	Force       bool   `json:"force,omitempty"`
 }
 
 type NetworkEnsurePayload struct {

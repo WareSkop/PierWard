@@ -338,7 +338,31 @@ func (a *LocalAdapter) ListContainers(ctx context.Context, stackFilter string) (
 }
 
 func (a *LocalAdapter) InspectContainer(ctx context.Context, containerID string) (ContainerInspect, error) {
-	return a.client.InspectContainer(ctx, containerID)
+	res, err := a.client.InspectContainer(ctx, containerID)
+	if err != nil {
+		return ContainerInspect{}, err
+	}
+	imgRef := res.ImageID
+	if imgRef == "" {
+		imgRef = res.Image
+	}
+	if imgRef != "" {
+		if imgEnv, repoDigests, iErr := a.client.InspectImage(ctx, imgRef); iErr == nil {
+			res.ImageEnv = imgEnv
+			if len(res.RepoDigests) == 0 {
+				res.RepoDigests = repoDigests
+			}
+		}
+	}
+	return res, nil
+}
+
+func (a *LocalAdapter) RenameContainer(ctx context.Context, containerID, newName string) error {
+	return a.client.RenameContainer(ctx, containerID, newName)
+}
+
+func (a *LocalAdapter) RemoveContainer(ctx context.Context, containerID string, force bool) error {
+	return a.client.RemoveContainer(ctx, containerID, force)
 }
 
 func (a *LocalAdapter) ContainerAction(ctx context.Context, containerID string, action ContainerAction) error {

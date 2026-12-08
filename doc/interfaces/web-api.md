@@ -63,8 +63,11 @@ This document defines the HTTP and WebSocket interfaces between the embedded Sve
 | `POST` | `/api/v1/stacks/{id}/migrate` | Planned migration `{ "target_agent_id": "...", "dry_run": true\|false }` |
 | `POST` | `/api/v1/stacks/{id}/failover` | 1-click failover `{ "target_agent_id": "...", "snapshot_id": "latest" }` |
 | `GET` | `/api/v1/agents/{id}/containers` | List containers on agent |
+| `GET` | `/api/v1/containers/unmanaged` | List unmanaged/external containers across all connected agents (excluding PierWard-managed stack containers) |
 | `POST` | `/api/v1/agents/{id}/containers/{cid}/action` | `{ "action": "start\|stop\|restart" }` |
 | `GET` | `/api/v1/agents/{id}/containers/{cid}/inspect` | Full container inspect payload |
+| `POST` | `/api/v1/agents/{id}/containers/adopt/preview` | Inspect selected container(s) and generate `compose.yaml`, `.env`, `.env` path hints, extracted & image-default env lists, resolved-value hints, and manual migration checklist |
+| `POST` | `/api/v1/agents/{id}/containers/adopt/apply` | Create PierWard stack from previewed/edited config with safe cutover (stop + rename old containers, deploy new stack, auto-rollback on failure, optional removal of backup containers) |
 | `GET` | `/api/v1/agents/{id}/images` | List local container images on the agent |
 | `POST` | `/api/v1/agents/{id}/images/check-updates` | Check all local agent images against Hub-configured OCI registries |
 | `POST` | `/api/v1/agents/{id}/images/push` | Pull `{ "image_ref": "..." }` (or `image_refs`) on Hub and push chunked (also via Proxy) to agent |

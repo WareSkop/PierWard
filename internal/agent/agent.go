@@ -375,6 +375,30 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		return a.cfg.Adapter.InspectContainer(ctx, p.ContainerID)
 	})
 
+	disp.Handle(protocol.TypeContainerRename, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ContainerRenamePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		la, ok := a.cfg.Adapter.(runtime.ContainerLifecycleAdapter)
+		if !ok {
+			return nil, fmt.Errorf("runtime adapter does not support container rename")
+		}
+		return map[string]any{"ok": true}, la.RenameContainer(ctx, p.ContainerID, p.NewName)
+	})
+
+	disp.Handle(protocol.TypeContainerRemove, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ContainerRemovePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		la, ok := a.cfg.Adapter.(runtime.ContainerLifecycleAdapter)
+		if !ok {
+			return nil, fmt.Errorf("runtime adapter does not support container remove")
+		}
+		return map[string]any{"ok": true}, la.RemoveContainer(ctx, p.ContainerID, p.Force)
+	})
+
 	disp.Handle(protocol.TypeHostPorts, func(ctx context.Context, _ protocol.Envelope) (any, error) {
 		return a.cfg.Adapter.UsedHostPorts(ctx)
 	})
