@@ -2067,6 +2067,14 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	case strings.HasSuffix(clean, ".svg"):
 		w.Header().Set("Content-Type", "image/svg+xml")
+	case strings.HasSuffix(clean, ".png"):
+		w.Header().Set("Content-Type", "image/png")
+	case strings.HasSuffix(clean, ".ico"):
+		w.Header().Set("Content-Type", "image/x-icon")
+	case strings.HasSuffix(clean, ".webmanifest"):
+		w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+	case strings.HasSuffix(clean, ".json"):
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)

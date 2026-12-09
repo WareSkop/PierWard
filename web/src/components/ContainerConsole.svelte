@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PierWardLogo from './PierWardLogo.svelte';
+
   interface Props {
     agentId: string;
     containerId: string;
@@ -222,10 +224,11 @@
   });
 </script>
 
-<div class="h-screen w-screen flex flex-col bg-slate-950 text-slate-100">
-  <header class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-2.5">
+<div class="h-screen w-screen flex flex-col bg-[#0B1120] text-[#F8FAFC]">
+  <header class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] bg-[#0F172A] px-4 py-2.5">
     <div class="flex items-center gap-3">
-      <span class="rounded-md bg-sky-500/15 border border-sky-500/30 px-2.5 py-1 text-xs font-semibold text-sky-300">
+      <PierWardLogo variant="icon" size={24} />
+      <span class="rounded-md bg-[#38BDF8]/15 border border-[#38BDF8]/30 px-2.5 py-1 text-xs font-semibold text-[#38BDF8]">
         Stack: {stackName || 'Unknown'}
       </span>
       <div class="text-xs text-slate-300">

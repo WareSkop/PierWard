@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"pierward/internal/runtime"
 )
@@ -234,5 +235,42 @@ func TestIsSelfContainer(t *testing.T) {
 				t.Fatalf("isSelfContainer(%+v) = %v, want %v", tc.c, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestHandleSPABrandingContentTypes(t *testing.T) {
+	store, err := OpenStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	uiFS := fstest.MapFS{
+		"index.html":                {Data: []byte("<!doctype html><html></html>")},
+		"favicon.ico":               {Data: []byte{0, 0, 1, 0}},
+		"manifest.webmanifest":      {Data: []byte(`{"name":"PierWard"}`)},
+		"icons/favicon-32x32.png":   {Data: []byte{0x89, 'P', 'N', 'G'}},
+	}
+
+	_, handler := NewServerComponents(ServerConfig{DataDir: t.TempDir()}, store, NewAgentManager(store), uiFS)
+
+	cases := []struct {
+		path string
+		want string
+	}{
+		{"/favicon.ico", "image/x-icon"},
+		{"/manifest.webmanifest", "application/manifest+json; charset=utf-8"},
+		{"/icons/favicon-32x32.png", "image/png"},
+	}
+	for _, tc := range cases {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d", tc.path, rr.Code)
+		}
+		if got := rr.Header().Get("Content-Type"); got != tc.want {
+			t.Fatalf("%s: expected Content-Type %q, got %q", tc.path, tc.want, got)
+		}
 	}
 }

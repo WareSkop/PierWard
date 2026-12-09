@@ -1,7 +1,38 @@
 @import "tailwindcss";
 
+@theme {
+  --color-pw-canvas: #0B1120;
+  --color-pw-surface: #0F172A;
+  --color-pw-border: #1E293B;
+  --color-pw-accent: #38BDF8;
+  --color-pw-accent-hover: #0EA5E9;
+  --color-pw-running: #10B981;
+  --color-pw-proxy: #7DD3FC;
+  --color-pw-warn: #F59E0B;
+  --color-pw-text: #F8FAFC;
+  --color-pw-text-secondary: #94A3B8;
+  --color-pw-text-muted: #64748B;
+}
+
 :root {
   color-scheme: dark;
+  --pw-bg-canvas: #0B1120;
+  --pw-bg-surface: #0F172A;
+  --pw-border: #1E293B;
+  --pw-accent: #38BDF8;
+  --pw-accent-hover: #0EA5E9;
+  --pw-status-running: #10B981;
+  --pw-status-proxy: #7DD3FC;
+  --pw-status-warn: #F59E0B;
+  --pw-text-primary: #F8FAFC;
+  --pw-text-secondary: #94A3B8;
+  --pw-text-muted: #64748B;
+}
+
+html,
+body {
+  background-color: var(--pw-bg-canvas);
+  color: var(--pw-text-primary);
 }
 
 textarea, pre, code {

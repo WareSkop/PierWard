@@ -9,6 +9,7 @@
   import UpdatesView from './components/UpdatesView.svelte';
   import ObservabilityView from './components/ObservabilityView.svelte';
   import ContainerConsole from './components/ContainerConsole.svelte';
+  import PierWardLogo from './components/PierWardLogo.svelte';
 
   const urlParams = new URLSearchParams(location.search);
   const consoleMode = urlParams.get('console') === '1';
@@ -20,7 +21,7 @@
   let loading = $state(true);
   let setupRequired = $state(false);
   let user = $state<User | null>(null);
-  let version = $state('0.4.1');
+  let version = $state('0.4.2');
 
   let view = $state<'stacks' | 'agents' | 'networks' | 'backups' | 'updates' | 'observability' | 'git'>('stacks');
   let agents = $state<Agent[]>([]);
@@ -87,7 +88,10 @@
 </script>
 
 {#if loading}
-  <div class="min-h-screen flex items-center justify-center text-sm text-slate-400">Loading PierWard...</div>
+  <div class="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#0B1120] text-sm text-[#94A3B8]">
+    <PierWardLogo variant="icon" size={32} />
+    <span>Loading PierWard...</span>
+  </div>
 {:else if !user}
   <AuthView {setupRequired} {onAuthenticated} />
 {:else if consoleMode}
@@ -98,42 +102,43 @@
     containerName={consoleContainerName}
   />
 {:else}
-  <div class="min-h-screen flex flex-col">
-    <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur">
+  <div class="min-h-screen flex flex-col bg-[#0B1120] text-[#F8FAFC]">
+    <header class="border-b border-[#1E293B] bg-[#0F172A]/90 backdrop-blur">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
         <div class="flex items-center gap-6">
-          <div class="flex items-center gap-2 font-semibold text-white">
-            <span class="h-2.5 w-2.5 rounded-full bg-sky-400 shadow-[0_0_10px_rgba(56,189,248,0.8)]"></span>
-            PierWard <span class="text-[11px] font-normal text-slate-400">v{version}</span>
+          <div class="flex items-center gap-2">
+            <span class="sm:hidden"><PierWardLogo variant="icon" size={32} /></span>
+            <span class="hidden sm:inline-flex"><PierWardLogo variant="full" size={32} /></span>
+            <span class="text-[11px] font-normal text-[#64748B]">v{version}</span>
           </div>
           <nav class="flex gap-1">
             <button
               onclick={() => (view = 'stacks')}
-              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'stacks' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'text-slate-300 hover:bg-slate-800'}"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'stacks' ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35' : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/60'}"
             >
               Stacks
             </button>
             <button
               onclick={() => (view = 'agents')}
-              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'agents' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'text-slate-300 hover:bg-slate-800'}"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'agents' ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35' : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/60'}"
             >
               Agents ({agents.length})
             </button>
             <button
               onclick={() => (view = 'networks')}
-              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'networks' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'text-slate-300 hover:bg-slate-800'}"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'networks' ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35' : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/60'}"
             >
               Networks &amp; IPAM ({networks.length})
             </button>
             <button
               onclick={() => (view = 'backups')}
-              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'backups' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'text-slate-300 hover:bg-slate-800'}"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'backups' ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35' : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/60'}"
             >
               Backups
             </button>
             <button
               onclick={() => (view = 'updates')}
-              class="px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 {view === 'updates' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'text-slate-300 hover:bg-slate-800'}"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 {view === 'updates' ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35' : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/60'}"
             >
               Updates
               {#if systemUpdatesCount > 0}
@@ -144,13 +149,13 @@
             </button>
             <button
               onclick={() => (view = 'observability')}
-              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'observability' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'text-slate-300 hover:bg-slate-800'}"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'observability' ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35' : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/60'}"
             >
               Logs &amp; Metrics
             </button>
             <button
               onclick={() => (view = 'git')}
-              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'git' ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'text-slate-300 hover:bg-slate-800'}"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'git' ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35' : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/60'}"
             >
               Git & Secrets
             </button>
@@ -158,8 +163,8 @@
         </div>
 
         <div class="flex items-center gap-3 text-xs">
-          <span class="text-slate-400">{user.username}</span>
-          <button onclick={logout} class="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-300 hover:bg-slate-800">
+          <span class="text-[#94A3B8]">{user.username}</span>
+          <button onclick={logout} class="rounded-lg border border-[#1E293B] px-2.5 py-1 text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/60">
             Sign out
           </button>
         </div>

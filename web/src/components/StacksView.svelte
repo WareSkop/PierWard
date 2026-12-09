@@ -1093,7 +1093,7 @@
                     </a>
                     <span class="text-slate-500 truncate">{link.url}</span>
                     {#if link.via_proxy}
-                      <span class="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-300">
+                      <span class="rounded-full border border-[#7DD3FC]/40 bg-[#7DD3FC]/10 px-2 py-0.5 text-[10px] text-[#7DD3FC]">
                         Proxy-Tunnel
                       </span>
                     {/if}

@@ -3,6 +3,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
+  publicDir: '../public',
   plugins: [tailwindcss(), svelte()],
   server: {
     proxy: {
