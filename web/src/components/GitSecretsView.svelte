@@ -8,6 +8,8 @@
 
   let { onRecovered }: Props = $props();
 
+  let subTab = $state<'sync' | 'keys' | 'recovery'>('sync');
+  let stackNames = $state<string[]>([]);
   let loading = $state(true);
   let error = $state('');
   let notice = $state('');
@@ -38,6 +40,15 @@
   let selectedDiffSHA = $state('');
   let selectedDiff = $state('');
   let rollbackStackName = $state('');
+
+  $effect(() => {
+    api
+      .listStacks()
+      .then((res) => {
+        stackNames = Array.from(new Set((res.stacks ?? []).map((s) => s.name))).sort();
+      })
+      .catch(() => {});
+  });
 
   // 1-Key-Recovery
   let recURL = $state('');
@@ -213,7 +224,37 @@
   });
 </script>
 
-<div class="space-y-6">
+<div class="space-y-5">
+  <div class="flex flex-wrap gap-1 rounded-xl border border-slate-800 bg-slate-900/70 p-1 text-xs w-fit">
+    <button
+      type="button"
+      onclick={() => (subTab = 'sync')}
+      class="rounded-lg px-3 py-1.5 font-medium transition {subTab === 'sync'
+        ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+        : 'text-slate-400 hover:text-white'}"
+    >
+      Git Sync &amp; History
+    </button>
+    <button
+      type="button"
+      onclick={() => (subTab = 'keys')}
+      class="rounded-lg px-3 py-1.5 font-medium transition {subTab === 'keys'
+        ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+        : 'text-slate-400 hover:text-white'}"
+    >
+      age Encryption
+    </button>
+    <button
+      type="button"
+      onclick={() => (subTab = 'recovery')}
+      class="rounded-lg px-3 py-1.5 font-medium transition {subTab === 'recovery'
+        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+        : 'text-slate-400 hover:text-white'}"
+    >
+      Disaster Recovery
+    </button>
+  </div>
+
   {#if error}
     <div class="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">{error}</div>
   {/if}
@@ -221,6 +262,7 @@
     <div class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300">{notice}</div>
   {/if}
 
+  {#if subTab === 'keys'}
   <!-- 1. age Key Management -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-3">
@@ -280,7 +322,7 @@
       </button>
     </div>
   </section>
-
+  {:else if subTab === 'sync'}
   <!-- 2. Git Sync Configuration -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -360,8 +402,13 @@
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="text-base font-semibold text-white">Commit History, Diff &amp; Stack Rollback</h2>
       <div class="flex flex-wrap gap-2">
-        <input bind:value={stackFilter} placeholder="Filter stack (e.g. caddy)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
-        <input bind:value={rollbackStackName} placeholder="Target stack for rollback" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
+        <input list="git-stack-list" bind:value={stackFilter} placeholder="Filter stack (e.g. caddy)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
+        <input list="git-stack-list" bind:value={rollbackStackName} placeholder="Target stack for rollback" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100" />
+        <datalist id="git-stack-list">
+          {#each stackNames as sn}
+            <option value={sn}></option>
+          {/each}
+        </datalist>
         <button onclick={loadAll} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs text-slate-200">
           Refresh
         </button>
@@ -404,7 +451,7 @@
       </div>
     {/if}
   </section>
-
+  {:else}
   <!-- 4. 1-Key Disaster Recovery -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div>
@@ -462,4 +509,5 @@
       </button>
     </div>
   </section>
+  {/if}
 </div>

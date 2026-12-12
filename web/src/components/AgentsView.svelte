@@ -7,15 +7,20 @@
   } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
   import AgentDetailCard from './AgentDetailCard.svelte';
+  import Icon from './Icon.svelte';
 
   interface Props {
     agents: Agent[];
+    initialAgentId?: string | null;
+    onInitialAgentConsumed?: () => void;
     onChanged: () => void;
   }
 
   type EnrollMode = 'docker' | 'via_proxy' | 'compose' | 'binary' | 'proxy';
 
-  let { agents, onChanged }: Props = $props();
+  let { agents, initialAgentId = null, onInitialAgentConsumed, onChanged }: Props = $props();
+
+  let showEnrollModal = $state(false);
 
   let newAgentName = $state('');
   let enrollProxyUrl = $state('');
@@ -89,6 +94,13 @@
     loadSystemUpdateStatus();
   });
 
+  $effect(() => {
+    if (initialAgentId) {
+      expandedIds = { ...expandedIds, [initialAgentId]: true };
+      onInitialAgentConsumed?.();
+    }
+  });
+
   let activeEnrollText = $derived(
     enrollMode === 'docker'
       ? enrollDocker
@@ -134,148 +146,6 @@
 
 <div class="space-y-6">
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-    <div>
-      <h2 class="text-base font-semibold text-white">Connect New Server Agent</h2>
-      <p class="text-xs text-slate-400">
-        Agents connect outbound to the Hub via WebSocket — no open ports are required on target servers.
-      </p>
-    </div>
-
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-      <div class="space-y-1">
-        <label for="enroll-agent-name" class="block text-[11px] font-medium text-slate-400">
-          Agent Name
-        </label>
-        <input
-          id="enroll-agent-name"
-          bind:value={newAgentName}
-          placeholder="e.g. homeserver-02"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
-        />
-      </div>
-
-      <div class="space-y-1">
-        <label for="enroll-proxy-url" class="block text-[11px] font-medium text-slate-400">
-          Proxy URL (optional)
-        </label>
-        <input
-          id="enroll-proxy-url"
-          bind:value={enrollProxyUrl}
-          placeholder="e.g. http://192.168.10.5:8443"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 font-mono"
-        />
-      </div>
-
-      <div class="space-y-1">
-        <label for="enroll-platform" class="block text-[11px] font-medium text-slate-400">
-          Target Platform
-        </label>
-        <select
-          id="enroll-platform"
-          bind:value={enrollPlatform}
-          aria-label="Target Platform"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
-        >
-          <option value="">Platform: Auto (Host Default)</option>
-          <option value="linux/amd64">linux/amd64 (x86_64)</option>
-          <option value="linux/arm64">linux/arm64 (ARM64 / aarch64)</option>
-          <option value="linux/arm/v7">linux/arm/v7 (ARM 32-bit)</option>
-        </select>
-      </div>
-
-      <div class="flex items-end">
-        <button onclick={generateEnroll} class="w-full rounded-lg bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-semibold text-slate-950">
-          Generate Enrollment Command
-        </button>
-      </div>
-    </div>
-
-    {#if error}
-      <div class="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{error}</div>
-    {/if}
-
-    {#if enrollDocker}
-      <div class="rounded-xl border border-sky-500/30 bg-slate-950 p-3.5 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap gap-1.5">
-            <button
-              onclick={() => {
-                enrollMode = 'docker';
-                copied = false;
-              }}
-              class="rounded-md px-2.5 py-1 text-xs font-medium {enrollMode === 'docker'
-                ? 'bg-sky-500 text-slate-950'
-                : 'border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'}"
-            >
-              Docker Container
-            </button>
-            <button
-              onclick={() => {
-                enrollMode = 'via_proxy';
-                copied = false;
-              }}
-              class="rounded-md px-2.5 py-1 text-xs font-medium {enrollMode === 'via_proxy'
-                ? 'bg-sky-500 text-slate-950'
-                : 'border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'}"
-            >
-              Via Proxy (Air-Gapped)
-            </button>
-            <button
-              onclick={() => {
-                enrollMode = 'compose';
-                copied = false;
-              }}
-              class="rounded-md px-2.5 py-1 text-xs font-medium {enrollMode === 'compose'
-                ? 'bg-sky-500 text-slate-950'
-                : 'border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'}"
-            >
-              Docker Compose
-            </button>
-            <button
-              onclick={() => {
-                enrollMode = 'binary';
-                copied = false;
-              }}
-              class="rounded-md px-2.5 py-1 text-xs font-medium {enrollMode === 'binary'
-                ? 'bg-sky-500 text-slate-950'
-                : 'border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'}"
-            >
-              Native Binary
-            </button>
-            <button
-              onclick={() => {
-                enrollMode = 'proxy';
-                copied = false;
-              }}
-              class="rounded-md px-2.5 py-1 text-xs font-medium {enrollMode === 'proxy'
-                ? 'bg-sky-500 text-slate-950'
-                : 'border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'}"
-            >
-              Proxy-Agent (DMZ / Windows)
-            </button>
-          </div>
-          <button
-            onclick={copyActiveSnippet}
-            class="rounded-md border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-xs text-slate-200"
-          >
-            {copied ? 'Copied!' : 'Copy'}
-          </button>
-        </div>
-
-        <div class="text-[11px] text-sky-300">
-          One-time enrollment token (valid until {enrollExpiry} — persisted locally in /data after first start):
-        </div>
-        <pre class="text-xs text-slate-100 overflow-x-auto select-all">{activeEnrollText}</pre>
-        {#if enrollMode === 'via_proxy'}
-          <div class="text-[11px] text-amber-300/90">
-            Note for Docker without a valid TLS certificate on the proxy: add <code>"insecure-registries": ["&lt;proxy-host&gt;:8443"]</code> once in <code>/etc/docker/daemon.json</code> and reload Docker.
-          </div>
-        {/if}
-      </div>
-    {/if}
-  </section>
-
-  <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 class="text-base font-semibold text-white">Agents ({filteredAgents.length} / {agents.length})</h2>
@@ -283,6 +153,14 @@
           Filter by name, IP address, or description and expand any row to manage host interfaces, images, metadata, or updates.
         </p>
       </div>
+      <button
+        type="button"
+        onclick={() => (showEnrollModal = true)}
+        class="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-2 text-xs font-semibold text-slate-950"
+      >
+        <Icon name="plus" size={14} />
+        <span>Enroll Agent</span>
+      </button>
     </div>
 
     <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
@@ -415,3 +293,159 @@
     {/if}
   </section>
 </div>
+
+{#if showEnrollModal}
+  <div role="dialog" aria-modal="true" aria-label="Enroll Agent" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+    <div class="w-full max-w-3xl rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold text-white">Connect New Server Agent</h2>
+          <p class="text-xs text-slate-400">
+            Agents connect outbound to the Hub via WebSocket — no open ports are required on target servers.
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick={() => (showEnrollModal = false)}
+          aria-label="Close modal"
+          class="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800"
+        >
+          <Icon name="x" size={16} />
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+        <div class="space-y-1">
+          <label for="enroll-agent-name" class="block text-[11px] font-medium text-slate-400">
+            Agent Name
+          </label>
+          <input
+            id="enroll-agent-name"
+            bind:value={newAgentName}
+            placeholder="e.g. homeserver-02"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+          />
+        </div>
+
+        <div class="space-y-1">
+          <label for="enroll-proxy-url" class="block text-[11px] font-medium text-slate-400">
+            Proxy URL (optional)
+          </label>
+          <input
+            id="enroll-proxy-url"
+            bind:value={enrollProxyUrl}
+            placeholder="e.g. http://192.168.10.5:8443"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 font-mono"
+          />
+        </div>
+
+        <div class="space-y-1">
+          <label for="enroll-platform" class="block text-[11px] font-medium text-slate-400">
+            Target Platform
+          </label>
+          <select
+            id="enroll-platform"
+            bind:value={enrollPlatform}
+            aria-label="Target Platform"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+          >
+            <option value="">Platform: Auto (Host Default)</option>
+            <option value="linux/amd64">linux/amd64 (x86_64)</option>
+            <option value="linux/arm64">linux/arm64 (ARM64 / aarch64)</option>
+            <option value="linux/arm/v7">linux/arm/v7 (ARM 32-bit)</option>
+          </select>
+        </div>
+
+        <div class="flex items-end">
+          <button onclick={generateEnroll} class="w-full rounded-lg bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-semibold text-slate-950">
+            Generate Enrollment Command
+          </button>
+        </div>
+      </div>
+
+      {#if error}
+        <div class="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{error}</div>
+      {/if}
+
+      {#if enrollDocker}
+        <div class="rounded-xl border border-sky-500/30 bg-slate-950 p-3.5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                onclick={() => {
+                  enrollMode = 'docker';
+                  copied = false;
+                }}
+                class="rounded-md px-2.5 py-1 text-xs font-medium {enrollMode === 'docker'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'}"
+              >
+                Docker Container
+              </button>
+              <button
+                onclick={() => {
+                  enrollMode = 'via_proxy';
+                  copied = false;
+                }}
+                class="rounded-md px-2.5 py-1 text-xs font-medium {enrollMode === 'via_proxy'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'}"
+              >
+                Via Proxy (Air-Gapped)
+              </button>
+              <button
+                onclick={() => {
+                  enrollMode = 'compose';
+                  copied = false;
+                }}
+                class="rounded-md px-2.5 py-1 text-xs font-medium {enrollMode === 'compose'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'}"
+              >
+                Docker Compose
+              </button>
+              <button
+                onclick={() => {
+                  enrollMode = 'binary';
+                  copied = false;
+                }}
+                class="rounded-md px-2.5 py-1 text-xs font-medium {enrollMode === 'binary'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'}"
+              >
+                Native Binary
+              </button>
+              <button
+                onclick={() => {
+                  enrollMode = 'proxy';
+                  copied = false;
+                }}
+                class="rounded-md px-2.5 py-1 text-xs font-medium {enrollMode === 'proxy'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'border border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'}"
+              >
+                Proxy-Agent (DMZ / Windows)
+              </button>
+            </div>
+            <button
+              onclick={copyActiveSnippet}
+              class="rounded-md border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-xs text-slate-200"
+            >
+              {copied ? 'Copied!' : 'Copy'}
+            </button>
+          </div>
+
+          <div class="text-[11px] text-sky-300">
+            One-time enrollment token (valid until {enrollExpiry} — persisted locally in /data after first start):
+          </div>
+          <pre class="text-xs text-slate-100 overflow-x-auto select-all">{activeEnrollText}</pre>
+          {#if enrollMode === 'via_proxy'}
+            <div class="text-[11px] text-amber-300/90">
+              Note for Docker without a valid TLS certificate on the proxy: add <code>"insecure-registries": ["&lt;proxy-host&gt;:8443"]</code> once in <code>/etc/docker/daemon.json</code> and reload Docker.
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}

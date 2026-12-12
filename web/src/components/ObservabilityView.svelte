@@ -24,6 +24,16 @@
   let logLimit = $state(200);
   let logLoading = $state(false);
   let logEntries = $state<LogRecord[]>([]);
+  let stackNames = $state<string[]>([]);
+
+  $effect(() => {
+    api
+      .listStacks()
+      .then((res) => {
+        stackNames = Array.from(new Set((res.stacks ?? []).map((s) => s.name))).sort();
+      })
+      .catch(() => {});
+  });
 
   // Retention
   let policies = $state<LogRetentionPolicy[]>([]);
@@ -317,7 +327,13 @@
             <option value={a.id}>{a.name} ({a.id})</option>
           {/each}
         </select>
-        <input bind:value={logStack} placeholder="Stack (e.g. _standalone)" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
+        <input list="obs-stack-list" bind:value={logStack} placeholder="Stack (e.g. _standalone)" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
+        <datalist id="obs-stack-list">
+          <option value="_standalone"></option>
+          {#each stackNames as sn}
+            <option value={sn}></option>
+          {/each}
+        </datalist>
         <input bind:value={logContainer} placeholder="Container" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
         <select bind:value={logStream} class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200">
           <option value="">All Streams</option>
@@ -350,7 +366,7 @@
         </div>
       </div>
 
-      <div class="rounded-lg bg-slate-950 border border-slate-800 p-3 max-h-[420px] overflow-y-auto font-mono text-[11px] space-y-1">
+      <div class="terminal-surface rounded-lg bg-slate-950 border border-slate-800 p-3 max-h-[420px] overflow-y-auto font-mono text-[11px] space-y-1">
         {#if logEntries.length === 0}
           <div class="text-slate-500 py-6 text-center">No log entries found for this filter.</div>
         {:else}
@@ -479,7 +495,12 @@
       {/if}
 
       <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-        <input bind:value={policyAgent} placeholder="Agent ID or *" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
+        <select bind:value={policyAgent} class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200">
+          <option value="*">* (All Agents)</option>
+          {#each agents as a}
+            <option value={a.id}>{a.name} ({a.id})</option>
+          {/each}
+        </select>
         <input type="number" bind:value={policyAgeDays} min="1" placeholder="Max Age (days)" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
         <input type="number" bind:value={policySizeMB} min="1" placeholder="Max Size (MiB)" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200" />
         <button onclick={saveRetention} class="rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 font-medium text-white">Save Policy</button>

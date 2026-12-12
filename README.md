@@ -39,6 +39,7 @@ flowchart LR
 - **Database-Consistent Restic & Zero-Config Hub Backups:** Stream `.tar.zst` stack & volume backups directly to the Hub over WSS (direct or via Proxy-Agent, with zero Agent-side share/restic setup) or use Restic targets with automatic mountpoint verification (`local`, `smb`, `nfs`, `sftp`, `rest`), native DB dump hooks (`pg_dump`, `mariadb-dump`/`mysqldump`, `sqlite3 .backup`, `mongodump`, `redis-cli BGSAVE`) or ordered cold stops, plus GFS retention & restore.
 - **Central Networking & IPAM:** Manage `bridge`, `macvlan`, and `ipvlan` networks with collision-free IP allocation via deterministic `compose.pierward.yaml` overrides (user `compose.yaml` files are never rewritten).
 - **Observability:** Live container log tailing, daily `.log.zst` log storage with retention policies, host & container metrics with 5-minute rollups, plus optional Prometheus `/metrics` and OTLP/HTTP export.
+- **Modern Web UI (Dark & Light Themes):** Collapsible grouped sidebar navigation with `Ctrl+K` quick-jump command palette, an interactive **Infrastructure Topology Dashboard** (`Hub → Proxy → Agents → Stacks` with backup/update/health badges and live inspector), Dark/Light theme switcher, and a unified **Settings** hub for Git & Secrets, OCI Registries, and Notification Channels.
 
 ---
 

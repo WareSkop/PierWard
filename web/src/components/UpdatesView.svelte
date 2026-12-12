@@ -12,12 +12,17 @@
     type UpdatePolicy,
   } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
+  import Icon from './Icon.svelte';
 
   interface Props {
     onSystemUpdated?: () => void | Promise<void>;
+    onOpenRegistries?: () => void;
   }
 
-  let { onSystemUpdated }: Props = $props();
+  let { onSystemUpdated, onOpenRegistries }: Props = $props();
+
+  let tab = $state<'system' | 'images' | 'history'>('system');
+  let showPolicyModal = $state(false);
 
   // PierWard System-Updates (Hub -> Proxy -> Agents)
   let sysStatus = $state<SystemUpdatesStatus | null>(null);
@@ -234,7 +239,7 @@
   function editPolicy(pol: UpdatePolicy) {
     selectedStackId = pol.stack_id;
     syncFormFromPolicy(pol.stack_id);
-    policyFormEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    showPolicyModal = true;
   }
 
   async function deletePolicy(pol: UpdatePolicy) {
@@ -273,6 +278,7 @@
         healthcheck_timeout_sec: Number(healthTimeout),
         exclude_services: excludes,
       });
+      showPolicyModal = false;
       notice = 'Update policy saved.';
       await loadAll();
     } catch (err) {
@@ -436,7 +442,69 @@
   });
 </script>
 
-<div class="space-y-6">
+<div class="space-y-5">
+  <!-- Sub-Tabs Header -->
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-wrap gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1 text-xs">
+      <button
+        type="button"
+        onclick={() => (tab = 'system')}
+        class="rounded-lg px-3 py-1.5 font-medium transition {tab === 'system'
+          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+          : 'text-slate-400 hover:text-white'}"
+      >
+        System Updates
+        {#if sysStatus && sysStatus.updates_available_count > 0}
+          <span class="ml-1 rounded-full bg-amber-500/25 px-1.5 py-0.2 text-[10px] text-amber-200">{sysStatus.updates_available_count}</span>
+        {/if}
+      </button>
+      <button
+        type="button"
+        onclick={() => (tab = 'images')}
+        class="rounded-lg px-3 py-1.5 font-medium transition {tab === 'images'
+          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+          : 'text-slate-400 hover:text-white'}"
+      >
+        Stack Images &amp; Policies ({policies.length})
+      </button>
+      <button
+        type="button"
+        onclick={() => (tab = 'history')}
+        class="rounded-lg px-3 py-1.5 font-medium transition {tab === 'history'
+          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+          : 'text-slate-400 hover:text-white'}"
+      >
+        History ({events.length})
+      </button>
+    </div>
+
+    {#if tab === 'images'}
+      <div class="flex flex-wrap gap-2 text-xs">
+        {#if onOpenRegistries}
+          <button
+            type="button"
+            onclick={onOpenRegistries}
+            class="rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-slate-200"
+          >
+            OCI Registries ({registries.length}) →
+          </button>
+        {/if}
+        <button
+          type="button"
+          onclick={() => {
+            if (!selectedStackId && stacks.length > 0) selectedStackId = stacks[0].id;
+            syncFormFromPolicy(selectedStackId);
+            showPolicyModal = true;
+          }}
+          class="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-1.5 font-semibold text-slate-950"
+        >
+          <Icon name="plus" size={14} />
+          <span>Add / Edit Policy</span>
+        </button>
+      </div>
+    {/if}
+  </div>
+
   {#if error}
     <div class="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">{error}</div>
   {/if}
@@ -444,6 +512,7 @@
     <div class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300">{notice}</div>
   {/if}
 
+  {#if tab === 'system'}
   <!-- 0. PierWard System Updates (Hub -> Proxy -> Agents) -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-start justify-between gap-3">
@@ -671,7 +740,7 @@
       </div>
     {/if}
   </section>
-
+  {:else if tab === 'images'}
   <!-- 1. Update Policies -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -690,170 +759,12 @@
       </button>
     </div>
 
-    <div bind:this={policyFormEl} class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-      <div class="space-y-1">
-        <label
-          for="policy-stack"
-          title="Select the stack this update policy applies to. Each stack has its own schedule and update settings."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Stack
-        </label>
-        <select
-          id="policy-stack"
-          bind:value={selectedStackId}
-          onchange={() => syncFormFromPolicy(selectedStackId)}
-          title="Select the stack this update policy applies to. Each stack has its own schedule and update settings."
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        >
-          {#each stacks as st}<option value={st.id}>{st.name}</option>{/each}
-        </select>
-      </div>
-
-      <div class="space-y-1">
-        <label
-          for="policy-mode"
-          title="off: Update checks disabled. notify: Check and alert only without installing. auto: Check and automatically install available updates."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Update Mode
-        </label>
-        <select
-          id="policy-mode"
-          bind:value={mode}
-          title="off: Update checks disabled. notify: Check and alert only without installing. auto: Check and automatically install available updates."
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        >
-          <option value="off">Off (off)</option>
-          <option value="notify">Notify (notify)</option>
-          <option value="auto">Automatic (auto)</option>
-        </select>
-      </div>
-
-      <div class="space-y-1">
-        <label
-          for="policy-delivery"
-          title="agent_pull: Agent pulls images directly from the OCI registry. hub_push: Hub pulls images and pushes them via WSS/Proxy to air-gapped or isolated agents."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Image Delivery
-        </label>
-        <select
-          id="policy-delivery"
-          bind:value={imageDelivery}
-          title="agent_pull: Agent pulls images directly from the OCI registry. hub_push: Hub pulls images and pushes them via WSS/Proxy to air-gapped or isolated agents."
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        >
-          <option value="agent_pull">Agent pulls directly (agent_pull)</option>
-          <option value="hub_push">Hub pushes image (hub_push / Air-Gapped &amp; Proxy)</option>
-        </select>
-      </div>
-
-      <div class="space-y-1">
-        <label
-          for="policy-tag-strategy"
-          title="same_tag: Compares the SHA-256 digest of the current tag (no tag change). semver_patch: Upgrades within MAJOR.MINOR.x (e.g. 1.18.2 -> 1.18.5). semver_minor: Upgrades within MAJOR.x.y (e.g. 1.18.2 -> 1.21.0, no major jumps)."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Tag Strategy
-        </label>
-        <select
-          id="policy-tag-strategy"
-          bind:value={tagStrategy}
-          title="same_tag: Compares the SHA-256 digest of the current tag (no tag change). semver_patch: Upgrades within MAJOR.MINOR.x (e.g. 1.18.2 -> 1.18.5). semver_minor: Upgrades within MAJOR.x.y (e.g. 1.18.2 -> 1.21.0, no major jumps)."
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        >
-          <option value="same_tag">Same Tag (Digest Check)</option>
-          <option value="semver_patch">SemVer Patch</option>
-          <option value="semver_minor">SemVer Minor</option>
-        </select>
-      </div>
-
-      <div class="space-y-1">
-        <label
-          for="policy-cron"
-          title="5-field Cron schedule in UTC (minute hour day month weekday), e.g. '0 4 * * *' for daily at 04:00 UTC. Leave empty for manual checks only."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Schedule (Cron, UTC)
-        </label>
-        <input
-          id="policy-cron"
-          bind:value={scheduleCron}
-          placeholder="0 4 * * *"
-          title="5-field Cron schedule in UTC (minute hour day month weekday), e.g. '0 4 * * *' for daily at 04:00 UTC. Leave empty for manual checks only."
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
-        />
-      </div>
-
-      <div class="space-y-1 md:col-span-2">
-        <label
-          for="policy-excludes"
-          title="Comma-separated Compose service names to skip during update checks and automatic updates (e.g. postgres, mariadb, mysql, redis)."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Excluded Services
-        </label>
-        <input
-          id="policy-excludes"
-          bind:value={excludeText}
-          placeholder="postgres, mariadb, mysql, redis"
-          title="Comma-separated Compose service names to skip during update checks and automatic updates (e.g. postgres, mariadb, mysql, redis)."
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        />
-      </div>
-
-      <div class="space-y-1">
-        <label
-          for="policy-health-timeout"
-          title="Maximum wait time in seconds after redeploy for containers to be running and healthy before marking the update as failed or triggering auto-rollback (default: 120s, min: 10s)."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Healthcheck Timeout (s)
-        </label>
-        <input
-          id="policy-health-timeout"
-          type="number"
-          bind:value={healthTimeout}
-          min="10"
-          placeholder="120"
-          title="Maximum wait time in seconds after redeploy for containers to be running and healthy before marking the update as failed or triggering auto-rollback (default: 120s, min: 10s)."
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        />
-      </div>
-
-      <button onclick={savePolicy} class="md:col-span-4 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-2 font-semibold text-sky-200">
-        {policies.some((p) => p.stack_id === selectedStackId) ? 'Update Policy' : 'Save Policy'}
-      </button>
-    </div>
-
-    <div class="flex flex-wrap gap-4 text-xs text-slate-300">
-      <label
-        class="flex items-center gap-1.5 cursor-help"
-        title="Runs this stack's active backup policy before applying an update. If the pre-update backup fails, the update is aborted."
-      >
-        <input type="checkbox" bind:checked={preUpdateBackup} /> Run pre-update backup
-      </label>
-      <label
-        class="flex items-center gap-1.5 cursor-help"
-        title="Automatically reverts failed services back to their previous image digest if the redeploy or healthcheck fails within the timeout."
-      >
-        <input type="checkbox" bind:checked={autoRollback} /> Auto-rollback on healthcheck failure
-      </label>
-      <label
-        class="flex items-center gap-1.5 cursor-help"
-        title="For SemVer Patch / SemVer Minor strategies: allows prerelease tags such as -rc1, -beta, or -alpha to be selected as update targets."
-      >
-        <input type="checkbox" bind:checked={allowPrerelease} /> Allow prereleases
-      </label>
-    </div>
-
-    <div class="space-y-2 pt-2 border-t border-slate-800/80">
+    <div class="space-y-2">
       <div class="flex items-center justify-between text-xs">
         <h3 class="font-semibold text-slate-200">Configured Update Policies ({policies.length})</h3>
       </div>
       {#if policies.length === 0}
-        <p class="text-xs text-slate-400">No image update policies configured yet.</p>
+        <p class="text-xs text-slate-400">No image update policies configured yet. Click "+ Add / Edit Policy" to configure one.</p>
       {:else}
         <div class="space-y-1.5">
           {#each policies as pol}
@@ -948,63 +859,6 @@
       {/each}
     </section>
   {/if}
-
-  <!-- 2a. OCI Registries (Hub Access) -->
-  <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-    <div>
-      <h2 class="text-base font-semibold text-white">OCI Registries (Hub Access for Image Checks &amp; Push)</h2>
-      <p class="text-xs text-slate-400">
-        Credentials for private/internal registries are encrypted with <code>age</code> in the Hub and used for <code>hub_push</code>.
-      </p>
-    </div>
-
-    <div class="grid grid-cols-1 md:grid-cols-5 gap-2.5 text-xs">
-      <input bind:value={regName} placeholder="Name (e.g. internal-harbor)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <input bind:value={regHost} placeholder="Host (e.g. ghcr.io, registry.lan:5000)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <input bind:value={regUser} placeholder="Username (optional)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <input type="password" bind:value={regSecret} placeholder="Password / Token (optional)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <button onclick={saveRegistry} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-3 py-2 font-semibold text-slate-950">
-        Add Registry
-      </button>
-    </div>
-
-    <div class="flex flex-wrap gap-4 text-xs text-slate-300">
-      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={regPlainHTTP} /> Plain HTTP (no TLS)</label>
-      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={regSkipTLS} /> Allow self-signed TLS certificates</label>
-    </div>
-
-    {#if registries.length > 0}
-      <div class="space-y-1.5">
-        {#each registries as reg}
-          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs">
-            <div class="flex flex-wrap items-center gap-2">
-              <strong class="text-white">{reg.name}</strong>
-              <span class="font-mono text-sky-300">{reg.registry_host}</span>
-              {#if reg.username}<span class="text-slate-400">User: {reg.username}</span>{/if}
-              {#if reg.has_secret}<span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">Secret saved</span>{/if}
-              {#if reg.plain_http}<span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-200">HTTP</span>{/if}
-              {#if reg.insecure_skip_tls}<span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-200">Skip-TLS</span>{/if}
-            </div>
-            <div class="flex gap-1.5">
-              <button
-                onclick={() => testRegistry(reg.id)}
-                disabled={testingRegId === reg.id}
-                class="rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-slate-200 disabled:opacity-50"
-              >
-                {testingRegId === reg.id ? 'Testing...' : 'Test'}
-              </button>
-              <button
-                onclick={() => deleteRegistry(reg.id)}
-                class="rounded border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 px-2.5 py-1 text-rose-300"
-              >
-                Remove
-              </button>
-            </div>
-          </div>
-        {/each}
-      </div>
-    {/if}
-  </section>
 
   <!-- 2b. Images & Updates per Agent (Hub-Push) -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
@@ -1108,7 +962,7 @@
       {/if}
     {/each}
   </section>
-
+  {:else}
   <!-- 3. Update & Rollback History -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
     <h2 class="text-base font-semibold text-white">Update &amp; Rollback History</h2>
@@ -1136,4 +990,82 @@
       </div>
     {/if}
   </section>
+  {/if}
 </div>
+
+{#if showPolicyModal}
+  <div role="dialog" aria-modal="true" aria-label="Update Policy" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+    <div bind:this={policyFormEl} class="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto text-xs">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-semibold text-white">Configure Stack Update Policy</h2>
+        <button
+          type="button"
+          onclick={() => (showPolicyModal = false)}
+          aria-label="Close modal"
+          class="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800"
+        >
+          <Icon name="x" size={16} />
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="space-y-1">
+          <label for="policy-stack" class="block text-[11px] font-medium text-slate-400">Stack</label>
+          <select id="policy-stack" bind:value={selectedStackId} onchange={() => syncFormFromPolicy(selectedStackId)} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+            {#each stacks as st}<option value={st.id}>{st.name}</option>{/each}
+          </select>
+        </div>
+        <div class="space-y-1">
+          <label for="policy-mode" class="block text-[11px] font-medium text-slate-400">Update Mode</label>
+          <select id="policy-mode" bind:value={mode} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+            <option value="off">Off (off)</option>
+            <option value="notify">Notify (notify)</option>
+            <option value="auto">Automatic (auto)</option>
+          </select>
+        </div>
+        <div class="space-y-1">
+          <label for="policy-delivery" class="block text-[11px] font-medium text-slate-400">Image Delivery</label>
+          <select id="policy-delivery" bind:value={imageDelivery} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+            <option value="agent_pull">Agent pulls directly (agent_pull)</option>
+            <option value="hub_push">Hub pushes image (hub_push / Air-Gapped &amp; Proxy)</option>
+          </select>
+        </div>
+        <div class="space-y-1">
+          <label for="policy-tag-strategy" class="block text-[11px] font-medium text-slate-400">Tag Strategy</label>
+          <select id="policy-tag-strategy" bind:value={tagStrategy} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+            <option value="same_tag">Same Tag (Digest Check)</option>
+            <option value="semver_patch">SemVer Patch</option>
+            <option value="semver_minor">SemVer Minor</option>
+          </select>
+        </div>
+        <div class="space-y-1">
+          <label for="policy-cron" class="block text-[11px] font-medium text-slate-400">Schedule (Cron, UTC)</label>
+          <input id="policy-cron" bind:value={scheduleCron} placeholder="0 4 * * *" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
+        </div>
+        <div class="space-y-1">
+          <label for="policy-health-timeout" class="block text-[11px] font-medium text-slate-400">Healthcheck Timeout (s)</label>
+          <input id="policy-health-timeout" type="number" bind:value={healthTimeout} min="10" placeholder="120" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+        </div>
+        <div class="space-y-1 md:col-span-2">
+          <label for="policy-excludes" class="block text-[11px] font-medium text-slate-400">Excluded Services</label>
+          <input id="policy-excludes" bind:value={excludeText} placeholder="postgres, mariadb, mysql, redis" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+        </div>
+      </div>
+
+      <div class="flex flex-wrap gap-4 text-slate-300">
+        <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={preUpdateBackup} /> Run pre-update backup</label>
+        <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={autoRollback} /> Auto-rollback on healthcheck failure</label>
+        <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={allowPrerelease} /> Allow prereleases</label>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" onclick={() => (showPolicyModal = false)} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-4 py-2 text-slate-200">
+          Cancel
+        </button>
+        <button onclick={savePolicy} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-4 py-2 font-semibold text-slate-950">
+          {policies.some((p) => p.stack_id === selectedStackId) ? 'Update Policy' : 'Save Policy'}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}

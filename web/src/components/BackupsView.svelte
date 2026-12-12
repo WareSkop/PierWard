@@ -10,12 +10,17 @@
     type Stack,
   } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
+  import Icon from './Icon.svelte';
 
   interface Props {
     agents: Agent[];
   }
 
   let { agents }: Props = $props();
+
+  let tab = $state<'policies' | 'snapshots' | 'targets'>('policies');
+  let showTargetModal = $state(false);
+  let showPolicyModal = $state(false);
 
   let targets = $state<BackupTarget[]>([]);
   let policies = $state<BackupPolicy[]>([]);
@@ -107,7 +112,7 @@
     pKeepMonthly = pol.keep_monthly;
     pPrune = pol.prune;
     pEnabled = pol.enabled;
-    policyFormEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    showPolicyModal = true;
   }
 
   function targetLabel(targetId: string, fallback = ''): string {
@@ -169,6 +174,7 @@
       tRestPass = '';
       tSftpKey = '';
       notice = 'Backup target created.';
+      showTargetModal = false;
       await loadAll();
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to create backup target';
@@ -235,6 +241,7 @@
         notice = 'Backup policy created.';
       }
       resetPolicyForm();
+      showPolicyModal = false;
       await loadAll();
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to save policy';
@@ -456,7 +463,65 @@
   });
 </script>
 
-<div class="space-y-6">
+<div class="space-y-5">
+  <!-- Sub-Tabs Header -->
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-wrap gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1 text-xs">
+      <button
+        type="button"
+        onclick={() => (tab = 'policies')}
+        class="rounded-lg px-3 py-1.5 font-medium transition {tab === 'policies'
+          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+          : 'text-slate-400 hover:text-white'}"
+      >
+        Policies &amp; Runs ({policies.length})
+      </button>
+      <button
+        type="button"
+        onclick={() => (tab = 'snapshots')}
+        class="rounded-lg px-3 py-1.5 font-medium transition {tab === 'snapshots'
+          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+          : 'text-slate-400 hover:text-white'}"
+      >
+        Snapshots &amp; Restore
+      </button>
+      <button
+        type="button"
+        onclick={() => (tab = 'targets')}
+        class="rounded-lg px-3 py-1.5 font-medium transition {tab === 'targets'
+          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+          : 'text-slate-400 hover:text-white'}"
+      >
+        Backup Targets ({targets.length})
+      </button>
+    </div>
+
+    <div class="flex gap-2 text-xs">
+      {#if tab === 'policies'}
+        <button
+          type="button"
+          onclick={() => {
+            resetPolicyForm();
+            showPolicyModal = true;
+          }}
+          class="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-2 font-semibold text-slate-950"
+        >
+          <Icon name="plus" size={14} />
+          <span>New Policy</span>
+        </button>
+      {:else if tab === 'targets'}
+        <button
+          type="button"
+          onclick={() => (showTargetModal = true)}
+          class="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-2 font-semibold text-slate-950"
+        >
+          <Icon name="plus" size={14} />
+          <span>New Target</span>
+        </button>
+      {/if}
+    </div>
+  </div>
+
   {#if error}
     <div class="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">{error}</div>
   {/if}
@@ -464,6 +529,7 @@
     <div class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300">{notice}</div>
   {/if}
 
+  {#if tab === 'targets'}
   <!-- 1. Backup Targets -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div>
@@ -473,173 +539,11 @@
       </p>
     </div>
 
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-      <div class="space-y-1">
-        <label
-          for="backup-target-name"
-          title="Display name for this backup destination."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Target Name
-        </label>
-        <input
-          id="backup-target-name"
-          bind:value={tName}
-          placeholder="e.g. hub-backups or nas-restic"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        />
+    {#if targets.length === 0}
+      <div class="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-400">
+        No backup targets configured yet. Click "+ New Target" to add one.
       </div>
-
-      <div class="space-y-1">
-        <label
-          for="backup-target-type"
-          title="Hub stores .tar.zst archives directly on the Hub host without any Agent-side configuration. Restic targets run restic on the Agent."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Target Type
-        </label>
-        <select
-          id="backup-target-type"
-          bind:value={tType}
-          onchange={onTargetTypeChange}
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        >
-          <option value="hub">Hub (Local on Hub — .tar.zst via WSS)</option>
-          <option value="rest">Restic REST Server</option>
-          <option value="sftp">SFTP (SSH)</option>
-          <option value="smb">SMB Mount (Mount Check Required)</option>
-          <option value="nfs">NFS Mount (Mount Check Required)</option>
-          <option value="local">Local Path on Agent</option>
-        </select>
-      </div>
-
-      <div class="space-y-1 md:col-span-2">
-        <label
-          for="backup-target-uri"
-          title={tType === 'hub'
-            ? 'Directory on the Hub server where stack archives (.tar.zst) are stored.'
-            : 'Restic repository URI (e.g. rest:https://nas:8000/repo, sftp:user@host:/path, or /mnt/nas/repo).'}
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          {tType === 'hub' ? 'Hub Backup Directory' : 'Repository URI'}
-        </label>
-        <input
-          id="backup-target-uri"
-          bind:value={tURI}
-          placeholder={tType === 'hub' ? './data/backups (or /var/backups/pierward)' : 'e.g. rest:https://nas:8000/repo'}
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
-        />
-      </div>
-
-      {#if tType !== 'hub'}
-        <div class="space-y-1">
-          <label
-            for="backup-restic-pass"
-            title="Encryption password for the Restic repository (encrypted with age on the Hub)."
-            class="block text-[11px] font-medium text-slate-400 cursor-help"
-          >
-            Restic Repo Password
-          </label>
-          <input
-            id="backup-restic-pass"
-            type="password"
-            bind:value={tResticPass}
-            placeholder="Repository password"
-            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-          />
-        </div>
-      {/if}
-
-      {#if tType === 'smb' || tType === 'nfs' || tType === 'local'}
-        <div class="space-y-1">
-          <label
-            for="backup-mount-root"
-            title="Expected mountpoint path on the Agent host (e.g. /mnt/nas)."
-            class="block text-[11px] font-medium text-slate-400 cursor-help"
-          >
-            Mount Root
-          </label>
-          <input
-            id="backup-mount-root"
-            bind:value={tMountRoot}
-            placeholder="e.g. /mnt/nas"
-            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
-          />
-        </div>
-
-        <div class="space-y-1">
-          <label
-            for="backup-marker-file"
-            title="Marker file that must exist inside the mount root before backups run."
-            class="block text-[11px] font-medium text-slate-400 cursor-help"
-          >
-            Marker File
-          </label>
-          <input
-            id="backup-marker-file"
-            bind:value={tMarker}
-            placeholder=".pierward-backup-target"
-            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
-          />
-        </div>
-      {:else if tType === 'rest'}
-        <div class="space-y-1">
-          <label for="backup-rest-user" class="block text-[11px] font-medium text-slate-400">
-            REST Username (optional)
-          </label>
-          <input
-            id="backup-rest-user"
-            bind:value={tRestUser}
-            placeholder="Username"
-            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-          />
-        </div>
-
-        <div class="space-y-1">
-          <label for="backup-rest-pass" class="block text-[11px] font-medium text-slate-400">
-            REST Password (optional)
-          </label>
-          <input
-            id="backup-rest-pass"
-            type="password"
-            bind:value={tRestPass}
-            placeholder="Password"
-            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-          />
-        </div>
-      {:else if tType === 'sftp'}
-        <div class="space-y-1 md:col-span-3">
-          <label for="backup-sftp-key" class="block text-[11px] font-medium text-slate-400">
-            SFTP SSH Private Key (optional)
-          </label>
-          <textarea
-            id="backup-sftp-key"
-            bind:value={tSftpKey}
-            rows="2"
-            placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
-          ></textarea>
-        </div>
-      {/if}
-    </div>
-
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      {#if tType !== 'hub'}
-        <label class="flex items-center gap-2 text-xs text-slate-300">
-          <input type="checkbox" bind:checked={tRequireMount} />
-          Enforce mandatory mountpoint check
-        </label>
-      {:else}
-        <span class="text-[11px] text-slate-400">
-          No Agent-side shares, SMB/FTP, or restic setup required — streams stack directory, mounts, DB dumps &amp; volumes straight to the Hub.
-        </span>
-      {/if}
-      <button onclick={createTarget} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-2 text-xs font-semibold text-slate-950">
-        Create Backup Target
-      </button>
-    </div>
-
-    {#if targets.length > 0}
+    {:else}
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
         {#each targets as tgt}
           <div class="rounded-xl border border-slate-800 bg-slate-950 p-3.5 space-y-2 text-xs">
@@ -667,150 +571,19 @@
       </div>
     {/if}
   </section>
-
+  {:else if tab === 'policies'}
   <!-- 2. Backup Policies & Runs -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <h2 class="text-base font-semibold text-white">Backup Policies &amp; Schedules</h2>
-        <p class="text-xs text-slate-400">
-          Assign stacks to backup targets with a cron schedule and GFS retention. Select any configured policy below to edit or delete it.
-        </p>
-      </div>
-      {#if editingPolicyId}
-        <span class="rounded-full border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300">
-          Editing Policy
-        </span>
-      {/if}
+    <div>
+      <h2 class="text-base font-semibold text-white">Configured Backup Policies ({policies.length})</h2>
+      <p class="text-xs text-slate-400">
+        Assign stacks to backup targets with a schedule and GFS retention.
+      </p>
     </div>
 
-    <div bind:this={policyFormEl} class="grid grid-cols-1 md:grid-cols-6 gap-3 text-xs">
-      <div class="space-y-1">
-        <label for="bp-stack" class="block text-[11px] font-medium text-slate-400">
-          Stack
-        </label>
-        <select
-          id="bp-stack"
-          bind:value={pStackId}
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        >
-          {#if stacks.length === 0}
-            <option value="">No stacks available</option>
-          {:else}
-            {#each stacks as st}<option value={st.id}>{st.name}</option>{/each}
-          {/if}
-        </select>
-      </div>
-
-      <div class="space-y-1">
-        <label for="bp-target" class="block text-[11px] font-medium text-slate-400">
-          Backup Target
-        </label>
-        <select
-          id="bp-target"
-          bind:value={pTargetId}
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        >
-          {#if targets.length === 0}
-            <option value="">No targets configured</option>
-          {:else}
-            {#each targets as tgt}<option value={tgt.id}>{tgt.name} ({tgt.type})</option>{/each}
-          {/if}
-        </select>
-      </div>
-
-      <div class="space-y-1">
-        <label
-          for="bp-cron"
-          title="5-field cron schedule (minute hour day month weekday), e.g. '0 3 * * *' for 03:00 daily."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Cron Schedule
-        </label>
-        <input
-          id="bp-cron"
-          bind:value={pCron}
-          placeholder="0 3 * * *"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
-        />
-      </div>
-
-      <div class="space-y-1">
-        <label for="bp-keep-daily" class="block text-[11px] font-medium text-slate-400">
-          Keep Daily
-        </label>
-        <input
-          id="bp-keep-daily"
-          type="number"
-          bind:value={pKeepDaily}
-          min="0"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        />
-      </div>
-
-      <div class="space-y-1">
-        <label for="bp-keep-weekly" class="block text-[11px] font-medium text-slate-400">
-          Keep Weekly
-        </label>
-        <input
-          id="bp-keep-weekly"
-          type="number"
-          bind:value={pKeepWeekly}
-          min="0"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        />
-      </div>
-
-      <div class="space-y-1">
-        <label for="bp-keep-monthly" class="block text-[11px] font-medium text-slate-400">
-          Keep Monthly
-        </label>
-        <input
-          id="bp-keep-monthly"
-          type="number"
-          bind:value={pKeepMonthly}
-          min="0"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        />
-      </div>
-    </div>
-
-    <div class="flex flex-wrap items-center justify-between gap-3 text-xs">
-      <div class="flex flex-wrap items-center gap-4">
-        <label class="flex items-center gap-2 text-slate-300">
-          <input type="checkbox" bind:checked={pPrune} />
-          Prune old snapshots (apply GFS retention)
-        </label>
-        <label class="flex items-center gap-2 text-slate-300">
-          <input type="checkbox" bind:checked={pEnabled} />
-          Enabled (run on schedule)
-        </label>
-      </div>
-      <div class="flex items-center gap-2">
-        {#if editingPolicyId}
-          <button
-            onclick={resetPolicyForm}
-            class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-2 font-medium text-slate-200"
-          >
-            Cancel
-          </button>
-        {/if}
-        <button
-          onclick={savePolicy}
-          disabled={savingPolicy || !pStackId || !pTargetId}
-          class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-4 py-2 font-semibold text-slate-950"
-        >
-          {savingPolicy ? 'Saving...' : editingPolicyId ? 'Update Policy' : 'Create Policy'}
-        </button>
-      </div>
-    </div>
-
-    <div class="space-y-2 pt-2 border-t border-slate-800/80">
-      <div class="flex items-center justify-between text-xs">
-        <h3 class="font-semibold text-slate-200">Configured Backup Policies ({policies.length})</h3>
-      </div>
+    <div class="space-y-2">
       {#if policies.length === 0}
-        <p class="text-xs text-slate-400">No backup policies configured yet.</p>
+        <p class="text-xs text-slate-400">No backup policies configured yet. Click "+ New Policy" to create one.</p>
       {:else}
         <div class="space-y-1.5">
           {#each policies as pol (pol.id)}
@@ -863,8 +636,8 @@
       {/if}
     </div>
 
-    <h3 class="text-xs font-semibold text-slate-300 pt-2">Recent Backup Runs</h3>
-    <div class="space-y-1.5 max-h-56 overflow-y-auto">
+    <h3 class="text-xs font-semibold text-slate-300 pt-2 border-t border-slate-800/80">Recent Backup Runs</h3>
+    <div class="space-y-1.5 max-h-72 overflow-y-auto">
       {#each runs as run}
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs">
           <div>
@@ -878,10 +651,12 @@
             <span class="ml-2">{run.duration_ms} ms</span>
           </div>
         </div>
+      {:else}
+        <div class="text-xs text-slate-500">No backup runs yet.</div>
       {/each}
     </div>
   </section>
-
+  {:else}
   <!-- 3. Snapshot Browser & Restore -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div>
@@ -1051,80 +826,196 @@
       </div>
     {/if}
   </section>
+  {/if}
+</div>
 
-  <!-- 4. Alert Channels -->
-  <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-    <h2 class="text-base font-semibold text-white">Failure Notifications (Alerts)</h2>
-    <div class="grid grid-cols-1 md:grid-cols-6 gap-3 text-xs">
-      <div class="space-y-1">
-        <label for="alert-name" class="block text-[11px] font-medium text-slate-400">
-          Channel Name
-        </label>
-        <input
-          id="alert-name"
-          bind:value={cName}
-          placeholder="e.g. Ops Alerts"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        />
+{#if showTargetModal}
+  <div role="dialog" aria-modal="true" aria-label="Create Backup Target" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+    <div class="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-semibold text-white">Create Backup Target</h2>
+        <button
+          type="button"
+          onclick={() => (showTargetModal = false)}
+          aria-label="Close modal"
+          class="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800"
+        >
+          <Icon name="x" size={16} />
+        </button>
       </div>
 
-      <div class="space-y-1">
-        <label for="alert-type" class="block text-[11px] font-medium text-slate-400">
-          Channel Type
-        </label>
-        <select id="alert-type" bind:value={cType} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-          <option value="webhook">Webhook (JSON)</option>
-          <option value="ntfy">Ntfy</option>
-          <option value="discord">Discord</option>
-        </select>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+        <div class="space-y-1">
+          <label for="backup-target-name" class="block text-[11px] font-medium text-slate-400">Target Name</label>
+          <input id="backup-target-name" bind:value={tName} placeholder="e.g. hub-backups or nas-restic" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+        </div>
+        <div class="space-y-1">
+          <label for="backup-target-type" class="block text-[11px] font-medium text-slate-400">Target Type</label>
+          <select id="backup-target-type" bind:value={tType} onchange={onTargetTypeChange} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+            <option value="hub">Hub (Local on Hub — .tar.zst via WSS)</option>
+            <option value="rest">Restic REST Server</option>
+            <option value="sftp">SFTP (SSH)</option>
+            <option value="smb">SMB Mount (Mount Check Required)</option>
+            <option value="nfs">NFS Mount (Mount Check Required)</option>
+            <option value="local">Local Path on Agent</option>
+          </select>
+        </div>
+        <div class="space-y-1 md:col-span-2">
+          <label for="backup-target-uri" class="block text-[11px] font-medium text-slate-400">{tType === 'hub' ? 'Hub Backup Directory' : 'Repository URI'}</label>
+          <input id="backup-target-uri" bind:value={tURI} placeholder={tType === 'hub' ? './data/backups' : 'e.g. rest:https://nas:8000/repo'} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
+        </div>
+        {#if tType !== 'hub'}
+          <div class="space-y-1 md:col-span-2">
+            <label for="backup-restic-pass" class="block text-[11px] font-medium text-slate-400">Restic Repo Password</label>
+            <input id="backup-restic-pass" type="password" bind:value={tResticPass} placeholder="Repository password" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+          </div>
+        {/if}
+        {#if tType === 'smb' || tType === 'nfs' || tType === 'local'}
+          <div class="space-y-1">
+            <label for="backup-mount-root" class="block text-[11px] font-medium text-slate-400">Mount Root</label>
+            <input id="backup-mount-root" bind:value={tMountRoot} placeholder="e.g. /mnt/nas" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
+          </div>
+          <div class="space-y-1">
+            <label for="backup-marker-file" class="block text-[11px] font-medium text-slate-400">Marker File</label>
+            <input id="backup-marker-file" bind:value={tMarker} placeholder=".pierward-backup-target" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
+          </div>
+        {:else if tType === 'rest'}
+          <div class="space-y-1">
+            <label for="backup-rest-user" class="block text-[11px] font-medium text-slate-400">REST Username (optional)</label>
+            <input id="backup-rest-user" bind:value={tRestUser} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+          </div>
+          <div class="space-y-1">
+            <label for="backup-rest-pass" class="block text-[11px] font-medium text-slate-400">REST Password (optional)</label>
+            <input id="backup-rest-pass" type="password" bind:value={tRestPass} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+          </div>
+        {:else if tType === 'sftp'}
+          <div class="space-y-1 md:col-span-2">
+            <label for="backup-sftp-key" class="block text-[11px] font-medium text-slate-400">SFTP SSH Private Key (optional)</label>
+            <textarea id="backup-sftp-key" bind:value={tSftpKey} rows="2" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"></textarea>
+          </div>
+        {/if}
       </div>
 
-      <div class="space-y-1 md:col-span-2">
-        <label for="alert-endpoint" class="block text-[11px] font-medium text-slate-400">
-          Endpoint URL
+      {#if tType !== 'hub'}
+        <label class="flex items-center gap-2 text-xs text-slate-300">
+          <input type="checkbox" bind:checked={tRequireMount} />
+          Enforce mandatory mountpoint check
         </label>
-        <input
-          id="alert-endpoint"
-          bind:value={cEndpoint}
-          placeholder="https://ntfy.sh/pierward"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        />
-      </div>
+      {/if}
 
-      <div class="space-y-1">
-        <label for="alert-secret" class="block text-[11px] font-medium text-slate-400">
-          Secret / Token (optional)
-        </label>
-        <input
-          id="alert-secret"
-          type="password"
-          bind:value={cSecret}
-          placeholder="Bearer / HMAC secret"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        />
-      </div>
-
-      <div class="flex items-end">
-        <button onclick={createChannel} class="w-full rounded-lg bg-sky-500 hover:bg-sky-400 px-3 py-2 font-semibold text-slate-950">
-          Create Channel
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" onclick={() => (showTargetModal = false)} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-4 py-2 text-xs text-slate-200">
+          Cancel
+        </button>
+        <button onclick={createTarget} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-semibold text-slate-950">
+          Create Target
         </button>
       </div>
     </div>
+  </div>
+{/if}
 
-    <div class="space-y-1.5">
-      {#each channels as ch}
-        <div class="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs">
-          <div>
-            <strong class="text-white">{ch.name}</strong>
-            <span class="ml-2 uppercase text-[10px] text-slate-400">{ch.type}</span>
-            <span class="ml-2 text-slate-500">{ch.endpoint}</span>
-          </div>
-          <div class="flex gap-2">
-            <button onclick={() => testChannel(ch.id)} class="rounded border border-slate-700 px-2.5 py-1 text-slate-200 hover:bg-slate-800">Test</button>
-            <button onclick={() => api.deleteNotificationChannel(ch.id).then(loadAll)} class="rounded border border-rose-500/30 px-2.5 py-1 text-rose-300 hover:bg-rose-500/10">Delete</button>
-          </div>
+{#if showPolicyModal}
+  <div role="dialog" aria-modal="true" aria-label="Backup Policy" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+    <div bind:this={policyFormEl} class="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto text-xs">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-semibold text-white">{editingPolicyId ? 'Edit Backup Policy' : 'Create Backup Policy'}</h2>
+        <button
+          type="button"
+          onclick={() => (showPolicyModal = false)}
+          aria-label="Close modal"
+          class="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800"
+        >
+          <Icon name="x" size={16} />
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="space-y-1">
+          <label for="bp-stack" class="block text-[11px] font-medium text-slate-400">Stack</label>
+          <select id="bp-stack" bind:value={pStackId} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+            {#if stacks.length === 0}
+              <option value="">No stacks available</option>
+            {:else}
+              {#each stacks as st}<option value={st.id}>{st.name}</option>{/each}
+            {/if}
+          </select>
         </div>
-      {/each}
+        <div class="space-y-1">
+          <label for="bp-target" class="block text-[11px] font-medium text-slate-400">Backup Target</label>
+          <select id="bp-target" bind:value={pTargetId} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+            {#if targets.length === 0}
+              <option value="">No targets configured</option>
+            {:else}
+              {#each targets as tgt}<option value={tgt.id}>{tgt.name} ({tgt.type})</option>{/each}
+            {/if}
+          </select>
+        </div>
+        <div class="space-y-1">
+          <label for="bp-preset" class="block text-[11px] font-medium text-slate-400">Schedule Preset</label>
+          <select
+            id="bp-preset"
+            onchange={(e) => {
+              const v = (e.currentTarget as HTMLSelectElement).value;
+              if (v) pCron = v;
+            }}
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+          >
+            <option value="">Custom Cron</option>
+            <option value="0 3 * * *">Daily at 03:00</option>
+            <option value="0 0 * * *">Daily at 00:00</option>
+            <option value="0 4 * * 0">Weekly (Sunday 04:00)</option>
+            <option value="0 */6 * * *">Every 6 hours</option>
+          </select>
+        </div>
+        <div class="space-y-1">
+          <label for="bp-cron" class="block text-[11px] font-medium text-slate-400">Cron Schedule</label>
+          <input id="bp-cron" bind:value={pCron} placeholder="0 3 * * *" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-3">
+        <div class="space-y-1">
+          <label for="bp-keep-daily" class="block text-[11px] font-medium text-slate-400">Keep Daily</label>
+          <input id="bp-keep-daily" type="number" bind:value={pKeepDaily} min="0" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+        </div>
+        <div class="space-y-1">
+          <label for="bp-keep-weekly" class="block text-[11px] font-medium text-slate-400">Keep Weekly</label>
+          <input id="bp-keep-weekly" type="number" bind:value={pKeepWeekly} min="0" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+        </div>
+        <div class="space-y-1">
+          <label for="bp-keep-monthly" class="block text-[11px] font-medium text-slate-400">Keep Monthly</label>
+          <input id="bp-keep-monthly" type="number" bind:value={pKeepMonthly} min="0" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-4">
+        <label class="flex items-center gap-2 text-slate-300">
+          <input type="checkbox" bind:checked={pPrune} />
+          Prune old snapshots (GFS retention)
+        </label>
+        <label class="flex items-center gap-2 text-slate-300">
+          <input type="checkbox" bind:checked={pEnabled} />
+          Enabled (run on schedule)
+        </label>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2">
+        <button
+          type="button"
+          onclick={() => (showPolicyModal = false)}
+          class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-4 py-2 text-slate-200"
+        >
+          Cancel
+        </button>
+        <button
+          onclick={savePolicy}
+          disabled={savingPolicy || !pStackId || !pTargetId}
+          class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-4 py-2 font-semibold text-slate-950"
+        >
+          {savingPolicy ? 'Saving...' : editingPolicyId ? 'Update Policy' : 'Create Policy'}
+        </button>
+      </div>
     </div>
-  </section>
-</div>
+  </div>
+{/if}

@@ -15,6 +15,7 @@
 - **Portability:** Stacks are modeled independently of hosts to enable planned migrations (`Server A → Server B`) and 1-click snapshot failovers.
 - **Network Management & IPAM:** Managed `bridge`, `macvlan`, and `ipvlan` networks with central, collision-free IP allocation and deterministic `compose.pierward.yaml` overrides without rewriting user-authored `compose.yaml` files.
 - **Centralized Observability:** Batched container logs (zstd-compressed, with retention) and host/container metrics in the Hub, optionally exportable via Prometheus `/metrics` or OTLP.
+- **Topology-First Web UI:** Embedded Svelte 5 interface featuring an interactive `Hub → Proxy → Agents → Stacks` topology dashboard, collapsible sidebar navigation with `Ctrl+K` quick jump, Dark/Light theme support, and a unified Settings hub.
 
 ### Explicit Non-Goals
 - **No Kubernetes / Swarm / Nomad:** PierWard manages individual container hosts based on Compose files rather than distributed orchestration schedulers.

@@ -45,7 +45,7 @@
   </svg>
   {#if variant === 'full'}
     <span class="font-semibold tracking-tight leading-none {textSize}">
-      <span class="text-[#F8FAFC]">Pier</span><span class="text-[#38BDF8]">Ward</span>
+      <span class="text-[var(--pw-text-primary)]">Pier</span><span class="text-[#38BDF8]">Ward</span>
     </span>
   {/if}
 </span>

@@ -2,6 +2,7 @@
   import { api, type Agent, type VolumeInfo } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
   import VolumeFileBrowser from './VolumeFileBrowser.svelte';
+  import Icon from './Icon.svelte';
 
   interface Props {
     agents: Agent[];
@@ -36,6 +37,7 @@
   let notice = $state('');
 
   // Create form
+  let showCreateModal = $state(false);
   let newName = $state('');
   let newDriver = $state('local');
   let newDriverOpts = $state('');
@@ -127,6 +129,7 @@
       notice = `Volume "${newName.trim()}" created.`;
       newName = '';
       newDriverOpts = '';
+      showCreateModal = false;
       await loadVolumes();
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to create volume';
@@ -204,6 +207,15 @@
       </div>
       <div class="flex flex-wrap items-center gap-2 text-xs">
         <button
+          type="button"
+          onclick={() => (showCreateModal = true)}
+          disabled={!selectedAgentId}
+          class="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-3 py-2 font-semibold text-slate-950"
+        >
+          <Icon name="plus" size={14} />
+          <span>New Volume</span>
+        </button>
+        <button
           onclick={loadVolumes}
           disabled={!selectedAgentId || loading}
           class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 px-3 py-2 text-slate-200"
@@ -271,89 +283,43 @@
       </div>
 
       <div class="space-y-1">
-        <label
-          for="vol-status"
+        <span
           title="Filter by whether the volume is currently mounted by at least one container."
           class="block text-[11px] font-medium text-slate-400 cursor-help"
         >
           Usage Status
-        </label>
-        <select
-          id="vol-status"
-          bind:value={statusFilter}
-          title="Filter by whether the volume is currently mounted by at least one container."
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        >
-          <option value="all">All ({volumes.length})</option>
-          <option value="in_use">In Use ({usedCount})</option>
-          <option value="unused">Unused ({unusedCount})</option>
-        </select>
+        </span>
+        <div class="grid grid-cols-3 gap-1 rounded-lg border border-slate-700 bg-slate-950 p-1 text-[11px] font-medium">
+          <button
+            type="button"
+            onclick={() => (statusFilter = 'all')}
+            class="rounded-md px-2 py-1 transition {statusFilter === 'all'
+              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+              : 'text-slate-400 hover:text-slate-200'}"
+          >
+            All ({volumes.length})
+          </button>
+          <button
+            type="button"
+            onclick={() => (statusFilter = 'in_use')}
+            class="rounded-md px-2 py-1 transition {statusFilter === 'in_use'
+              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+              : 'text-slate-400 hover:text-slate-200'}"
+          >
+            In Use ({usedCount})
+          </button>
+          <button
+            type="button"
+            onclick={() => (statusFilter = 'unused')}
+            class="rounded-md px-2 py-1 transition {statusFilter === 'unused'
+              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+              : 'text-slate-400 hover:text-slate-200'}"
+          >
+            Unused ({unusedCount})
+          </button>
+        </div>
       </div>
     </div>
-
-    <form onsubmit={createVolume} class="grid grid-cols-1 md:grid-cols-4 gap-3 pt-2 border-t border-slate-800/80 text-xs">
-      <div class="space-y-1">
-        <label
-          for="vol-new-name"
-          title="Name of the new named volume on the selected agent (e.g. shared_media)."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          New Volume Name
-        </label>
-        <input
-          id="vol-new-name"
-          bind:value={newName}
-          required
-          placeholder="e.g. shared_media"
-          title="Name of the new named volume on the selected agent (e.g. shared_media)."
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
-        />
-      </div>
-
-      <div class="space-y-1">
-        <label
-          for="vol-new-driver"
-          title="Docker/Podman volume driver (usually 'local')."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Driver
-        </label>
-        <input
-          id="vol-new-driver"
-          bind:value={newDriver}
-          placeholder="local"
-          title="Docker/Podman volume driver (usually 'local')."
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
-        />
-      </div>
-
-      <div class="space-y-1">
-        <label
-          for="vol-new-opts"
-          title="Optional comma-separated driver options as key=value (e.g. type=nfs, o=addr=10.0.0.5,rw, device=:/export)."
-          class="block text-[11px] font-medium text-slate-400 cursor-help"
-        >
-          Driver Options (optional)
-        </label>
-        <input
-          id="vol-new-opts"
-          bind:value={newDriverOpts}
-          placeholder="key=value, key2=value2"
-          title="Optional comma-separated driver options as key=value (e.g. type=nfs, o=addr=10.0.0.5,rw, device=:/export)."
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
-        />
-      </div>
-
-      <div class="flex items-end">
-        <button
-          type="submit"
-          disabled={!selectedAgentId || creating || !newName.trim()}
-          class="w-full rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-3 py-2 font-semibold text-slate-950"
-        >
-          {creating ? 'Creating...' : 'Create Volume'}
-        </button>
-      </div>
-    </form>
   </section>
 
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
@@ -419,3 +385,71 @@
   </section>
 {/if}
 </div>
+
+{#if showCreateModal}
+  <div role="dialog" aria-modal="true" aria-label="Create Volume" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+    <form onsubmit={createVolume} class="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl text-xs">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-semibold text-white">Create Named Volume</h2>
+        <button
+          type="button"
+          onclick={() => (showCreateModal = false)}
+          aria-label="Close modal"
+          class="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800"
+        >
+          <Icon name="x" size={16} />
+        </button>
+      </div>
+
+      <div class="space-y-3">
+        <div class="space-y-1">
+          <label for="vol-new-name" class="block text-[11px] font-medium text-slate-400">Volume Name</label>
+          <input
+            id="vol-new-name"
+            bind:value={newName}
+            required
+            placeholder="e.g. shared_media"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+          />
+        </div>
+
+        <div class="space-y-1">
+          <label for="vol-new-driver" class="block text-[11px] font-medium text-slate-400">Driver</label>
+          <input
+            id="vol-new-driver"
+            bind:value={newDriver}
+            placeholder="local"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+          />
+        </div>
+
+        <div class="space-y-1">
+          <label for="vol-new-opts" class="block text-[11px] font-medium text-slate-400">Driver Options (optional)</label>
+          <input
+            id="vol-new-opts"
+            bind:value={newDriverOpts}
+            placeholder="key=value, key2=value2"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+          />
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2">
+        <button
+          type="button"
+          onclick={() => (showCreateModal = false)}
+          class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-4 py-2 text-slate-200"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          disabled={!selectedAgentId || creating || !newName.trim()}
+          class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-4 py-2 font-semibold text-slate-950"
+        >
+          {creating ? 'Creating...' : 'Create Volume'}
+        </button>
+      </div>
+    </form>
+  </div>
+{/if}

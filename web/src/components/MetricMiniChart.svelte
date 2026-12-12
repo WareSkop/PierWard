@@ -96,7 +96,7 @@
     style="height: {svgHeight}px;"
   >
     {#if barLayout.length === 0}
-      <text x={svgWidth / 2} y={svgHeight / 2 + 3} text-anchor="middle" fill="#64748b" font-size="10">
+      <text x={svgWidth / 2} y={svgHeight / 2 + 3} text-anchor="middle" fill="var(--pw-text-muted)" font-size="10">
         No metrics yet
       </text>
     {:else}
@@ -109,7 +109,7 @@
             y={svgHeight - 2}
             width={bar.barW}
             height="1"
-            fill="#1e293b"
+            fill="var(--pw-border)"
           />
           {#if bar.maxH > 0}
             <!-- Max in red -->

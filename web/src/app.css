@@ -18,7 +18,10 @@
   color-scheme: dark;
   --pw-bg-canvas: #0B1120;
   --pw-bg-surface: #0F172A;
+  --pw-bg-elevated: #1E293B;
+  --pw-bg-subtle: #020617;
   --pw-border: #1E293B;
+  --pw-border-strong: #334155;
   --pw-accent: #38BDF8;
   --pw-accent-hover: #0EA5E9;
   --pw-status-running: #10B981;
@@ -27,12 +30,96 @@
   --pw-text-primary: #F8FAFC;
   --pw-text-secondary: #94A3B8;
   --pw-text-muted: #64748B;
+  --pw-shadow: 0 20px 25px -5px rgba(2, 6, 23, 0.65);
+}
+
+:root.light {
+  color-scheme: light;
+  --pw-bg-canvas: #F1F5F9;
+  --pw-bg-surface: #FFFFFF;
+  --pw-bg-elevated: #F8FAFC;
+  --pw-bg-subtle: #F8FAFC;
+  --pw-border: #E2E8F0;
+  --pw-border-strong: #CBD5E1;
+  --pw-accent: #0284C7;
+  --pw-accent-hover: #0369A1;
+  --pw-status-running: #059669;
+  --pw-status-proxy: #0284C7;
+  --pw-status-warn: #D97706;
+  --pw-text-primary: #0F172A;
+  --pw-text-secondary: #475569;
+  --pw-text-muted: #64748B;
+  --pw-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.08);
+
+  /* Remap Tailwind v4 slate & accent tokens for crisp Light Mode across all views */
+  --color-slate-950: #F8FAFC;
+  --color-slate-900: #FFFFFF;
+  --color-slate-800: #E2E8F0;
+  --color-slate-700: #CBD5E1;
+  --color-slate-600: #94A3B8;
+  --color-slate-500: #64748B;
+  --color-slate-400: #475569;
+  --color-slate-300: #334155;
+  --color-slate-200: #1E293B;
+  --color-slate-100: #0F172A;
+  --color-slate-50: #020617;
+
+  --color-sky-100: #0C4A6E;
+  --color-sky-200: #0369A1;
+  --color-sky-300: #0284C7;
+  --color-sky-400: #0284C7;
+
+  --color-emerald-100: #064E3B;
+  --color-emerald-200: #047857;
+  --color-emerald-300: #059669;
+
+  --color-amber-100: #78350F;
+  --color-amber-200: #B45309;
+  --color-amber-300: #D97706;
+
+  --color-rose-100: #881337;
+  --color-rose-200: #BE123C;
+  --color-rose-300: #E11D48;
+
+  --color-violet-200: #6D28D9;
+  --color-violet-300: #7C3AED;
+  --color-purple-300: #7E22CE;
 }
 
 html,
 body {
   background-color: var(--pw-bg-canvas);
   color: var(--pw-text-primary);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.light .text-white:not(.bg-sky-600):not(.bg-sky-500):not(.bg-emerald-600):not(.bg-emerald-500):not(.bg-rose-600):not(.bg-amber-600):not(.keep-white) {
+  color: #0F172A;
+}
+
+.terminal-surface {
+  background-color: #0B1120 !important;
+  color: #E2E8F0 !important;
+  border-color: #1E293B !important;
+}
+
+.terminal-surface .text-slate-400,
+.terminal-surface .text-slate-500 {
+  color: #94A3B8 !important;
+}
+
+.terminal-surface .text-sky-300,
+.terminal-surface .text-sky-400 {
+  color: #7DD3FC !important;
+}
+
+.terminal-surface .text-rose-300,
+.terminal-surface .text-rose-400 {
+  color: #FDA4AF !important;
+}
+
+.terminal-surface .text-emerald-100\/90 {
+  color: #D1FAE5 !important;
 }
 
 textarea, pre, code {

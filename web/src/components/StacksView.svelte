@@ -75,6 +75,8 @@
   let effectivePreview = $state('');
   let editorTab = $state<'compose' | 'env' | 'effective'>('compose');
   let showConfig = $state(false);
+  let sidebarSection = $state<'managed' | 'external'>('managed');
+  let detailTab = $state<'overview' | 'volumes' | 'config' | 'network'>('overview');
   let showNewModal = $state(false);
   let busy = $state(false);
   let feedback = $state('');
@@ -914,6 +916,29 @@
       </button>
     </div>
 
+    <!-- Sidebar Section Switcher: Managed Stacks vs External -->
+    <div class="grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1 text-xs font-medium">
+      <button
+        type="button"
+        onclick={() => (sidebarSection = 'managed')}
+        class="rounded-lg px-2.5 py-1.5 transition {sidebarSection === 'managed'
+          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+          : 'text-slate-400 hover:text-slate-200'}"
+      >
+        Managed ({filteredStacks.length})
+      </button>
+      <button
+        type="button"
+        onclick={() => (sidebarSection = 'external')}
+        class="rounded-lg px-2.5 py-1.5 transition {sidebarSection === 'external'
+          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+          : 'text-slate-400 hover:text-slate-200'}"
+      >
+        External ({filteredExternalCount})
+      </button>
+    </div>
+
+    {#if sidebarSection === 'managed'}
     <!-- View mode, search & sort controls -->
     <div class="space-y-2 rounded-xl border border-slate-800/80 bg-slate-900/50 p-2.5">
       <div class="grid grid-cols-2 gap-1 rounded-lg bg-slate-950 p-1 text-[11px] font-medium">
@@ -1086,8 +1111,8 @@
         </div>
       {/if}
     {/if}
-
-    <div class="pt-3 border-t border-slate-800/80 space-y-2">
+    {:else}
+    <div class="space-y-2.5">
       <div class="flex items-center justify-between">
         <h2 class="text-xs font-semibold text-slate-300 uppercase tracking-wider">
           External Containers ({filteredExternalCount}{filteredExternalCount !== visibleUnmanagedCount ? ` / ${visibleUnmanagedCount}` : ''})
@@ -1141,6 +1166,7 @@
         </div>
       {/if}
     </div>
+    {/if}
   </aside>
 
   <section class="lg:col-span-8 space-y-4">
@@ -1160,13 +1186,50 @@
             <button onclick={restartSelected} disabled={busy} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 px-3 py-1.5 text-xs text-slate-200">Restart</button>
             <button onclick={stopSelected} disabled={busy} class="rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 px-3 py-1.5 text-xs text-amber-300">Stop</button>
             <button onclick={deleteSelected} disabled={busy} class="rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 px-3 py-1.5 text-xs text-rose-300">Delete</button>
-            <button
-              onclick={() => (showConfig = !showConfig)}
-              class="rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-300"
-            >
-              {showConfig ? '▴ Hide Configuration' : '▾ Configuration (compose.yaml)'}
-            </button>
           </div>
+        </div>
+
+        <!-- Detail Sub-Tabs -->
+        <div class="flex flex-wrap gap-1 border-b border-slate-800 pb-2 text-xs">
+          <button
+            type="button"
+            onclick={() => (detailTab = 'overview')}
+            class="rounded-lg px-3 py-1.5 font-medium transition {detailTab === 'overview'
+              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+              : 'text-slate-400 hover:text-white'}"
+          >
+            Overview ({containers.length})
+          </button>
+          <button
+            type="button"
+            onclick={() => (detailTab = 'volumes')}
+            class="rounded-lg px-3 py-1.5 font-medium transition {detailTab === 'volumes'
+              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+              : 'text-slate-400 hover:text-white'}"
+          >
+            Volumes ({displayVolumes.length})
+          </button>
+          <button
+            type="button"
+            onclick={() => (detailTab = 'config')}
+            class="rounded-lg px-3 py-1.5 font-medium transition {detailTab === 'config'
+              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+              : 'text-slate-400 hover:text-white'}"
+          >
+            Configuration
+            {#if (selected.portability_warnings?.length ?? 0) > 0}
+              <span class="ml-1 rounded-full bg-amber-500/20 px-1.5 py-0.2 text-[10px] text-amber-200">{selected.portability_warnings.length}</span>
+            {/if}
+          </button>
+          <button
+            type="button"
+            onclick={() => (detailTab = 'network')}
+            class="rounded-lg px-3 py-1.5 font-medium transition {detailTab === 'network'
+              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+              : 'text-slate-400 hover:text-white'}"
+          >
+            Network &amp; Migration
+          </button>
         </div>
 
         {#if feedback}
@@ -1177,7 +1240,7 @@
         {/if}
 
         {#if showActionOutput}
-          <div class="rounded-xl border border-slate-800 bg-black p-3 space-y-2">
+          <div class="terminal-surface rounded-xl border border-slate-800 bg-black p-3 space-y-2">
             <div class="flex items-center justify-between text-xs">
               <div class="flex items-center gap-2 text-slate-300">
                 {#if actionRunning}
@@ -1198,6 +1261,7 @@
           </div>
         {/if}
 
+        {#if detailTab === 'overview'}
         <!-- Weblinks -->
         <div class="space-y-2">
           <div class="flex items-center justify-between">
@@ -1320,6 +1384,7 @@
         </div>
 
         <!-- Volumes -->
+        {:else if detailTab === 'volumes'}
         <div class="space-y-2">
           <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">
             Volumes ({displayVolumes.length})
@@ -1366,6 +1431,8 @@
         </div>
 
         <!-- Container, Metriken, Console & Live-Logs -->
+        {/if}
+        {#if detailTab === 'overview'}
         <div class="space-y-2">
           <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Containers ({containers.length})</div>
           {#if containers.length === 0}
@@ -1443,7 +1510,7 @@
         </div>
 
         {#if logContainerId}
-          <div class="rounded-xl border border-slate-800 bg-black p-3 space-y-2">
+          <div class="terminal-surface rounded-xl border border-slate-800 bg-black p-3 space-y-2">
             <div class="flex items-center justify-between text-xs text-slate-400">
               <span>Live Log Stream: <code class="text-sky-300">{logContainerId}</code></span>
               <button onclick={() => { logSocket?.close(); logContainerId = ''; }} class="text-rose-400">Close</button>
@@ -1451,9 +1518,10 @@
             <pre class="text-[11px] leading-relaxed text-slate-200 max-h-56 overflow-y-auto whitespace-pre-wrap">{logLines.join('\n') || 'Waiting for log lines...'}</pre>
           </div>
         {/if}
+        {/if}
 
-        {#if showConfig}
-          <div class="space-y-4 pt-2 border-t border-slate-800">
+        {#if detailTab === 'config'}
+          <div class="space-y-4">
             {#if selected.portability_warnings?.length > 0}
               <div class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-1">
                 <div class="text-xs font-semibold text-amber-300">Portability Warnings</div>
@@ -1479,7 +1547,11 @@
             {:else}
               <pre class="w-full rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs text-emerald-200 overflow-x-auto max-h-80">{effectivePreview}</pre>
             {/if}
+          </div>
+        {/if}
 
+        {#if detailTab === 'network'}
+          <div class="space-y-4">
             <!-- IPAM Assignments -->
             <div class="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
               <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Network &amp; IPAM Assignments</div>
@@ -1652,7 +1724,7 @@
         </div>
 
         {#if logContainerId}
-          <div class="rounded-xl border border-slate-800 bg-black p-3 space-y-2">
+          <div class="terminal-surface rounded-xl border border-slate-800 bg-black p-3 space-y-2">
             <div class="flex items-center justify-between text-xs text-slate-400">
               <span>Live Logs: {logContainerId.slice(0, 12)}</span>
               <button onclick={() => { logSocket?.close(); logContainerId = ''; }} class="text-rose-400 hover:text-rose-300">Close</button>
