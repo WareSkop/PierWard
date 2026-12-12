@@ -93,7 +93,8 @@ body {
   transition: background-color 150ms ease, color 150ms ease;
 }
 
-.light .text-white:not(.bg-sky-600):not(.bg-sky-500):not(.bg-emerald-600):not(.bg-emerald-500):not(.bg-rose-600):not(.bg-amber-600):not(.keep-white) {
+.light .text-white:not(.bg-sky-600):not(.bg-sky-500):not(.bg-emerald-600):not(.bg-emerald-500):not(.bg-rose-600):not(.bg-amber-600):not(.keep-white),
+.light .hover\:text-white:hover:not(.bg-sky-600):not(.bg-sky-500):not(.bg-emerald-600):not(.bg-emerald-500):not(.bg-rose-600):not(.bg-amber-600):not(.keep-white) {
   color: #0F172A;
 }
 

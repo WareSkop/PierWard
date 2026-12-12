@@ -203,7 +203,7 @@
     if (metricPoints.length === 0) return [];
     if (metricResolution === 'rollup') {
       return metricPoints.map((p) => ({
-        label: formatTimeLabel(p.ts),
+        label: formatTimeLabel(p.timestamp || ''),
         avg: p.cpu_percent,
         max: p.cpu_max_percent ?? p.cpu_percent,
         samples: p.sample_count,
@@ -211,11 +211,12 @@
     }
     const groups = new Map<string, { label: string; sum: number; max: number; count: number }>();
     for (const p of metricPoints) {
-      const d = new Date(p.ts);
+      const ts = p.timestamp || '';
+      const d = new Date(ts);
       const key = Number.isNaN(d.getTime())
-        ? p.ts.slice(0, 16)
+        ? ts.slice(0, 16)
         : `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}-${d.getUTCHours()}-${d.getUTCMinutes()}`;
-      const label = formatTimeLabel(p.ts);
+      const label = formatTimeLabel(ts);
       const cur = groups.get(key);
       if (!cur) {
         groups.set(key, { label, sum: p.cpu_percent, max: p.cpu_percent, count: 1 });
@@ -237,7 +238,7 @@
     if (metricPoints.length === 0) return [];
     if (metricResolution === 'rollup') {
       return metricPoints.map((p) => ({
-        label: formatTimeLabel(p.ts),
+        label: formatTimeLabel(p.timestamp || ''),
         avg: p.mem_used_bytes,
         max: p.mem_max_bytes ?? p.mem_used_bytes,
         samples: p.sample_count,
@@ -245,11 +246,12 @@
     }
     const groups = new Map<string, { label: string; sum: number; max: number; count: number }>();
     for (const p of metricPoints) {
-      const d = new Date(p.ts);
+      const ts = p.timestamp || '';
+      const d = new Date(ts);
       const key = Number.isNaN(d.getTime())
-        ? p.ts.slice(0, 16)
+        ? ts.slice(0, 16)
         : `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}-${d.getUTCHours()}-${d.getUTCMinutes()}`;
-      const label = formatTimeLabel(p.ts);
+      const label = formatTimeLabel(ts);
       const cur = groups.get(key);
       if (!cur) {
         groups.set(key, { label, sum: p.mem_used_bytes, max: p.mem_used_bytes, count: 1 });
@@ -366,14 +368,14 @@
         </div>
       </div>
 
-      <div class="terminal-surface rounded-lg bg-slate-950 border border-slate-800 p-3 max-h-[420px] overflow-y-auto font-mono text-[11px] space-y-1">
+      <div class="rounded-lg bg-slate-950 border border-slate-800 p-3 h-[calc(100vh-17.5rem)] min-h-[420px] overflow-y-auto font-mono text-[11px] space-y-1">
         {#if logEntries.length === 0}
           <div class="text-slate-500 py-6 text-center">No log entries found for this filter.</div>
         {:else}
           {#each logEntries as entry}
-            <div class="flex gap-2 leading-relaxed {entry.stream === 'stderr' ? 'text-rose-300' : 'text-slate-300'}">
+            <div class="flex gap-2 leading-relaxed {entry.stream === 'stderr' ? 'text-rose-300' : 'text-slate-200'}">
               <span class="text-slate-500 shrink-0">{entry.timestamp.slice(0, 19).replace('T', ' ')}</span>
-              <span class="px-1 rounded bg-slate-800 text-slate-400 shrink-0">{entry.stream}</span>
+              <span class="px-1 rounded bg-slate-800 text-slate-300 shrink-0">{entry.stream}</span>
               <span class="text-sky-400 shrink-0">{entry.stack_name || '_standalone'}/{entry.container_name}</span>
               <span class="break-all">{entry.line}</span>
             </div>
