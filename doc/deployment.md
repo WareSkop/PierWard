@@ -101,7 +101,7 @@ volumes:
 
 #### Enrollment One-Liner (`docker run`)
 
-In the web UI (*Agents → Generate Enrollment Command*) or via `POST /api/v1/agents/enroll-token`, the Hub generates a single-use 24-hour enrollment token and ready-to-run commands:
+In the web UI (*Agents → + Enroll Agent → Generate Enrollment Command*) or via `POST /api/v1/agents/enroll-token`, the Hub generates a single-use 24-hour enrollment token and ready-to-run commands:
 
 ```bash
 docker run -d \
