@@ -414,6 +414,7 @@ func (a *LocalAdapter) ListVolumes(ctx context.Context, stackFilter string) ([]V
 		}
 	}
 
+	normalizedFilter := normalizeComposeProject(stackFilter)
 	out := make([]VolumeInfo, 0, len(vols))
 	for _, v := range vols {
 		if cs := usedBy[v.Name]; len(cs) > 0 {
@@ -424,7 +425,7 @@ func (a *LocalAdapter) ListVolumes(ctx context.Context, stackFilter string) ([]V
 		if v.Stack == "" {
 			v.Stack = volStack[v.Name]
 		}
-		if stackFilter != "" && !strings.EqualFold(v.Stack, stackFilter) {
+		if stackFilter != "" && !strings.EqualFold(v.Stack, stackFilter) && (normalizedFilter == "" || !strings.EqualFold(v.Stack, normalizedFilter)) {
 			continue
 		}
 		out = append(out, v)

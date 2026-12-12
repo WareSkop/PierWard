@@ -23,10 +23,11 @@
   let loading = $state(true);
   let setupRequired = $state(false);
   let user = $state<User | null>(null);
-  let version = $state('0.5.1');
+  let version = $state('0.5.2');
 
   let view = $state<'stacks' | 'agents' | 'networks' | 'volumes' | 'backups' | 'updates' | 'observability' | 'git'>('stacks');
-  let openVolumeTarget = $state<{ agentId: string; volumeName: string } | null>(null);
+  let openVolumeTarget = $state<{ agentId: string; volumeName: string; fromStack?: { id: string; name: string } } | null>(null);
+  let returnStackId = $state<string | null>(null);
   let agents = $state<Agent[]>([]);
   let networks = $state<NetworkRecord[]>([]);
   let systemUpdatesCount = $state(0);
@@ -134,7 +135,10 @@
               Networks &amp; IPAM ({networks.length})
             </button>
             <button
-              onclick={() => (view = 'volumes')}
+              onclick={() => {
+                openVolumeTarget = null;
+                view = 'volumes';
+              }}
               class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'volumes' ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35' : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/60'}"
             >
               Volumes
@@ -185,9 +189,11 @@
         <StacksView
           {agents}
           {networks}
+          initialStackId={returnStackId}
+          onInitialStackConsumed={() => (returnStackId = null)}
           onAgentsChanged={refreshShared}
-          onOpenVolume={(agentId, volumeName) => {
-            openVolumeTarget = { agentId, volumeName };
+          onOpenVolume={(agentId, volumeName, fromStack) => {
+            openVolumeTarget = { agentId, volumeName, fromStack };
             view = 'volumes';
           }}
         />
@@ -200,7 +206,12 @@
           {agents}
           initialAgentId={openVolumeTarget?.agentId}
           initialVolumeName={openVolumeTarget?.volumeName}
+          initialReturnStack={openVolumeTarget?.fromStack ?? null}
           onInitialConsumed={() => (openVolumeTarget = null)}
+          onBackToStack={(stackId) => {
+            returnStackId = stackId;
+            view = 'stacks';
+          }}
         />
       {:else if view === 'backups'}
         <BackupsView {agents} />

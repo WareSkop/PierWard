@@ -109,7 +109,7 @@ This document defines the HTTP and WebSocket interfaces between the embedded Sve
 | `GET` | `/api/v1/backup/runs` | Backup run history (filters: `stack_id`, `status`) |
 | `POST` | `/api/v1/backup/run-now` | Trigger immediate backup `{ "stack_id": "...", "policy_id": "..." }` |
 | `GET` | `/api/v1/backup/snapshots` | List snapshots for `?target_id=...&stack_id=...` |
-| `POST` | `/api/v1/backup/restore` | Restore `{ "agent_id": "...", "target_id": "...", "snapshot_id": "...", "target_path": "..." }` |
+| `POST` | `/api/v1/backup/restore` | Restore `{ "agent_id": "...", "target_id": "...", "snapshot_id": "...", "mode": "folder\|container", "target_path": "...", "stack_id": "...", "stack_name": "..." }` |
 | `POST` | `/api/v1/backup/maintenance` | Run `forget`, `check`, or `unlock` on a target via an agent |
 
 ### 2.6 Image Updates & OCI Registries (incl. `/v2/` Pull-Through)
@@ -155,3 +155,4 @@ This document defines the HTTP and WebSocket interfaces between the embedded Sve
 | :--- | :--- | :--- |
 | `/api/v1/ws/events` | Global UI event stream (agent online/offline, stack state, backup/update/image upload progress incl. `image.upload.progress`) | JSON `{ "event": "...", "data": {...} }` |
 | `/api/v1/ws/logs/{agentId}/{containerId}` | Live container log tail relayed via Hub → Agent | JSON `{ "ts": "...", "stream": "stdout\|stderr", "line": "..." }` |
+| `/api/v1/ws/backup/restore` | Live backup restore stream (`folder` or `container` mode) | JSON `{ "type": "progress", "stage": "...", "message": "...", "percent": 0-100, "current": 0, "total": 0, "ts": "..." }` and `{ "type": "done", "ok": true\|false, "result": {...}, "error": "..." }` |

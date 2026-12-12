@@ -847,7 +847,7 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		if err := protocol.DecodePayload(req, &p); err != nil {
 			return nil, err
 		}
-		return a.backupTransfers.StartRestore(ctx, p)
+		return a.backupTransfers.StartRestore(ctx, a.newBackupEngine(ctx), p)
 	})
 
 	disp.Handle(protocol.TypeBackupHubRestoreChunk, func(_ context.Context, req protocol.Envelope) (any, error) {
@@ -863,7 +863,22 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		if err := protocol.DecodePayload(req, &p); err != nil {
 			return nil, err
 		}
-		return a.backupTransfers.FinishRestore(ctx, p)
+		var onProgress backup.RestoreProgressFunc
+		if req.StreamID != "" {
+			onProgress = func(stage, message string, percent int) {
+				env, eErr := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeBackupRestoreProgress, protocol.BackupRestoreProgressPayload{
+					Stage:     stage,
+					Message:   message,
+					Percent:   percent,
+					Timestamp: time.Now().UTC(),
+				})
+				if eErr == nil {
+					env.StreamID = req.StreamID
+					_ = disp.Send(ctx, env)
+				}
+			}
+		}
+		return a.backupTransfers.FinishRestore(ctx, p, onProgress)
 	})
 
 	disp.Handle(protocol.TypeBackupHubRestoreAbort, func(_ context.Context, req protocol.Envelope) (any, error) {
@@ -887,14 +902,39 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		if err := protocol.DecodePayload(req, &p); err != nil {
 			return nil, err
 		}
+		var onProgress backup.RestoreProgressFunc
+		if req.StreamID != "" {
+			onProgress = func(stage, message string, percent int) {
+				env, eErr := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeBackupRestoreProgress, protocol.BackupRestoreProgressPayload{
+					Stage:     stage,
+					Message:   message,
+					Percent:   percent,
+					Timestamp: time.Now().UTC(),
+				})
+				if eErr == nil {
+					env.StreamID = req.StreamID
+					_ = disp.Send(ctx, env)
+				}
+			}
+		}
+		if strings.EqualFold(strings.TrimSpace(p.Mode), "container") {
+			return a.newBackupEngine(ctx).RestoreResticToStack(ctx, p, onProgress)
+		}
 		started := time.Now()
+		if onProgress != nil {
+			onProgress("restoring", fmt.Sprintf("Restoring snapshot %s to %s...", p.SnapshotID, p.TargetPath), 30)
+		}
 		out, err := a.cfg.BackupRunner.Restore(ctx, p.Target, p.SnapshotID, p.TargetPath, p.IncludePaths)
 		if err != nil {
 			return nil, err
 		}
+		if onProgress != nil {
+			onProgress("completed", fmt.Sprintf("Restored snapshot %s to %s.", p.SnapshotID, p.TargetPath), 100)
+		}
 		return protocol.BackupRestoreResult{
 			SnapshotID: p.SnapshotID,
 			TargetPath: p.TargetPath,
+			Mode:       "folder",
 			Restored:   true,
 			Output:     out,
 			DurationMs: time.Since(started).Milliseconds(),

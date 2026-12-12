@@ -6,10 +6,11 @@
     agentId: string;
     agentName: string;
     volumeName: string;
+    backLabel?: string;
     onBack: () => void;
   }
 
-  let { agentId, agentName, volumeName, onBack }: Props = $props();
+  let { agentId, agentName, volumeName, backLabel = '← Back to Volumes', onBack }: Props = $props();
 
   let currentPath = $state('');
   let entries = $state<VolumeFileEntry[]>([]);
@@ -257,7 +258,7 @@
           onclick={onBack}
           class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs text-slate-200"
         >
-          ← Back to Volumes
+          {backLabel}
         </button>
         <div>
           <h2 class="text-base font-semibold text-white font-mono">{volumeName}</h2>

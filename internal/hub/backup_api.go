@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"pierward/internal/gitstore"
@@ -649,58 +650,183 @@ func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps})
 }
 
-func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		AgentID      string   `json:"agent_id"`
-		TargetID     string   `json:"target_id"`
-		SnapshotID   string   `json:"snapshot_id"`
-		TargetPath   string   `json:"target_path"`
-		IncludePaths []string `json:"include_paths"`
-		StackName    string   `json:"stack_name"`
+type backupRestoreRequest struct {
+	AgentID      string   `json:"agent_id"`
+	TargetID     string   `json:"target_id"`
+	SnapshotID   string   `json:"snapshot_id"`
+	Mode         string   `json:"mode"` // "folder" | "container"
+	TargetPath   string   `json:"target_path"`
+	IncludePaths []string `json:"include_paths"`
+	StackID      string   `json:"stack_id"`
+	StackName    string   `json:"stack_name"`
+}
+
+func (s *Server) executeBackupRestore(
+	ctx context.Context,
+	actor string,
+	req backupRestoreRequest,
+	onProgress func(protocol.BackupRestoreProgressPayload),
+) (protocol.BackupRestoreResult, int, string, error) {
+	var res protocol.BackupRestoreResult
+	req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
+	if req.Mode == "" {
+		req.Mode = "folder"
 	}
+	if req.Mode != "folder" && req.Mode != "container" {
+		return res, http.StatusBadRequest, "INVALID_INPUT", fmt.Errorf("unsupported restore mode %q", req.Mode)
+	}
+
+	var composeYAML string
+	if strings.TrimSpace(req.StackID) != "" {
+		st, err := s.store.GetStack(ctx, strings.TrimSpace(req.StackID))
+		if err != nil {
+			return res, http.StatusNotFound, "STACK_NOT_FOUND", errors.New("stack not found")
+		}
+		if req.AgentID == "" {
+			req.AgentID = st.AgentID
+		}
+		if req.StackName == "" {
+			req.StackName = st.Name
+		}
+		composeYAML = st.ComposeYAML
+	}
+
+	if req.AgentID == "" || req.TargetID == "" || req.SnapshotID == "" {
+		return res, http.StatusBadRequest, "INVALID_INPUT", errors.New("agent_id, target_id, and snapshot_id are required")
+	}
+	if req.Mode == "folder" && strings.TrimSpace(req.TargetPath) == "" {
+		return res, http.StatusBadRequest, "INVALID_INPUT", errors.New("target_path is required for folder restore")
+	}
+	if req.Mode == "container" && strings.TrimSpace(req.StackName) == "" {
+		return res, http.StatusBadRequest, "INVALID_INPUT", errors.New("stack_id or stack_name is required for container restore")
+	}
+
+	tRec, err := s.store.GetBackupTarget(ctx, req.TargetID)
+	if err != nil {
+		return res, http.StatusNotFound, "TARGET_NOT_FOUND", errors.New("backup target not found")
+	}
+	protoTarget, err := s.buildProtocolTarget(tRec)
+	if err != nil {
+		return res, http.StatusLocked, "AGE_KEY_LOCKED", err
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+
+	if tRec.Type == "hub" {
+		var rErr error
+		res, rErr = s.restoreHubBackup(callCtx, tRec, req.AgentID, req.SnapshotID, req.TargetPath, req.Mode, req.StackName, composeYAML, onProgress)
+		if rErr != nil {
+			return res, http.StatusBadGateway, "RESTORE_FAILED", rErr
+		}
+	} else {
+		if err := s.agents.CallAgentWithRestoreProgress(callCtx, req.AgentID, protocol.TypeBackupRestore, protocol.BackupRestorePayload{
+			Target:       protoTarget,
+			SnapshotID:   req.SnapshotID,
+			TargetPath:   req.TargetPath,
+			Mode:         req.Mode,
+			ComposeYAML:  composeYAML,
+			IncludePaths: req.IncludePaths,
+			StackName:    req.StackName,
+		}, &res, onProgress); err != nil {
+			return res, http.StatusBadGateway, "RESTORE_FAILED", err
+		}
+	}
+
+	s.store.RecordAudit(ctx, actor, "backup.restore", req.SnapshotID, map[string]any{
+		"agent_id":    req.AgentID,
+		"mode":        req.Mode,
+		"stack_name":  req.StackName,
+		"target_path": res.TargetPath,
+	})
+	return res, http.StatusOK, "", nil
+}
+
+func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
+	var req backupRestoreRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
 		return
 	}
-	if req.AgentID == "" || req.TargetID == "" || req.SnapshotID == "" || req.TargetPath == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "agent_id, target_id, snapshot_id, and target_path are required", nil)
+	res, status, code, err := s.executeBackupRestore(r.Context(), userFromContext(r).Username, req, nil)
+	if err != nil {
+		writeError(w, status, code, err.Error(), nil)
 		return
 	}
-	tRec, err := s.store.GetBackupTarget(r.Context(), req.TargetID)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "TARGET_NOT_FOUND", "Backup target not found", nil)
-		return
+	writeJSON(w, http.StatusOK, map[string]any{"result": res})
+}
+
+func (s *Server) handleBackupRestoreWS(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	req := backupRestoreRequest{
+		AgentID:    strings.TrimSpace(q.Get("agent_id")),
+		TargetID:   strings.TrimSpace(q.Get("target_id")),
+		SnapshotID: strings.TrimSpace(q.Get("snapshot_id")),
+		Mode:       strings.TrimSpace(q.Get("mode")),
+		TargetPath: strings.TrimSpace(q.Get("target_path")),
+		StackID:    strings.TrimSpace(q.Get("stack_id")),
+		StackName:  strings.TrimSpace(q.Get("stack_name")),
 	}
-	protoTarget, err := s.buildProtocolTarget(tRec)
-	if err != nil {
-		writeError(w, http.StatusLocked, "AGE_KEY_LOCKED", err.Error(), nil)
-		return
+	actor := "system"
+	if u := userFromContext(r); u.Username != "" {
+		actor = u.Username
 	}
 
-	callCtx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
-	defer cancel()
-	var res protocol.BackupRestoreResult
-	if tRec.Type == "hub" {
-		var rErr error
-		res, rErr = s.restoreHubBackup(callCtx, tRec, req.AgentID, req.SnapshotID, req.TargetPath, req.StackName)
-		if rErr != nil {
-			writeError(w, http.StatusBadGateway, "RESTORE_FAILED", rErr.Error(), nil)
-			return
-		}
-	} else {
-		if err := s.agents.CallAgent(callCtx, req.AgentID, protocol.TypeBackupRestore, protocol.BackupRestorePayload{
-			Target:       protoTarget,
-			SnapshotID:   req.SnapshotID,
-			TargetPath:   req.TargetPath,
-			IncludePaths: req.IncludePaths,
-			StackName:    req.StackName,
-		}, &res); err != nil {
-			writeError(w, http.StatusBadGateway, "RESTORE_FAILED", err.Error(), nil)
-			return
-		}
+	conn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
 	}
-	s.store.RecordAudit(r.Context(), userFromContext(r).Username, "backup.restore", req.SnapshotID, map[string]any{"agent_id": req.AgentID, "target_path": req.TargetPath})
-	writeJSON(w, http.StatusOK, map[string]any{"result": res})
+	defer conn.Close()
+
+	var writeMu sync.Mutex
+	sendJSON := func(v any) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.WriteJSON(v)
+	}
+
+	opCtx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	defer cancel()
+
+	go func() {
+		for {
+			if _, _, rErr := conn.ReadMessage(); rErr != nil {
+				cancel()
+				return
+			}
+		}
+	}()
+
+	onProgress := func(p protocol.BackupRestoreProgressPayload) {
+		ts := p.Timestamp
+		if ts.IsZero() {
+			ts = time.Now().UTC()
+		}
+		sendJSON(map[string]any{
+			"type":    "progress",
+			"stage":   p.Stage,
+			"message": p.Message,
+			"percent": p.Percent,
+			"current": p.Current,
+			"total":   p.Total,
+			"ts":      ts.Format("15:04:05"),
+		})
+	}
+
+	res, _, _, err := s.executeBackupRestore(opCtx, actor, req, onProgress)
+	if err != nil {
+		sendJSON(map[string]any{
+			"type":  "done",
+			"ok":    false,
+			"error": err.Error(),
+		})
+		return
+	}
+	sendJSON(map[string]any{
+		"type":   "done",
+		"ok":     true,
+		"result": res,
+	})
 }
 
 func (s *Server) handleBackupMaintenance(w http.ResponseWriter, r *http.Request) {

@@ -106,8 +106,15 @@ Configurable GFS rules per policy:
 
 ---
 
-## 5. Restore Interface (`backup.restore`)
+## 5. Restore Interface (`backup.restore` & `backup.hub.restore.*`)
 
-Supports two modes:
-1. **Volume/File Restore:** `restic restore <snapshot_id> --target <target_path>` (into a staging directory or directly into stack volumes while containers are stopped, with UID/GID alignment for Rootless Podman).
-2. **DB Restore Support:** Restores `--stdin` dumps and optionally imports them back into freshly started DB containers (`psql`, `mariadb`, `mongorestore`).
+Supports two restore modes with live progress reporting (`backup.restore.progress` / `GET /api/v1/ws/backup/restore`):
+1. **Restore to Folder (`mode: "folder"`):**
+   - **Restic:** `restic restore <snapshot_id> --target <target_path>`
+   - **Hub-Pull Archive:** Streams `.tar.zst` from Hub to Agent and extracts safely into `<target_path>`.
+2. **Restore to Container / Stack (`mode: "container"`):**
+   - Stops all running containers of the target stack in reverse dependency order (`ComputeColdBackupStopOrder`), with a `defer` safety net to restart stopped containers even on failure.
+   - Clears existing contents of the stack directory, restored bind mounts, and named volumes before extracting snapshot files (keeping the mountpoint directories themselves intact).
+   - Restores stack files, bind mounts, and named volumes (via direct mountpoint extraction or `VolumeExecHelper` tar stream).
+   - Restarts all previously stopped containers in dependency order.
+3. **DB Restore Support:** Restores `--stdin` dumps and stages them in `<stackDir>/.pierward-restored-dumps` (for Hub-Pull archives) or target path for manual/scripted import (`psql`, `mariadb`, `mongorestore`).

@@ -866,15 +866,52 @@ export const api = {
     return req<{ snapshots: BackupSnapshot[] }>(`/api/v1/backup/snapshots?${p.toString()}`);
   },
   restoreBackup: (payload: {
-    agent_id: string;
+    agent_id?: string;
     target_id: string;
     snapshot_id: string;
-    target_path: string;
+    mode?: 'folder' | 'container';
+    target_path?: string;
+    stack_id?: string;
+    stack_name?: string;
     include_paths?: string[];
-  }) => req<{ result: { snapshot_id: string; target_path: string; restored: boolean; output?: string } }>('/api/v1/backup/restore', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  }),
+  }) =>
+    req<{
+      result: {
+        snapshot_id: string;
+        target_path: string;
+        mode?: string;
+        restored: boolean;
+        restored_paths?: string[];
+        restored_volumes?: string[];
+        restarted_containers?: string[];
+        warnings?: string[];
+        output?: string;
+      };
+    }>('/api/v1/backup/restore', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  backupRestoreWsURL: (params: {
+    agent_id?: string;
+    target_id: string;
+    snapshot_id: string;
+    mode: 'folder' | 'container';
+    target_path?: string;
+    stack_id?: string;
+    stack_name?: string;
+  }) => {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const q = new URLSearchParams({
+      target_id: params.target_id,
+      snapshot_id: params.snapshot_id,
+      mode: params.mode,
+    });
+    if (params.agent_id) q.set('agent_id', params.agent_id);
+    if (params.target_path) q.set('target_path', params.target_path);
+    if (params.stack_id) q.set('stack_id', params.stack_id);
+    if (params.stack_name) q.set('stack_name', params.stack_name);
+    return `${proto}//${location.host}/api/v1/ws/backup/restore?${q.toString()}`;
+  },
   backupMaintenance: (payload: {
     agent_id?: string;
     target_id: string;

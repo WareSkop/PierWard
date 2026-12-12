@@ -316,6 +316,7 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	mux.HandleFunc("GET /api/v1/ws/logs/{agentId}/{containerId}", s.requireAuth(s.handleUILogsWS))
 	mux.HandleFunc("GET /api/v1/ws/stacks/{id}/action", s.requireAuth(s.handleUIStackActionWS))
 	mux.HandleFunc("GET /api/v1/ws/exec/{agentId}/{containerId}", s.requireAuth(s.handleUIExecWS))
+	mux.HandleFunc("GET /api/v1/ws/backup/restore", s.requireAuth(s.handleBackupRestoreWS))
 
 	// OCI v2 Pull-Through Registry Proxy (read-only)
 	mux.HandleFunc("/v2/", s.handleRegistryV2)

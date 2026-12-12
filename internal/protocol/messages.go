@@ -63,6 +63,7 @@ const (
 	TypeBackupHubRestoreChunk  = "backup.hub.restore.chunk"
 	TypeBackupHubRestoreFinish = "backup.hub.restore.finish"
 	TypeBackupHubRestoreAbort  = "backup.hub.restore.abort"
+	TypeBackupRestoreProgress  = "backup.restore.progress"
 	TypeUpdateCheck       = "update.check"
 	TypeUpdateApply       = "update.apply"
 	TypeImageList         = "image.list"
@@ -296,16 +297,33 @@ type BackupRestorePayload struct {
 	Target       BackupTargetConfig `json:"target"`
 	SnapshotID   string             `json:"snapshot_id"`
 	TargetPath   string             `json:"target_path"`
+	Mode         string             `json:"mode,omitempty"` // "folder" | "container"
+	ComposeYAML  string             `json:"compose_yaml,omitempty"`
 	IncludePaths []string           `json:"include_paths,omitempty"`
 	StackName    string             `json:"stack_name,omitempty"`
 }
 
 type BackupRestoreResult struct {
-	SnapshotID string `json:"snapshot_id"`
-	TargetPath string `json:"target_path"`
-	Restored   bool   `json:"restored"`
-	Output     string `json:"output,omitempty"`
-	DurationMs int64  `json:"duration_ms"`
+	SnapshotID          string   `json:"snapshot_id"`
+	TargetPath          string   `json:"target_path"`
+	Mode                string   `json:"mode,omitempty"`
+	Restored            bool     `json:"restored"`
+	RestoredPaths       []string `json:"restored_paths,omitempty"`
+	RestoredVolumes     []string `json:"restored_volumes,omitempty"`
+	RestartedContainers []string `json:"restarted_containers,omitempty"`
+	Warnings            []string `json:"warnings,omitempty"`
+	Output              string   `json:"output,omitempty"`
+	DurationMs          int64    `json:"duration_ms"`
+}
+
+// BackupRestoreProgressPayload streams restore progress updates from Agent to Hub.
+type BackupRestoreProgressPayload struct {
+	Stage     string    `json:"stage"`
+	Message   string    `json:"message"`
+	Percent   int       `json:"percent"`
+	Current   int64     `json:"current,omitempty"`
+	Total     int64     `json:"total,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
 }
 
 type BackupMaintenancePayload struct {
@@ -708,10 +726,14 @@ type BackupHubPullAbortPayload struct {
 
 // BackupHubRestoreStartPayload starts a streamed .tar.zst restore from the Hub to the Agent.
 type BackupHubRestoreStartPayload struct {
-	TransferID string `json:"transfer_id"`
-	SnapshotID string `json:"snapshot_id"`
-	TargetPath string `json:"target_path"`
-	StackName  string `json:"stack_name,omitempty"`
+	TransferID     string   `json:"transfer_id"`
+	SnapshotID     string   `json:"snapshot_id"`
+	TargetPath     string   `json:"target_path"`
+	Mode           string   `json:"mode,omitempty"` // "folder" | "container"
+	StackName      string   `json:"stack_name,omitempty"`
+	ComposeYAML    string   `json:"compose_yaml,omitempty"`
+	ArchivePaths   []string `json:"archive_paths,omitempty"`
+	ArchiveVolumes []string `json:"archive_volumes,omitempty"`
 }
 
 // BackupHubRestoreChunkPayload delivers a base64-encoded chunk of a Hub backup archive to the Agent.

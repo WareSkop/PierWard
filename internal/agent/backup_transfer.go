@@ -10,6 +10,7 @@ import (
 	"hash"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -47,15 +48,22 @@ type hubPullSession struct {
 }
 
 type hubRestoreSession struct {
-	transferID   string
-	snapshotID   string
-	targetPath   string
-	startedAt    time.Time
-	lastActivity time.Time
-	pr           *io.PipeReader
-	pw           *io.PipeWriter
-	cancel       context.CancelFunc
-	doneCh       chan error
+	transferID     string
+	snapshotID     string
+	targetPath     string
+	mode           string
+	stackName      string
+	composeYAML    string
+	archivePaths   []string
+	archiveVolumes []string
+	stagingDir     string
+	eng            *backup.Engine
+	startedAt      time.Time
+	lastActivity   time.Time
+	pr             *io.PipeReader
+	pw             *io.PipeWriter
+	cancel         context.CancelFunc
+	doneCh         chan error
 
 	mu            sync.Mutex
 	nextSeq       uint64
@@ -231,12 +239,35 @@ func (m *backupTransferManager) AbortPull(req protocol.BackupHubPullAbortPayload
 	return map[string]any{"aborted": sess != nil}, nil
 }
 
-func (m *backupTransferManager) StartRestore(rootCtx context.Context, req protocol.BackupHubRestoreStartPayload) (map[string]any, error) {
+func (m *backupTransferManager) StartRestore(rootCtx context.Context, eng *backup.Engine, req protocol.BackupHubRestoreStartPayload) (map[string]any, error) {
 	transferID := strings.TrimSpace(req.TransferID)
 	if transferID == "" {
 		return nil, errors.New("transfer_id is required")
 	}
-	if strings.TrimSpace(req.TargetPath) == "" {
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "folder"
+	}
+	if mode != "folder" && mode != "container" {
+		return nil, fmt.Errorf("unsupported restore mode %q", req.Mode)
+	}
+
+	extractPath := strings.TrimSpace(req.TargetPath)
+	var stagingDir string
+	if mode == "container" {
+		if strings.TrimSpace(req.StackName) == "" {
+			return nil, errors.New("stack_name is required for container restore")
+		}
+		if eng == nil {
+			return nil, errors.New("backup engine is nil")
+		}
+		tmpDir, err := os.MkdirTemp("", "pierward-hub-restore-*")
+		if err != nil {
+			return nil, fmt.Errorf("create restore staging dir: %w", err)
+		}
+		stagingDir = tmpDir
+		extractPath = tmpDir
+	} else if extractPath == "" {
 		return nil, errors.New("target_path is required")
 	}
 
@@ -245,10 +276,16 @@ func (m *backupTransferManager) StartRestore(rootCtx context.Context, req protoc
 	m.mu.Lock()
 	if _, exists := m.restores[transferID]; exists {
 		m.mu.Unlock()
+		if stagingDir != "" {
+			_ = os.RemoveAll(stagingDir)
+		}
 		return nil, fmt.Errorf("restore transfer %q already exists", transferID)
 	}
 	if len(m.restores) >= m.maxConcurrent {
 		m.mu.Unlock()
+		if stagingDir != "" {
+			_ = os.RemoveAll(stagingDir)
+		}
 		return nil, fmt.Errorf("too many concurrent hub backup restores (max %d)", m.maxConcurrent)
 	}
 
@@ -256,23 +293,30 @@ func (m *backupTransferManager) StartRestore(rootCtx context.Context, req protoc
 	restoreCtx, cancel := context.WithCancel(rootCtx)
 	now := time.Now()
 	sess := &hubRestoreSession{
-		transferID:   transferID,
-		snapshotID:   req.SnapshotID,
-		targetPath:   req.TargetPath,
-		startedAt:    now,
-		lastActivity: now,
-		pr:           pr,
-		pw:           pw,
-		cancel:       cancel,
-		doneCh:       make(chan error, 1),
-		hash:         sha256.New(),
+		transferID:     transferID,
+		snapshotID:     req.SnapshotID,
+		targetPath:     extractPath,
+		mode:           mode,
+		stackName:      strings.TrimSpace(req.StackName),
+		composeYAML:    req.ComposeYAML,
+		archivePaths:   append([]string(nil), req.ArchivePaths...),
+		archiveVolumes: append([]string(nil), req.ArchiveVolumes...),
+		stagingDir:     stagingDir,
+		eng:            eng,
+		startedAt:      now,
+		lastActivity:   now,
+		pr:             pr,
+		pw:             pw,
+		cancel:         cancel,
+		doneCh:         make(chan error, 1),
+		hash:           sha256.New(),
 	}
 	m.restores[transferID] = sess
 	m.mu.Unlock()
 
 	logging.SafeGo(slog.Default(), "agent-hub-backup-restore-"+transferID, func() {
 		defer pr.Close()
-		err := backup.ExtractStackArchive(restoreCtx, pr, req.TargetPath)
+		err := backup.ExtractStackArchive(restoreCtx, pr, extractPath)
 		if err != nil {
 			_ = pr.CloseWithError(err)
 		}
@@ -327,7 +371,7 @@ func (m *backupTransferManager) WriteRestoreChunk(req protocol.BackupHubRestoreC
 	return map[string]any{"seq": req.Seq, "accepted": true}, nil
 }
 
-func (m *backupTransferManager) FinishRestore(ctx context.Context, req protocol.BackupHubRestoreFinishPayload) (protocol.BackupRestoreResult, error) {
+func (m *backupTransferManager) FinishRestore(ctx context.Context, req protocol.BackupHubRestoreFinishPayload, onProgress backup.RestoreProgressFunc) (protocol.BackupRestoreResult, error) {
 	transferID := strings.TrimSpace(req.TransferID)
 	if transferID == "" {
 		return protocol.BackupRestoreResult{}, errors.New("transfer_id is required")
@@ -339,6 +383,9 @@ func (m *backupTransferManager) FinishRestore(ctx context.Context, req protocol.
 	m.mu.Unlock()
 	if sess == nil {
 		return protocol.BackupRestoreResult{}, fmt.Errorf("restore transfer %q not found", transferID)
+	}
+	if sess.stagingDir != "" {
+		defer os.RemoveAll(sess.stagingDir)
 	}
 
 	sess.mu.Lock()
@@ -372,9 +419,29 @@ func (m *backupTransferManager) FinishRestore(ctx context.Context, req protocol.
 		return protocol.BackupRestoreResult{}, extractErr
 	}
 
+	if sess.mode == "container" {
+		res, err := sess.eng.RestoreHubArchiveToStack(
+			ctx,
+			sess.stagingDir,
+			sess.stackName,
+			sess.composeYAML,
+			sess.archivePaths,
+			sess.archiveVolumes,
+			onProgress,
+		)
+		if err != nil {
+			return res, err
+		}
+		res.SnapshotID = sess.snapshotID
+		res.Output = fmt.Sprintf("Extracted %d bytes (sha256:%s) and restored stack %s", bytesReceived, actualSHA, sess.stackName)
+		res.DurationMs = time.Since(sess.startedAt).Milliseconds()
+		return res, nil
+	}
+
 	return protocol.BackupRestoreResult{
 		SnapshotID: sess.snapshotID,
 		TargetPath: sess.targetPath,
+		Mode:       "folder",
 		Restored:   true,
 		Output:     fmt.Sprintf("Extracted %d bytes (sha256:%s)", bytesReceived, actualSHA),
 		DurationMs: time.Since(sess.startedAt).Milliseconds(),
@@ -394,6 +461,9 @@ func (m *backupTransferManager) AbortRestore(req protocol.BackupHubRestoreAbortP
 		sess.cancel()
 		_ = sess.pw.Close()
 		_ = sess.pr.Close()
+		if sess.stagingDir != "" {
+			_ = os.RemoveAll(sess.stagingDir)
+		}
 	}
 	return map[string]any{"aborted": sess != nil}, nil
 }
@@ -432,6 +502,9 @@ func (m *backupTransferManager) evictIdle() {
 		s.cancel()
 		_ = s.pw.Close()
 		_ = s.pr.Close()
+		if s.stagingDir != "" {
+			_ = os.RemoveAll(s.stagingDir)
+		}
 	}
 }
 

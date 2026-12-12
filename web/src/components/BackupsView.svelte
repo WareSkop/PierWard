@@ -56,9 +56,16 @@
   // Snapshot browser & restore
   let snapTargetId = $state('');
   let snapStackId = $state('');
+  let restoreMode = $state<'folder' | 'container'>('folder');
   let restoreSnapshotId = $state('');
   let restoreAgentId = $state('');
+  let restoreStackId = $state('');
   let restoreTargetPath = $state('/tmp/pierward-restore');
+  let restoring = $state(false);
+  let restorePercent = $state(0);
+  let restoreStage = $state('');
+  let restoreLogs = $state<{ ts: string; stage: string; message: string; percent: number }[]>([]);
+  let restoreSocket: WebSocket | null = null;
 
   // Notification channel form
   let cName = $state('');
@@ -134,6 +141,7 @@
       if (!pTargetId && targets.length > 0) pTargetId = targets[0].id;
       if (!snapTargetId && targets.length > 0) snapTargetId = targets[0].id;
       if (!restoreAgentId && agents.length > 0) restoreAgentId = agents[0].id;
+      if (!restoreStackId && stacks.length > 0) restoreStackId = stacks[0].id;
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to load backup data';
     }
@@ -277,20 +285,128 @@
     }
   }
 
-  async function executeRestore() {
+  function selectSnapshotForRestore(sn: BackupSnapshot) {
+    restoreSnapshotId = sn.short_id || sn.id;
+    const stackTag = (sn.tags ?? []).find((t) => t.startsWith('stack:'));
+    if (stackTag) {
+      const name = stackTag.slice('stack:'.length);
+      const matched = stacks.find((s) => s.name.toLowerCase() === name.toLowerCase());
+      if (matched) {
+        restoreStackId = matched.id;
+        restoreAgentId = matched.agent_id;
+      }
+    }
+  }
+
+  function executeRestore() {
+    if (restoring) return;
+    const snapId = restoreSnapshotId.trim();
+    if (!snapTargetId || !snapId) {
+      error = 'Backup Target and Snapshot ID are required.';
+      return;
+    }
+    if (restoreMode === 'folder') {
+      if (!restoreAgentId || !restoreTargetPath.trim()) {
+        error = 'Target Agent and Target Path are required for folder restore.';
+        return;
+      }
+    } else {
+      const st = stacks.find((s) => s.id === restoreStackId);
+      if (!st) {
+        error = 'Target Stack is required for container restore.';
+        return;
+      }
+      const msg =
+        `Restore snapshot "${snapId}" directly to stack "${st.name}"?\n\n` +
+        `This will STOP all running containers in "${st.name}", DELETE all existing files in the stack directory and its volumes, ` +
+        `restore the snapshot contents, and restart the containers.`;
+      if (!confirm(msg)) return;
+    }
+
+    restoreSocket?.close();
+    restoring = true;
+    restorePercent = 0;
+    restoreStage = 'connecting';
+    restoreLogs = [];
     error = '';
     notice = '';
-    try {
-      const res = await api.restoreBackup({
-        agent_id: restoreAgentId,
-        target_id: snapTargetId,
-        snapshot_id: restoreSnapshotId.trim(),
-        target_path: restoreTargetPath.trim(),
-      });
-      notice = `Snapshot ${res.result.snapshot_id} restored to ${res.result.target_path}.`;
-    } catch (err) {
-      error = err instanceof Error ? err.message : 'Restore failed';
-    }
+
+    const selectedStack = stacks.find((s) => s.id === restoreStackId);
+    const wsURL = api.backupRestoreWsURL({
+      agent_id: restoreMode === 'container' ? selectedStack?.agent_id : restoreAgentId,
+      target_id: snapTargetId,
+      snapshot_id: snapId,
+      mode: restoreMode,
+      target_path: restoreMode === 'folder' ? restoreTargetPath.trim() : undefined,
+      stack_id: restoreMode === 'container' ? restoreStackId : undefined,
+      stack_name: restoreMode === 'container' ? selectedStack?.name : undefined,
+    });
+
+    const ws = new WebSocket(wsURL);
+    restoreSocket = ws;
+
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'progress') {
+          restoreStage = msg.stage || 'restoring';
+          if (typeof msg.percent === 'number') {
+            restorePercent = Math.max(0, Math.min(100, msg.percent));
+          }
+          restoreLogs = [
+            ...restoreLogs,
+            {
+              ts: msg.ts || new Date().toISOString().slice(11, 19),
+              stage: msg.stage || '',
+              message: msg.message || '',
+              percent: msg.percent ?? 0,
+            },
+          ];
+        } else if (msg.type === 'done') {
+          restoring = false;
+          if (msg.ok) {
+            restorePercent = 100;
+            restoreStage = 'completed';
+            const r = msg.result ?? {};
+            if (restoreMode === 'container') {
+              const volCount = (r.restored_volumes ?? []).length;
+              const pathCount = (r.restored_paths ?? []).length;
+              const ctrCount = (r.restarted_containers ?? []).length;
+              notice = `Snapshot ${r.snapshot_id || snapId} restored to stack (${pathCount} path(s), ${volCount} volume(s), ${ctrCount} container(s) restarted).`;
+              if (Array.isArray(r.warnings) && r.warnings.length > 0) {
+                notice += ` Warnings: ${r.warnings.join('; ')}`;
+              }
+            } else {
+              notice = `Snapshot ${r.snapshot_id || snapId} restored to ${r.target_path || restoreTargetPath.trim()}.`;
+            }
+          } else {
+            restoreStage = 'failed';
+            error = msg.error || 'Restore failed';
+          }
+          ws.close();
+          if (restoreSocket === ws) restoreSocket = null;
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    };
+
+    ws.onerror = () => {
+      if (restoring) {
+        restoring = false;
+        restoreStage = 'failed';
+        error = 'Restore WebSocket connection error';
+      }
+    };
+
+    ws.onclose = () => {
+      if (restoring) {
+        restoring = false;
+      }
+      if (restoreSocket === ws) {
+        restoreSocket = null;
+      }
+    };
   }
 
   async function createChannel() {
@@ -326,6 +442,9 @@
 
   $effect(() => {
     loadAll();
+    return () => {
+      restoreSocket?.close();
+    };
   });
 
   $effect(() => {
@@ -768,8 +887,29 @@
     <div>
       <h2 class="text-base font-semibold text-white">Snapshot Browser &amp; Restore</h2>
       <p class="text-xs text-slate-400">
-        Inspect stored snapshots on any Hub or Restic target and restore them to a directory on the target Agent.
+        Inspect stored snapshots on any Hub or Restic target and restore them either to a staging folder or directly into a stack's containers and volumes.
       </p>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      <button
+        type="button"
+        onclick={() => (restoreMode = 'folder')}
+        class="rounded-lg border px-3 py-1.5 font-medium transition {restoreMode === 'folder'
+          ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
+          : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200'}"
+      >
+        Restore to Folder
+      </button>
+      <button
+        type="button"
+        onclick={() => (restoreMode = 'container')}
+        class="rounded-lg border px-3 py-1.5 font-medium transition {restoreMode === 'container'
+          ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
+          : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200'}"
+      >
+        Restore to Container / Stack
+      </button>
     </div>
 
     <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
@@ -808,21 +948,41 @@
               <span class="ml-2 text-slate-300">{sn.time}</span>
               <span class="ml-2 text-slate-500">{(sn.tags ?? []).join(', ')}</span>
             </div>
-            <button onclick={() => (restoreSnapshotId = sn.short_id || sn.id)} class="rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-sky-200 hover:bg-sky-500/20">Select for Restore</button>
+            <button onclick={() => selectSnapshotForRestore(sn)} class="rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-sky-200 hover:bg-sky-500/20">Select for Restore</button>
           </div>
         {/each}
       </div>
     {/if}
 
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-      <div class="space-y-1">
-        <label for="restore-agent" class="block text-[11px] font-medium text-slate-400">
-          Target Agent
-        </label>
-        <select id="restore-agent" bind:value={restoreAgentId} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-          {#each agents as ag}<option value={ag.id}>{ag.name} ({ag.status})</option>{/each}
-        </select>
+    {#if restoreMode === 'container'}
+      <div class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+        <strong>Container Restore:</strong> Stops all running containers in the selected stack, deletes all existing files in the stack directory and its volumes, restores the snapshot files &amp; volumes, and restarts the containers.
       </div>
+    {/if}
+
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+      {#if restoreMode === 'folder'}
+        <div class="space-y-1">
+          <label for="restore-agent" class="block text-[11px] font-medium text-slate-400">
+            Target Agent
+          </label>
+          <select id="restore-agent" bind:value={restoreAgentId} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+            {#each agents as ag}<option value={ag.id}>{ag.name} ({ag.status})</option>{/each}
+          </select>
+        </div>
+      {:else}
+        <div class="space-y-1 md:col-span-2">
+          <label for="restore-stack" class="block text-[11px] font-medium text-slate-400">
+            Target Stack (Container &amp; Volumes)
+          </label>
+          <select id="restore-stack" bind:value={restoreStackId} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+            {#each stacks as st}
+              {@const agName = agents.find((a) => a.id === st.agent_id)?.name || st.agent_id}
+              <option value={st.id}>{st.name} (Agent: {agName})</option>
+            {/each}
+          </select>
+        </div>
+      {/if}
 
       <div class="space-y-1">
         <label for="restore-snapshot-id" class="block text-[11px] font-medium text-slate-400">
@@ -836,24 +996,60 @@
         />
       </div>
 
-      <div class="space-y-1">
-        <label for="restore-target-path" class="block text-[11px] font-medium text-slate-400">
-          Target Path on Agent
-        </label>
-        <input
-          id="restore-target-path"
-          bind:value={restoreTargetPath}
-          placeholder="/tmp/pierward-restore"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
-        />
-      </div>
+      {#if restoreMode === 'folder'}
+        <div class="space-y-1">
+          <label for="restore-target-path" class="block text-[11px] font-medium text-slate-400">
+            Target Path on Agent
+          </label>
+          <input
+            id="restore-target-path"
+            bind:value={restoreTargetPath}
+            placeholder="/tmp/pierward-restore"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+          />
+        </div>
+      {/if}
 
       <div class="flex items-end">
-        <button onclick={executeRestore} class="w-full rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-2 font-semibold text-slate-950">
-          Restore Snapshot
+        <button
+          onclick={executeRestore}
+          disabled={restoring}
+          class="w-full rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 px-3 py-2 font-semibold text-slate-950"
+        >
+          {restoring ? `Restoring (${restorePercent}%)...` : restoreMode === 'container' ? 'Restore to Container' : 'Restore to Folder'}
         </button>
       </div>
     </div>
+
+    {#if restoring || restoreLogs.length > 0}
+      <div class="rounded-xl border border-slate-800 bg-slate-950 p-3 space-y-2 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-semibold text-slate-200">
+            Restore Progress
+            {#if restoreStage}
+              <span class="ml-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-sky-300">{restoreStage}</span>
+            {/if}
+          </span>
+          <span class="font-mono text-sky-300">{restorePercent}%</span>
+        </div>
+        <div class="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+          <div
+            class="h-full transition-all duration-200 {restoreStage === 'failed' ? 'bg-rose-500' : restoreStage === 'completed' ? 'bg-emerald-500' : 'bg-sky-500'}"
+            style="width: {restorePercent}%"
+          ></div>
+        </div>
+        {#if restoreLogs.length > 0}
+          <div class="max-h-36 overflow-y-auto space-y-0.5 font-mono text-[11px] text-slate-300 pt-1">
+            {#each restoreLogs as entry}
+              <div>
+                <span class="text-slate-500">[{entry.ts}]</span>
+                <span class="ml-1.5">{entry.message}</span>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
   </section>
 
   <!-- 4. Alert Channels -->

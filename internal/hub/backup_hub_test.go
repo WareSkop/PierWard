@@ -256,6 +256,30 @@ func TestHubBackupDirectAndViaProxy(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("hub maintenance check failed (%d): %+v", code, maintOut)
 	}
+
+	// 6. Container restore mode: overwrite modified stack files and wipe stale files
+	if err := os.WriteFile(filepath.Join(directStacksDir, "app-direct", "data", "note.txt"), []byte("corrupted-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directStacksDir, "app-direct", "data", "extra-stale.txt"), []byte("should-be-removed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, restCtr := doJSON(http.MethodPost, "/api/v1/backup/restore", `{
+		"target_id": "`+targetID+`",
+		"snapshot_id": "`+snapDirect+`",
+		"mode": "container",
+		"stack_id": "`+stDirect.ID+`"
+	}`)
+	if code != http.StatusOK || !restCtr["result"].(map[string]any)["restored"].(bool) {
+		t.Fatalf("container hub restore failed (%d): %+v", code, restCtr)
+	}
+	gotCtr, err := os.ReadFile(filepath.Join(directStacksDir, "app-direct", "data", "note.txt"))
+	if err != nil || string(gotCtr) != "direct-backup-content" {
+		t.Fatalf("container restore file mismatch: err=%v got=%q", err, string(gotCtr))
+	}
+	if _, err := os.Stat(filepath.Join(directStacksDir, "app-direct", "data", "extra-stale.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected extra-stale.txt to be wiped on container restore, err=%v", err)
+	}
 }
 
 func waitAgentOnline(t *testing.T, doJSON func(string, string, string) (int, map[string]any), agentID string) {

@@ -580,6 +580,42 @@ func (m *AgentManager) CallAgentWithOutput(
 	out any,
 	onLine func(protocol.StackOutputPayload),
 ) error {
+	return m.callAgentWithStream(ctx, agentID, msgType, payload, out, func(env protocol.Envelope) {
+		if env.Type != protocol.TypeStackOutput || onLine == nil {
+			return
+		}
+		var line protocol.StackOutputPayload
+		if err := protocol.DecodePayload(env, &line); err == nil {
+			onLine(line)
+		}
+	})
+}
+
+func (m *AgentManager) CallAgentWithRestoreProgress(
+	ctx context.Context,
+	agentID, msgType string,
+	payload any,
+	out any,
+	onProgress func(protocol.BackupRestoreProgressPayload),
+) error {
+	return m.callAgentWithStream(ctx, agentID, msgType, payload, out, func(env protocol.Envelope) {
+		if env.Type != protocol.TypeBackupRestoreProgress || onProgress == nil {
+			return
+		}
+		var ev protocol.BackupRestoreProgressPayload
+		if err := protocol.DecodePayload(env, &ev); err == nil {
+			onProgress(ev)
+		}
+	})
+}
+
+func (m *AgentManager) callAgentWithStream(
+	ctx context.Context,
+	agentID, msgType string,
+	payload any,
+	out any,
+	onStream func(protocol.Envelope),
+) error {
 	ca, ok := m.GetConnected(agentID)
 	if !ok {
 		return fmt.Errorf("agent %q is offline", agentID)
@@ -593,12 +629,8 @@ func (m *AgentManager) CallAgentWithOutput(
 	go func() {
 		defer close(pumpDone)
 		for env := range rawCh {
-			if env.Type != protocol.TypeStackOutput || onLine == nil {
-				continue
-			}
-			var line protocol.StackOutputPayload
-			if err := protocol.DecodePayload(env, &line); err == nil {
-				onLine(line)
+			if onStream != nil {
+				onStream(env)
 			}
 		}
 	}()

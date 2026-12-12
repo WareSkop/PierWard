@@ -7,14 +7,24 @@
     agents: Agent[];
     initialAgentId?: string;
     initialVolumeName?: string;
+    initialReturnStack?: { id: string; name: string } | null;
     onInitialConsumed?: () => void;
+    onBackToStack?: (stackId: string) => void;
   }
 
-  let { agents, initialAgentId = '', initialVolumeName = '', onInitialConsumed }: Props = $props();
+  let {
+    agents,
+    initialAgentId = '',
+    initialVolumeName = '',
+    initialReturnStack = null,
+    onInitialConsumed,
+    onBackToStack,
+  }: Props = $props();
 
   let onlineAgents = $derived(agents.filter((a) => a.status === 'online' && a.runtime_type !== 'proxy'));
   let selectedAgentId = $state('');
   let browsingVolume = $state('');
+  let returnStack = $state<{ id: string; name: string } | null>(null);
   let volumes = $state<VolumeInfo[]>([]);
   let loading = $state(false);
   let pruning = $state(false);
@@ -34,6 +44,7 @@
     if (initialAgentId && initialVolumeName) {
       selectedAgentId = initialAgentId;
       browsingVolume = initialVolumeName;
+      returnStack = initialReturnStack ?? null;
       onInitialConsumed?.();
     } else if (!selectedAgentId && onlineAgents.length > 0) {
       selectedAgentId = onlineAgents[0].id;
@@ -172,7 +183,15 @@
     agentId={selectedAgentId}
     agentName={agents.find((a) => a.id === selectedAgentId)?.name || selectedAgentId}
     volumeName={browsingVolume}
-    onBack={() => (browsingVolume = '')}
+    backLabel={returnStack ? `← Back to Stack (${returnStack.name})` : '← Back to Volumes'}
+    onBack={() => {
+      browsingVolume = '';
+      if (returnStack && onBackToStack) {
+        const id = returnStack.id;
+        returnStack = null;
+        onBackToStack(id);
+      }
+    }}
   />
 {:else}
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
@@ -377,7 +396,10 @@
                 <span class="text-[11px] text-slate-500 hidden sm:inline">{vol.created_at.slice(0, 19).replace('T', ' ')}</span>
               {/if}
               <button
-                onclick={() => (browsingVolume = vol.name)}
+                onclick={() => {
+                  returnStack = null;
+                  browsingVolume = vol.name;
+                }}
                 class="rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1 text-sky-200 font-medium"
               >
                 Open Files

@@ -318,8 +318,31 @@ func (s *Server) listHubBackupSnapshots(tRec BackupTargetRecord, stackName strin
 	return out, nil
 }
 
-func (s *Server) restoreHubBackup(ctx context.Context, tRec BackupTargetRecord, agentID, snapshotID, targetPath, stackName string) (protocol.BackupRestoreResult, error) {
+func (s *Server) restoreHubBackup(
+	ctx context.Context,
+	tRec BackupTargetRecord,
+	agentID, snapshotID, targetPath, mode, stackName, composeYAML string,
+	onProgress func(protocol.BackupRestoreProgressPayload),
+) (protocol.BackupRestoreResult, error) {
 	var res protocol.BackupRestoreResult
+	emitProgress := func(stage, message string, percent int, current, total int64) {
+		if onProgress != nil {
+			onProgress(protocol.BackupRestoreProgressPayload{
+				Stage:     stage,
+				Message:   message,
+				Percent:   percent,
+				Current:   current,
+				Total:     total,
+				Timestamp: time.Now().UTC(),
+			})
+		}
+	}
+
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = "folder"
+	}
+
 	baseDir, err := s.resolveHubBackupDir(tRec.URI)
 	if err != nil {
 		return res, err
@@ -353,13 +376,29 @@ func (s *Server) restoreHubBackup(ctx context.Context, tRec BackupTargetRecord, 
 	}
 	defer f.Close()
 
+	var archiveSize int64
+	if fi, sErr := f.Stat(); sErr == nil {
+		archiveSize = fi.Size()
+	}
+
+	effectiveStackName := strings.TrimSpace(stackName)
+	if effectiveStackName == "" {
+		effectiveStackName = selected.Meta.StackName
+	}
+
+	emitProgress("transferring", fmt.Sprintf("Streaming snapshot %s to agent...", selected.Meta.SnapshotID), 5, 0, archiveSize)
+
 	transferID := uuid.NewString()
 	var startAck map[string]any
 	if err := s.agents.CallAgent(ctx, agentID, protocol.TypeBackupHubRestoreStart, protocol.BackupHubRestoreStartPayload{
-		TransferID: transferID,
-		SnapshotID: selected.Meta.SnapshotID,
-		TargetPath: targetPath,
-		StackName:  selected.Meta.StackName,
+		TransferID:     transferID,
+		SnapshotID:     selected.Meta.SnapshotID,
+		TargetPath:     targetPath,
+		Mode:           mode,
+		StackName:      effectiveStackName,
+		ComposeYAML:    composeYAML,
+		ArchivePaths:   selected.Meta.Paths,
+		ArchiveVolumes: selected.Meta.Volumes,
 	}, &startAck); err != nil {
 		return res, err
 	}
@@ -378,6 +417,12 @@ func (s *Server) restoreHubBackup(ctx context.Context, tRec BackupTargetRecord, 
 	hasher := sha256.New()
 	var seq uint64
 	var totalBytes int64
+	lastReportedPct := -1
+
+	maxTransferPct := 90
+	if mode == "container" {
+		maxTransferPct = 55
+	}
 
 	for {
 		n, rErr := f.Read(buf)
@@ -394,6 +439,16 @@ func (s *Server) restoreHubBackup(ctx context.Context, tRec BackupTargetRecord, 
 				return res, err
 			}
 			seq++
+			if archiveSize > 0 {
+				pct := 5 + int((totalBytes*int64(maxTransferPct-5))/archiveSize)
+				if pct > maxTransferPct {
+					pct = maxTransferPct
+				}
+				if pct >= lastReportedPct+5 || totalBytes == archiveSize {
+					lastReportedPct = pct
+					emitProgress("transferring", fmt.Sprintf("Transferring archive (%d / %d bytes)...", totalBytes, archiveSize), pct, totalBytes, archiveSize)
+				}
+			}
 		}
 		if errors.Is(rErr, io.EOF) {
 			break
@@ -404,13 +459,22 @@ func (s *Server) restoreHubBackup(ctx context.Context, tRec BackupTargetRecord, 
 		}
 	}
 
+	if mode == "folder" {
+		emitProgress("extracting", "Verifying checksum and extracting archive...", 95, totalBytes, archiveSize)
+	} else {
+		emitProgress("verifying", "Verifying archive checksum on agent...", 58, totalBytes, archiveSize)
+	}
+
 	sha := hex.EncodeToString(hasher.Sum(nil))
-	if err := s.agents.CallAgent(ctx, agentID, protocol.TypeBackupHubRestoreFinish, protocol.BackupHubRestoreFinishPayload{
+	if err := s.agents.CallAgentWithRestoreProgress(ctx, agentID, protocol.TypeBackupHubRestoreFinish, protocol.BackupHubRestoreFinishPayload{
 		TransferID:     transferID,
 		ExpectedSHA256: sha,
 		TotalBytes:     totalBytes,
-	}, &res); err != nil {
+	}, &res, onProgress); err != nil {
 		return res, err
+	}
+	if mode == "folder" {
+		emitProgress("completed", fmt.Sprintf("Snapshot %s restored to %s.", res.SnapshotID, res.TargetPath), 100, totalBytes, archiveSize)
 	}
 	return res, nil
 }

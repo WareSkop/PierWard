@@ -22,11 +22,13 @@
   interface Props {
     agents: Agent[];
     networks: NetworkRecord[];
+    initialStackId?: string | null;
+    onInitialStackConsumed?: () => void;
     onAgentsChanged?: () => void | Promise<void>;
-    onOpenVolume?: (agentId: string, volumeName: string) => void;
+    onOpenVolume?: (agentId: string, volumeName: string, fromStack?: { id: string; name: string }) => void;
   }
 
-  let { agents, networks, onAgentsChanged, onOpenVolume }: Props = $props();
+  let { agents, networks, initialStackId = null, onInitialStackConsumed, onAgentsChanged, onOpenVolume }: Props = $props();
 
   let stacks = $state<Stack[]>([]);
   let selected = $state<Stack | null>(null);
@@ -346,6 +348,15 @@
     ]);
     stacks = res.stacks ?? [];
     unmanaged = unmRes.containers ?? [];
+    if (initialStackId) {
+      const targetStack = stacks.find((s) => s.id === initialStackId);
+      if (targetStack) {
+        onInitialStackConsumed?.();
+        await selectStack(targetStack.id);
+        return;
+      }
+      onInitialStackConsumed?.();
+    }
     if (selected) {
       const stillThere = stacks.find((s) => s.id === selected?.id);
       if (stillThere) {
@@ -431,6 +442,17 @@
 
   let displayVolumes = $derived.by<StackVolumeItem[]>(() => {
     if (!selected) return [];
+    const normalizedProject = selected.name.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    const findExistingVolume = (volKey: string): VolumeInfo | undefined => {
+      const keyLower = volKey.toLowerCase();
+      const rawPrefixed = `${selected!.name}_${volKey}`.toLowerCase();
+      const normPrefixed = normalizedProject ? `${normalizedProject}_${volKey}`.toLowerCase() : rawPrefixed;
+      return stackVolumes.find((sv) => {
+        const svLower = sv.name.toLowerCase();
+        return svLower === keyLower || svLower === rawPrefixed || svLower === normPrefixed;
+      });
+    };
+
     const byName = new Map<string, StackVolumeItem>();
     for (const v of stackVolumes) {
       byName.set(v.name, {
@@ -460,8 +482,7 @@
       if (inTopVolumes && indent === 2 && trimmed.endsWith(':')) {
         const key = trimmed.slice(0, -1).trim();
         if (key && !byName.has(key)) {
-          const prefixed = `${selected.name}_${key}`;
-          const existing = stackVolumes.find((sv) => sv.name === key || sv.name === prefixed);
+          const existing = findExistingVolume(key);
           if (!existing) {
             byName.set(key, { name: key, kind: 'named', existsOnAgent: false });
           }
@@ -489,13 +510,18 @@
               if (!byName.has(src)) {
                 byName.set(src, { name: src, kind: 'bind', target: dst, existsOnAgent: false });
               }
-            } else if (!byName.has(src)) {
-              const prefixed = `${selected.name}_${src}`;
-              const existing = stackVolumes.find((sv) => sv.name === src || sv.name === prefixed);
+            } else {
+              const existing = findExistingVolume(src);
               if (existing) {
                 const item = byName.get(existing.name);
-                if (item && !item.target) item.target = dst;
-              } else {
+                if (item) {
+                  if (!item.target) {
+                    item.target = dst;
+                  } else if (!item.target.split(', ').includes(dst)) {
+                    item.target = `${item.target}, ${dst}`;
+                  }
+                }
+              } else if (!byName.has(src)) {
                 byName.set(src, { name: src, kind: 'named', target: dst, existsOnAgent: false });
               }
             }
@@ -1327,7 +1353,7 @@
                   </div>
                   {#if vol.kind === 'named' && onOpenVolume}
                     <button
-                      onclick={() => onOpenVolume?.(selected!.agent_id, vol.name)}
+                      onclick={() => onOpenVolume?.(selected!.agent_id, vol.name, { id: selected!.id, name: selected!.name })}
                       class="shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1 text-[11px] font-medium text-sky-200"
                     >
                       Open Volume →
