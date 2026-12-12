@@ -11,6 +11,7 @@
     type SystemComponentStatus,
     type SystemUpdatesStatus,
     type UnmanagedContainer,
+    type VolumeInfo,
   } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
   import NewStackModal from './NewStackModal.svelte';
@@ -22,12 +23,14 @@
     agents: Agent[];
     networks: NetworkRecord[];
     onAgentsChanged?: () => void | Promise<void>;
+    onOpenVolume?: (agentId: string, volumeName: string) => void;
   }
 
-  let { agents, networks, onAgentsChanged }: Props = $props();
+  let { agents, networks, onAgentsChanged, onOpenVolume }: Props = $props();
 
   let stacks = $state<Stack[]>([]);
   let selected = $state<Stack | null>(null);
+  let stackVolumes = $state<VolumeInfo[]>([]);
   let selectedAgentId = $state<string | null>(null);
   let unmanaged = $state<UnmanagedContainer[]>([]);
   let showAgentContainers = $state(false);
@@ -399,10 +402,109 @@
       editEnv = res.stack.env_plaintext ?? '';
       const eff = await api.effectiveCompose(id);
       effectivePreview = eff.effective_compose;
+      api
+        .listAgentVolumes(res.stack.agent_id, res.stack.name)
+        .then((vRes) => {
+          if (selected && selected.id === id) {
+            stackVolumes = vRes.volumes ?? [];
+          }
+        })
+        .catch(() => {
+          if (selected && selected.id === id) {
+            stackVolumes = [];
+          }
+        });
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to load stack';
     }
   }
+
+  interface StackVolumeItem {
+    name: string;
+    kind: 'named' | 'bind';
+    target?: string;
+    mountpoint?: string;
+    inUse?: boolean;
+    containers?: string[];
+    existsOnAgent: boolean;
+  }
+
+  let displayVolumes = $derived.by<StackVolumeItem[]>(() => {
+    if (!selected) return [];
+    const byName = new Map<string, StackVolumeItem>();
+    for (const v of stackVolumes) {
+      byName.set(v.name, {
+        name: v.name,
+        kind: 'named',
+        mountpoint: v.mountpoint,
+        inUse: v.in_use,
+        containers: v.containers,
+        existsOnAgent: true,
+      });
+    }
+
+    const lines = (selected.compose_yaml || '').split('\n');
+    let inTopVolumes = false;
+    let inSvcVolumes = false;
+    let svcIndent = -1;
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const indent = rawLine.search(/\S/);
+      if (indent === 0) {
+        inTopVolumes = trimmed === 'volumes:';
+        inSvcVolumes = false;
+        svcIndent = -1;
+        continue;
+      }
+      if (inTopVolumes && indent === 2 && trimmed.endsWith(':')) {
+        const key = trimmed.slice(0, -1).trim();
+        if (key && !byName.has(key)) {
+          const prefixed = `${selected.name}_${key}`;
+          const existing = stackVolumes.find((sv) => sv.name === key || sv.name === prefixed);
+          if (!existing) {
+            byName.set(key, { name: key, kind: 'named', existsOnAgent: false });
+          }
+        }
+        continue;
+      }
+      if (!inTopVolumes && trimmed === 'volumes:') {
+        inSvcVolumes = true;
+        svcIndent = indent;
+        continue;
+      }
+      if (inSvcVolumes) {
+        if (indent <= svcIndent) {
+          inSvcVolumes = false;
+          continue;
+        }
+        if (trimmed.startsWith('- ')) {
+          const spec = trimmed.slice(2).trim().replace(/^["']|["']$/g, '');
+          const colonIdx = spec.indexOf(':');
+          if (colonIdx > 0) {
+            const src = spec.slice(0, colonIdx).trim();
+            const dst = spec.slice(colonIdx + 1).split(':')[0].trim();
+            const isBind = src.startsWith('.') || src.startsWith('/') || src.startsWith('~');
+            if (isBind) {
+              if (!byName.has(src)) {
+                byName.set(src, { name: src, kind: 'bind', target: dst, existsOnAgent: false });
+              }
+            } else if (!byName.has(src)) {
+              const prefixed = `${selected.name}_${src}`;
+              const existing = stackVolumes.find((sv) => sv.name === src || sv.name === prefixed);
+              if (existing) {
+                const item = byName.get(existing.name);
+                if (item && !item.target) item.target = dst;
+              } else {
+                byName.set(src, { name: src, kind: 'named', target: dst, existsOnAgent: false });
+              }
+            }
+          }
+        }
+      }
+    }
+    return Array.from(byName.values());
+  });
 
   $effect(() => {
     reload();
@@ -1187,6 +1289,52 @@
                   </button>
                 </div>
               </div>
+            </div>
+          {/if}
+        </div>
+
+        <!-- Volumes -->
+        <div class="space-y-2">
+          <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+            Volumes ({displayVolumes.length})
+          </div>
+          {#if displayVolumes.length === 0}
+            <div class="text-xs text-slate-500">No volumes or mounts declared in this stack.</div>
+          {:else}
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {#each displayVolumes as vol (vol.name)}
+                <div class="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs flex items-center justify-between gap-2">
+                  <div class="min-w-0 space-y-0.5">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="font-mono font-medium text-white truncate">{vol.name}</span>
+                      <span
+                        class="rounded px-1.5 py-0.5 text-[10px] {vol.kind === 'named'
+                          ? 'bg-sky-500/15 text-sky-300'
+                          : 'bg-slate-800 text-slate-300'}"
+                      >
+                        {vol.kind === 'named' ? 'Named Volume' : 'Bind Mount'}
+                      </span>
+                      {#if vol.inUse}
+                        <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">In Use</span>
+                      {/if}
+                    </div>
+                    {#if vol.target}
+                      <div class="font-mono text-[11px] text-slate-400 truncate">→ {vol.target}</div>
+                    {/if}
+                    {#if vol.mountpoint}
+                      <div class="font-mono text-[10px] text-slate-500 truncate">{vol.mountpoint}</div>
+                    {/if}
+                  </div>
+                  {#if vol.kind === 'named' && onOpenVolume}
+                    <button
+                      onclick={() => onOpenVolume?.(selected!.agent_id, vol.name)}
+                      class="shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1 text-[11px] font-medium text-sky-200"
+                    >
+                      Open Volume →
+                    </button>
+                  {/if}
+                </div>
+              {/each}
             </div>
           {/if}
         </div>

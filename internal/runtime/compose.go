@@ -492,6 +492,38 @@ func (a *LocalAdapter) ArchiveVolume(ctx context.Context, volumeName, helperImag
 	}, nil
 }
 
+// RunVolumeShell executes a shell command inside a helper container mounted to volumeName at /volume.
+func (a *LocalAdapter) RunVolumeShell(ctx context.Context, volumeName, helperImage, script string, stdin io.Reader, args ...string) ([]byte, error) {
+	vol := strings.TrimSpace(volumeName)
+	if vol == "" || strings.ContainsAny(vol, `/\:`+" \t\r\n\x00") || strings.Contains(vol, "..") {
+		return nil, fmt.Errorf("invalid volume name %q", volumeName)
+	}
+	img := strings.TrimSpace(helperImage)
+	if img == "" {
+		img = a.pickHelperImage(ctx)
+	}
+	cmdArgs := []string{
+		"run", "--rm", "-i",
+		"-v", vol + ":/volume",
+		"--entrypoint", "sh",
+		img,
+		"-c", script, "--",
+	}
+	cmdArgs = append(cmdArgs, args...)
+	cmd := exec.CommandContext(ctx, a.composeBin, cmdArgs...)
+	cmd.Env = append(os.Environ(), "DOCKER_HOST=unix://"+a.socketPath)
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("volume shell (%s): %w: %s", vol, err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
+}
+
 func (a *LocalAdapter) pickHelperImage(ctx context.Context) string {
 	imgs, err := a.client.ListImages(ctx)
 	if err == nil {

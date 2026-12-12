@@ -1,15 +1,20 @@
 <script lang="ts">
   import { api, type Agent, type VolumeInfo } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
+  import VolumeFileBrowser from './VolumeFileBrowser.svelte';
 
   interface Props {
     agents: Agent[];
+    initialAgentId?: string;
+    initialVolumeName?: string;
+    onInitialConsumed?: () => void;
   }
 
-  let { agents }: Props = $props();
+  let { agents, initialAgentId = '', initialVolumeName = '', onInitialConsumed }: Props = $props();
 
   let onlineAgents = $derived(agents.filter((a) => a.status === 'online' && a.runtime_type !== 'proxy'));
   let selectedAgentId = $state('');
+  let browsingVolume = $state('');
   let volumes = $state<VolumeInfo[]>([]);
   let loading = $state(false);
   let pruning = $state(false);
@@ -26,7 +31,11 @@
   let newDriverOpts = $state('');
 
   $effect(() => {
-    if (!selectedAgentId && onlineAgents.length > 0) {
+    if (initialAgentId && initialVolumeName) {
+      selectedAgentId = initialAgentId;
+      browsingVolume = initialVolumeName;
+      onInitialConsumed?.();
+    } else if (!selectedAgentId && onlineAgents.length > 0) {
       selectedAgentId = onlineAgents[0].id;
     }
   });
@@ -158,6 +167,14 @@
 </script>
 
 <div class="space-y-6">
+{#if browsingVolume && selectedAgentId}
+  <VolumeFileBrowser
+    agentId={selectedAgentId}
+    agentName={agents.find((a) => a.id === selectedAgentId)?.name || selectedAgentId}
+    volumeName={browsingVolume}
+    onBack={() => (browsingVolume = '')}
+  />
+{:else}
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
@@ -360,6 +377,12 @@
                 <span class="text-[11px] text-slate-500 hidden sm:inline">{vol.created_at.slice(0, 19).replace('T', ' ')}</span>
               {/if}
               <button
+                onclick={() => (browsingVolume = vol.name)}
+                class="rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1 text-sky-200 font-medium"
+              >
+                Open Files
+              </button>
+              <button
                 onclick={() => removeVolume(vol, false)}
                 disabled={deletingName === vol.name}
                 class="rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 px-2.5 py-1 text-rose-300"
@@ -372,4 +395,5 @@
       </div>
     {/if}
   </section>
+{/if}
 </div>

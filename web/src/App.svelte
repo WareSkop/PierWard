@@ -23,9 +23,10 @@
   let loading = $state(true);
   let setupRequired = $state(false);
   let user = $state<User | null>(null);
-  let version = $state('0.5.0');
+  let version = $state('0.5.1');
 
   let view = $state<'stacks' | 'agents' | 'networks' | 'volumes' | 'backups' | 'updates' | 'observability' | 'git'>('stacks');
+  let openVolumeTarget = $state<{ agentId: string; volumeName: string } | null>(null);
   let agents = $state<Agent[]>([]);
   let networks = $state<NetworkRecord[]>([]);
   let systemUpdatesCount = $state(0);
@@ -181,13 +182,26 @@
 
     <main class="flex-1 w-full px-4 sm:px-6 py-6">
       {#if view === 'stacks'}
-        <StacksView {agents} {networks} onAgentsChanged={refreshShared} />
+        <StacksView
+          {agents}
+          {networks}
+          onAgentsChanged={refreshShared}
+          onOpenVolume={(agentId, volumeName) => {
+            openVolumeTarget = { agentId, volumeName };
+            view = 'volumes';
+          }}
+        />
       {:else if view === 'agents'}
         <AgentsView {agents} onChanged={refreshShared} />
       {:else if view === 'networks'}
         <NetworksView {agents} {networks} onChanged={refreshShared} />
       {:else if view === 'volumes'}
-        <VolumesView {agents} />
+        <VolumesView
+          {agents}
+          initialAgentId={openVolumeTarget?.agentId}
+          initialVolumeName={openVolumeTarget?.volumeName}
+          onInitialConsumed={() => (openVolumeTarget = null)}
+        />
       {:else if view === 'backups'}
         <BackupsView {agents} />
       {:else if view === 'updates'}

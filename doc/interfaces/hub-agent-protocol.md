@@ -135,6 +135,8 @@ Every request carries `id`; the reply sets `correlation_id = request.id`. Errors
 | `backup.hub.restore.chunk` | Hub → Agent | Send an ordered 512 KiB base64 chunk (`seq`, `data_base64`) |
 | `backup.hub.restore.finish` | Hub → Agent | Finalize extraction and verify SHA-256 (`expected_sha256`, `total_bytes`) |
 | `backup.hub.restore.abort` | Hub → Agent | Abort an active Hub restore stream (`transfer_id`, `reason`) |
+| `volume.files.list` / `volume.file.read` / `volume.file.write` / `volume.file.mkdir` / `volume.file.delete` | Hub → Agent | Browse, read, edit, create directories, and delete files inside a volume |
+| `volume.file.download.*` / `volume.file.upload.*` | Hub → Agent | Chunked file/folder (`.tar.gz`) download and multipart upload into a volume |
 | `agent.self_update` | Hub → Agent | Trigger Agent/Proxy self-update (Variant A one-shot helper or signed binary update) |
 
 ### 3.3 Streaming (`stream_id` Multiplexing)

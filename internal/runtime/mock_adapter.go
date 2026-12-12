@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	stdruntime "runtime"
 	"sort"
 	"strings"
@@ -37,10 +39,11 @@ type mockUnmanagedContainer struct {
 
 // MockAdapter implements RuntimeAdapter in memory for unit tests and --mock-runtime demos.
 type MockAdapter struct {
-	mu         sync.RWMutex
-	kind       RuntimeKind
-	rootless   bool
-	stacks     map[string]*mockStackState
+	mu          sync.RWMutex
+	kind        RuntimeKind
+	rootless    bool
+	volumesRoot string
+	stacks      map[string]*mockStackState
 	unmanaged  map[string]*mockUnmanagedContainer
 	networks   map[string]NetworkInfo
 	volumes    map[string]VolumeInfo
@@ -421,6 +424,16 @@ func (m *MockAdapter) ListVolumes(_ context.Context, stackFilter string) ([]Volu
 	return out, nil
 }
 
+func (m *MockAdapter) ensureVolumesRootLocked() string {
+	if m.volumesRoot == "" {
+		dir, err := os.MkdirTemp("", "pierward-mock-vols-*")
+		if err == nil {
+			m.volumesRoot = dir
+		}
+	}
+	return m.volumesRoot
+}
+
 func (m *MockAdapter) CreateVolume(_ context.Context, spec VolumeCreateSpec) (VolumeInfo, error) {
 	name := strings.TrimSpace(spec.Name)
 	if name == "" {
@@ -435,10 +448,17 @@ func (m *MockAdapter) CreateVolume(_ context.Context, spec VolumeCreateSpec) (Vo
 	if drv == "" {
 		drv = "local"
 	}
+	mountpoint := "/var/lib/docker/volumes/" + name + "/_data"
+	if root := m.ensureVolumesRootLocked(); root != "" {
+		volDir := filepath.Join(root, filepath.Base(name))
+		if err := os.MkdirAll(volDir, 0o755); err == nil {
+			mountpoint = volDir
+		}
+	}
 	v := VolumeInfo{
 		Name:       name,
 		Driver:     drv,
-		Mountpoint: "/var/lib/docker/volumes/" + name + "/_data",
+		Mountpoint: mountpoint,
 		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
 		Labels:     spec.Labels,
 	}

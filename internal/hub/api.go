@@ -212,6 +212,13 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	mux.HandleFunc("POST /api/v1/agents/{id}/volumes", s.requireAuth(s.handleCreateAgentVolume))
 	mux.HandleFunc("DELETE /api/v1/agents/{id}/volumes/{name}", s.requireAuth(s.handleDeleteAgentVolume))
 	mux.HandleFunc("POST /api/v1/agents/{id}/volumes/prune", s.requireAuth(s.handlePruneAgentVolumes))
+	mux.HandleFunc("GET /api/v1/agents/{id}/volumes/{name}/files", s.requireAuth(s.handleListVolumeFiles))
+	mux.HandleFunc("GET /api/v1/agents/{id}/volumes/{name}/file", s.requireAuth(s.handleReadVolumeFile))
+	mux.HandleFunc("PUT /api/v1/agents/{id}/volumes/{name}/file", s.requireAuth(s.handleWriteVolumeFile))
+	mux.HandleFunc("POST /api/v1/agents/{id}/volumes/{name}/mkdir", s.requireAuth(s.handleMkdirVolumeFile))
+	mux.HandleFunc("DELETE /api/v1/agents/{id}/volumes/{name}/files", s.requireAuth(s.handleDeleteVolumeFile))
+	mux.HandleFunc("GET /api/v1/agents/{id}/volumes/{name}/download", s.requireAuth(s.handleDownloadVolumePath))
+	mux.HandleFunc("POST /api/v1/agents/{id}/volumes/{name}/upload", s.requireAuth(s.handleUploadVolumeFiles))
 
 	// Stacks
 	mux.HandleFunc("GET /api/v1/stacks", s.requireAuth(s.handleListStacks))

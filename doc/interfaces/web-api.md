@@ -48,6 +48,17 @@ This document defines the HTTP and WebSocket interfaces between the embedded Sve
 | `PATCH` | `/api/v1/agents/{id}` | Update agent `name` and/or `description` |
 | `POST` | `/api/v1/agents/{id}/self-update` | Trigger Agent or Proxy self-update ([Deployment & Self-Update](../deployment.md)) |
 | `DELETE` | `/api/v1/agents/{id}` | Deregister agent |
+| `GET` | `/api/v1/agents/{id}/volumes` | List named volumes on agent (optional `?stack=`) |
+| `POST` | `/api/v1/agents/{id}/volumes` | Create a named volume (`name`, `driver`, `driver_opts`, `labels`) |
+| `DELETE` | `/api/v1/agents/{id}/volumes/{name}` | Delete named volume (optional `?force=true`) |
+| `POST` | `/api/v1/agents/{id}/volumes/prune` | Prune unused volumes on agent |
+| `GET` | `/api/v1/agents/{id}/volumes/{name}/files` | List directory entries inside a volume (`?path=`) |
+| `GET` | `/api/v1/agents/{id}/volumes/{name}/file` | Read file content inside a volume (`?path=`) |
+| `PUT` | `/api/v1/agents/{id}/volumes/{name}/file` | Write/edit a file inside a volume (`path`, `content`, `create_dirs`) |
+| `POST` | `/api/v1/agents/{id}/volumes/{name}/mkdir` | Create a directory inside a volume (`path`) |
+| `DELETE` | `/api/v1/agents/{id}/volumes/{name}/files` | Delete a file or directory inside a volume (`?path=&recursive=`) |
+| `GET` | `/api/v1/agents/{id}/volumes/{name}/download` | Download a file or directory (`.tar.gz` archive) from a volume (`?path=`) |
+| `POST` | `/api/v1/agents/{id}/volumes/{name}/upload` | Multipart upload of files or folders (`dir`, `files[]`, `relative_paths[]`) into a volume |
 
 ### 2.3 Stacks, Containers & Images
 | Method | Path | Description |

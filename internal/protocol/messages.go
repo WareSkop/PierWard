@@ -30,10 +30,22 @@ const (
 	TypeNetworkList      = "network.list"
 	TypeNetworkEnsure    = "network.ensure"
 	TypeNetworkRemove    = "network.remove"
-	TypeVolumeList       = "volume.list"
-	TypeVolumeCreate     = "volume.create"
-	TypeVolumeRemove     = "volume.remove"
-	TypeVolumePrune      = "volume.prune"
+	TypeVolumeList          = "volume.list"
+	TypeVolumeCreate        = "volume.create"
+	TypeVolumeRemove        = "volume.remove"
+	TypeVolumePrune         = "volume.prune"
+	TypeVolumeFilesList     = "volume.files.list"
+	TypeVolumeFileRead      = "volume.file.read"
+	TypeVolumeFileWrite     = "volume.file.write"
+	TypeVolumeFileMkdir     = "volume.file.mkdir"
+	TypeVolumeFileDelete    = "volume.file.delete"
+	TypeVolumeDownloadStart = "volume.file.download.start"
+	TypeVolumeDownloadChunk = "volume.file.download.chunk"
+	TypeVolumeDownloadAbort = "volume.file.download.abort"
+	TypeVolumeUploadStart   = "volume.file.upload.start"
+	TypeVolumeUploadChunk   = "volume.file.upload.chunk"
+	TypeVolumeUploadFinish  = "volume.file.upload.finish"
+	TypeVolumeUploadAbort   = "volume.file.upload.abort"
 	TypeLogsSubscribe     = "logs.subscribe"
 	TypeLogsUnsubscribe   = "logs.unsubscribe"
 	TypeLogsStream        = "logs.stream"
@@ -720,4 +732,130 @@ type BackupHubRestoreFinishPayload struct {
 type BackupHubRestoreAbortPayload struct {
 	TransferID string `json:"transfer_id"`
 	Reason     string `json:"reason,omitempty"`
+}
+
+// VolumeFileEntry describes a file or directory inside a container volume.
+type VolumeFileEntry struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	IsDir     bool   `json:"is_dir"`
+	IsSymlink bool   `json:"is_symlink,omitempty"`
+	Size      int64  `json:"size"`
+	Mode      string `json:"mode"`
+	ModTime   string `json:"mod_time"`
+}
+
+// VolumeFilesListPayload lists directory entries inside a volume.
+type VolumeFilesListPayload struct {
+	Volume string `json:"volume"`
+	Path   string `json:"path,omitempty"`
+}
+
+// VolumeFilesListResult returns directory entries for a volume path.
+type VolumeFilesListResult struct {
+	Volume  string            `json:"volume"`
+	Path    string            `json:"path"`
+	Entries []VolumeFileEntry `json:"entries"`
+}
+
+// VolumeFileReadPayload reads a file inside a volume.
+type VolumeFileReadPayload struct {
+	Volume   string `json:"volume"`
+	Path     string `json:"path"`
+	MaxBytes int    `json:"max_bytes,omitempty"`
+}
+
+// VolumeFileReadResult returns file contents (base64) and binary indicator.
+type VolumeFileReadResult struct {
+	Path          string `json:"path"`
+	ContentBase64 string `json:"content_base64"`
+	Size          int64  `json:"size"`
+	IsBinary      bool   `json:"is_binary"`
+}
+
+// VolumeFileWritePayload writes (or overwrites) a file inside a volume.
+type VolumeFileWritePayload struct {
+	Volume        string `json:"volume"`
+	Path          string `json:"path"`
+	ContentBase64 string `json:"content_base64"`
+	CreateDirs    bool   `json:"create_dirs,omitempty"`
+}
+
+// VolumeFileWriteResult confirms the written file path and byte size.
+type VolumeFileWriteResult struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+// VolumeFileMkdirPayload creates a directory (and parents) inside a volume.
+type VolumeFileMkdirPayload struct {
+	Volume string `json:"volume"`
+	Path   string `json:"path"`
+}
+
+// VolumeFileDeletePayload deletes a file or directory inside a volume.
+type VolumeFileDeletePayload struct {
+	Volume    string `json:"volume"`
+	Path      string `json:"path"`
+	Recursive bool   `json:"recursive,omitempty"`
+}
+
+// VolumeDownloadStartPayload starts streaming a file or directory (.tar.gz) from a volume.
+type VolumeDownloadStartPayload struct {
+	TransferID string `json:"transfer_id"`
+	Volume     string `json:"volume"`
+	Path       string `json:"path,omitempty"`
+}
+
+// VolumeDownloadStartResult returns download metadata before chunk streaming begins.
+type VolumeDownloadStartResult struct {
+	TransferID  string `json:"transfer_id"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	IsArchive   bool   `json:"is_archive"`
+}
+
+// VolumeDownloadChunkPayload requests the next chunk of an active volume download.
+type VolumeDownloadChunkPayload struct {
+	TransferID string `json:"transfer_id"`
+	MaxBytes   int    `json:"max_bytes,omitempty"`
+}
+
+// VolumeDownloadChunkResult returns a base64-encoded chunk of a volume download.
+type VolumeDownloadChunkResult struct {
+	TransferID string `json:"transfer_id"`
+	Seq        uint64 `json:"seq"`
+	DataBase64 string `json:"data_base64,omitempty"`
+	EOF        bool   `json:"eof"`
+	BytesTotal int64  `json:"bytes_total,omitempty"`
+}
+
+// VolumeDownloadAbortPayload cancels an active volume download.
+type VolumeDownloadAbortPayload struct {
+	TransferID string `json:"transfer_id"`
+}
+
+// VolumeUploadStartPayload starts a chunked file upload into a volume.
+type VolumeUploadStartPayload struct {
+	TransferID string `json:"transfer_id"`
+	Volume     string `json:"volume"`
+	Path       string `json:"path"`
+	CreateDirs bool   `json:"create_dirs,omitempty"`
+}
+
+// VolumeUploadChunkPayload delivers an ordered base64 chunk for a volume upload.
+type VolumeUploadChunkPayload struct {
+	TransferID string `json:"transfer_id"`
+	Seq        uint64 `json:"seq"`
+	DataBase64 string `json:"data_base64"`
+}
+
+// VolumeUploadFinishPayload finalizes a volume file upload.
+type VolumeUploadFinishPayload struct {
+	TransferID string `json:"transfer_id"`
+}
+
+// VolumeUploadAbortPayload cancels an in-progress volume upload.
+type VolumeUploadAbortPayload struct {
+	TransferID string `json:"transfer_id"`
 }

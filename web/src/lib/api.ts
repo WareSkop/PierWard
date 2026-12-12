@@ -43,6 +43,16 @@ export interface VolumePruneResult {
   space_reclaimed: number;
 }
 
+export interface VolumeFileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  is_symlink?: boolean;
+  size: number;
+  mode: string;
+  mod_time: string;
+}
+
 export interface PortabilityWarning {
   code: string;
   service?: string;
@@ -619,6 +629,58 @@ export const api = {
     req<{ result: VolumePruneResult }>(`/api/v1/agents/${encodeURIComponent(agentId)}/volumes/prune`, {
       method: 'POST',
     }),
+  listVolumeFiles: (agentId: string, volumeName: string, path = '') => {
+    const q = path ? `?path=${encodeURIComponent(path)}` : '';
+    return req<{ volume: string; path: string; entries: VolumeFileEntry[] }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/volumes/${encodeURIComponent(volumeName)}/files${q}`,
+    );
+  },
+  readVolumeFile: (agentId: string, volumeName: string, path: string) =>
+    req<{ path: string; size: number; is_binary: boolean; content: string; content_base64: string }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/volumes/${encodeURIComponent(volumeName)}/file?path=${encodeURIComponent(path)}`,
+    ),
+  writeVolumeFile: (agentId: string, volumeName: string, path: string, content: string, create_dirs = true) =>
+    req<{ file: { path: string; size: number } }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/volumes/${encodeURIComponent(volumeName)}/file`,
+      { method: 'PUT', body: JSON.stringify({ path, content, create_dirs }) },
+    ),
+  mkdirVolumeFile: (agentId: string, volumeName: string, path: string) =>
+    req<{ path: string; created: boolean }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/volumes/${encodeURIComponent(volumeName)}/mkdir`,
+      { method: 'POST', body: JSON.stringify({ path }) },
+    ),
+  deleteVolumeFile: (agentId: string, volumeName: string, path: string, recursive = false) =>
+    req<{ path: string; deleted: boolean }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/volumes/${encodeURIComponent(volumeName)}/files?path=${encodeURIComponent(path)}&recursive=${recursive}`,
+      { method: 'DELETE' },
+    ),
+  volumeDownloadUrl: (agentId: string, volumeName: string, path = '') => {
+    const q = path ? `?path=${encodeURIComponent(path)}` : '';
+    return `/api/v1/agents/${encodeURIComponent(agentId)}/volumes/${encodeURIComponent(volumeName)}/download${q}`;
+  },
+  uploadVolumeFiles: async (
+    agentId: string,
+    volumeName: string,
+    dir: string,
+    items: { file: File; relativePath: string }[],
+  ): Promise<{ uploaded: { path: string; size: number }[] }> => {
+    const fd = new FormData();
+    fd.append('dir', dir);
+    for (const item of items) {
+      fd.append('relative_paths', item.relativePath);
+      fd.append('files', item.file, item.file.name);
+    }
+    const res = await fetch(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/volumes/${encodeURIComponent(volumeName)}/upload`,
+      { method: 'POST', credentials: 'include', body: fd },
+    );
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : {};
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Upload failed (${res.status})`);
+    }
+    return data;
+  },
   containerAction: (agentId: string, cid: string, action: string) =>
     req<{ ok: boolean }>(`/api/v1/agents/${encodeURIComponent(agentId)}/containers/${encodeURIComponent(cid)}/action`, {
       method: 'POST',

@@ -75,3 +75,10 @@ type VolumeManager interface {
 	RemoveVolume(ctx context.Context, name string, force bool) error
 	PruneVolumes(ctx context.Context) (VolumePruneResult, error)
 }
+
+// VolumeExecHelper is an optional RuntimeAdapter extension for running shell commands
+// inside a helper container mounted to a named volume when the host volume path is not
+// directly accessible to the Agent process.
+type VolumeExecHelper interface {
+	RunVolumeShell(ctx context.Context, volumeName, helperImage, script string, stdin io.Reader, args ...string) ([]byte, error)
+}

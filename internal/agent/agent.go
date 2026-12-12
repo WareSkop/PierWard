@@ -63,6 +63,7 @@ type Agent struct {
 	RingBuffer      *telemetry.RingBuffer
 	imageUploads    *imageUploadManager
 	backupTransfers *backupTransferManager
+	volumeFiles     *volumeFileManager
 
 	mu           sync.Mutex
 	streams      map[string]context.CancelFunc
@@ -95,6 +96,7 @@ func New(cfg Config) *Agent {
 		RingBuffer:      telemetry.NewRingBuffer(cfg.OfflineBufferBytes),
 		imageUploads:    newImageUploadManager(cfg.Adapter),
 		backupTransfers: newBackupTransferManager(),
+		volumeFiles:     newVolumeFileManager(),
 		streams:      make(map[string]context.CancelFunc),
 		token:        cfg.Token,
 	}
@@ -626,6 +628,102 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 			return nil, errors.New("volume prune not supported by runtime adapter")
 		}
 		return mgr.PruneVolumes(ctx)
+	})
+
+	disp.Handle(protocol.TypeVolumeFilesList, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeFilesListPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.ListFiles(ctx, a.cfg.Adapter, a.helperImageForVolume(ctx), p)
+	})
+
+	disp.Handle(protocol.TypeVolumeFileRead, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeFileReadPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.ReadFile(ctx, a.cfg.Adapter, a.helperImageForVolume(ctx), p)
+	})
+
+	disp.Handle(protocol.TypeVolumeFileWrite, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeFileWritePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.WriteFile(ctx, a.cfg.Adapter, a.helperImageForVolume(ctx), p)
+	})
+
+	disp.Handle(protocol.TypeVolumeFileMkdir, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeFileMkdirPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.Mkdir(ctx, a.cfg.Adapter, a.helperImageForVolume(ctx), p)
+	})
+
+	disp.Handle(protocol.TypeVolumeFileDelete, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeFileDeletePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.Delete(ctx, a.cfg.Adapter, a.helperImageForVolume(ctx), p)
+	})
+
+	disp.Handle(protocol.TypeVolumeDownloadStart, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeDownloadStartPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.StartDownload(ctx, a.cfg.Adapter, a.helperImageForVolume(ctx), p)
+	})
+
+	disp.Handle(protocol.TypeVolumeDownloadChunk, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeDownloadChunkPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.ReadDownloadChunk(ctx, p)
+	})
+
+	disp.Handle(protocol.TypeVolumeDownloadAbort, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeDownloadAbortPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.AbortDownload(p)
+	})
+
+	disp.Handle(protocol.TypeVolumeUploadStart, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeUploadStartPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.StartUpload(ctx, a.cfg.Adapter, a.helperImageForVolume(ctx), p)
+	})
+
+	disp.Handle(protocol.TypeVolumeUploadChunk, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeUploadChunkPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.WriteUploadChunk(p)
+	})
+
+	disp.Handle(protocol.TypeVolumeUploadFinish, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeUploadFinishPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.FinishUpload(ctx, p)
+	})
+
+	disp.Handle(protocol.TypeVolumeUploadAbort, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeUploadAbortPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.volumeFiles.AbortUpload(p)
 	})
 
 	disp.Handle(protocol.TypeLogsSubscribe, func(_ context.Context, req protocol.Envelope) (any, error) {
@@ -1256,17 +1354,23 @@ func cleanDockerLogPrefix(s string) string {
 	return strings.TrimRight(s, "\r\n")
 }
 
-func (a *Agent) newBackupEngine(ctx context.Context) *backup.Engine {
-	eng := backup.NewEngine(a.cfg.BackupRunner, a.cfg.Adapter, a.cfg.StacksDir, slog.Default())
+func (a *Agent) helperImageForVolume(ctx context.Context) string {
 	if a.cfg.ContainerID != "" && a.cfg.Adapter != nil {
 		if ins, err := a.cfg.Adapter.InspectContainer(ctx, a.cfg.ContainerID); err == nil {
 			if strings.TrimSpace(ins.Image) != "" {
-				eng.HelperImage = strings.TrimSpace(ins.Image)
-			} else if strings.TrimSpace(ins.ImageID) != "" {
-				eng.HelperImage = strings.TrimSpace(ins.ImageID)
+				return strings.TrimSpace(ins.Image)
+			}
+			if strings.TrimSpace(ins.ImageID) != "" {
+				return strings.TrimSpace(ins.ImageID)
 			}
 		}
 	}
+	return ""
+}
+
+func (a *Agent) newBackupEngine(ctx context.Context) *backup.Engine {
+	eng := backup.NewEngine(a.cfg.BackupRunner, a.cfg.Adapter, a.cfg.StacksDir, slog.Default())
+	eng.HelperImage = a.helperImageForVolume(ctx)
 	return eng
 }
 
