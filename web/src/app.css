@@ -118,7 +118,9 @@ body {
   color: #FDA4AF !important;
 }
 
-.terminal-surface .text-emerald-100\/90 {
+.terminal-surface .text-emerald-100\/90,
+.terminal-surface.text-emerald-100,
+.terminal-surface .text-emerald-100 {
   color: #D1FAE5 !important;
 }
 

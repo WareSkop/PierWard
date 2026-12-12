@@ -285,6 +285,6 @@
     onkeydown={handleKeyDown}
     onpaste={handlePaste}
     onclick={() => termEl?.focus()}
-    class="flex-1 overflow-y-auto bg-black p-3 font-mono text-[13px] leading-[18px] text-emerald-100 whitespace-pre-wrap break-all focus:outline-none cursor-text select-text"
+    class="terminal-surface flex-1 overflow-y-auto bg-black p-3 font-mono text-[13px] leading-[18px] text-emerald-100 whitespace-pre-wrap break-all focus:outline-none cursor-text select-text"
   >{outputText || (status === 'connecting' ? 'Connecting to container shell...\n' : '')}<span class="inline-block w-2 h-4 align-middle bg-emerald-400/80 animate-pulse"></span></div>
 </div>

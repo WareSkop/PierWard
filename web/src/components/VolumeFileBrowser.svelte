@@ -509,7 +509,7 @@
               onkeydown={handleEditorKeydown}
               spellcheck="false"
               rows="22"
-              class="w-full flex-1 rounded-lg border border-slate-800 bg-[#070B14] p-3 text-xs font-mono text-slate-100 leading-relaxed focus:outline-none focus:border-sky-500/60"
+              class="w-full flex-1 rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs font-mono text-slate-100 leading-relaxed focus:outline-none focus:border-sky-500/60"
             ></textarea>
           {/if}
         </div>
