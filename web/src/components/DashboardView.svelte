@@ -163,8 +163,8 @@
         api.listBackupRuns().catch(() => ({ runs: [] })),
         api.listUpdateHistory().catch(() => ({ events: [] })),
         api.systemUpdatesStatus().catch(() => null),
-        api.getGitConfig().catch(() => null),
-        api.getKeyStatus().catch(() => null),
+        api.gitConfig().catch(() => null),
+        api.secretsKeyStatus().catch(() => null),
       ]);
 
       stacks = stRes.stacks ?? [];
@@ -455,7 +455,9 @@
   async function quickStackAction(stack: Stack, action: 'deploy' | 'restart' | 'stop') {
     busyStackAction = `${stack.id}:${action}`;
     try {
-      await api.stackAction(stack.id, action);
+      if (action === 'deploy') await api.deployStack(stack.id);
+      else if (action === 'restart') await api.restartStack(stack.id);
+      else await api.stopStack(stack.id);
       toast.success(`Stack "${stack.name}" ${action} triggered`);
       await loadAll(true);
     } catch (err) {
