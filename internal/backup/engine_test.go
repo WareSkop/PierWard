@@ -15,12 +15,14 @@ import (
 )
 
 type fakeBackupAdapter struct {
-	containers []runtime.ContainerInfo
-	inspects   map[string]runtime.ContainerInspect
-	execRes    runtime.ExecResult
-	execErr    error
-	execCalls  []runtime.ExecRequest
-	actions    []string
+	containers      []runtime.ContainerInfo
+	inspects        map[string]runtime.ContainerInspect
+	execRes         runtime.ExecResult
+	execErr         error
+	execCalls       []runtime.ExecRequest
+	actions         []string
+	archivedVolumes []string
+	archiveData     map[string]string
 }
 
 func (f *fakeBackupAdapter) Info(_ context.Context) (runtime.RuntimeInfo, error) {
@@ -87,6 +89,16 @@ func (f *fakeBackupAdapter) ListHostInterfaces(_ context.Context) ([]runtime.Hos
 }
 func (f *fakeBackupAdapter) RenderEffectiveCompose(_ context.Context, _ string) (string, error) {
 	return "", nil
+}
+func (f *fakeBackupAdapter) ArchiveVolume(_ context.Context, volumeName, _ string) (io.ReadCloser, error) {
+	f.archivedVolumes = append(f.archivedVolumes, volumeName)
+	data := "TAR-DATA-" + volumeName
+	if f.archiveData != nil {
+		if v, ok := f.archiveData[volumeName]; ok {
+			data = v
+		}
+	}
+	return io.NopCloser(strings.NewReader(data)), nil
 }
 
 func TestEngineRunStackBackupMountAbortDumpAndColdRecovery(t *testing.T) {
@@ -180,5 +192,84 @@ func TestEngineRunStackBackupMountAbortDumpAndColdRecovery(t *testing.T) {
 	joinedActions := strings.Join(adapter.actions, ",")
 	if joinedActions != "stop:c-web,stop:c-db,start:c-db,start:c-web" {
 		t.Fatalf("expected deterministic stop(web->db) and guaranteed restart(db->web), got %q", joinedActions)
+	}
+}
+
+func TestEngineRunStackBackupNamedVolumeFallback(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	binPath, logPath := writeFakeRestic(t, tmp)
+	runner := NewResticRunner(binPath)
+
+	stacksDir := filepath.Join(tmp, "stacks")
+	_ = os.MkdirAll(filepath.Join(stacksDir, "app"), 0o755)
+	_ = os.WriteFile(filepath.Join(stacksDir, "app", "compose.yaml"), []byte("services: {}\n"), 0o644)
+
+	accessibleVolDir := filepath.Join(tmp, "accessible_vol")
+	_ = os.MkdirAll(accessibleVolDir, 0o755)
+
+	adapter := &fakeBackupAdapter{
+		containers: []runtime.ContainerInfo{
+			{ID: "c-app", Name: "app-web-1", Service: "web", State: "running"},
+			{ID: "c-db", Name: "app-db-1", Service: "db", State: "running"},
+		},
+		inspects: map[string]runtime.ContainerInspect{
+			"c-app": {
+				ID: "c-app",
+				Mounts: []runtime.MountInfo{
+					{Type: "volume", Name: "app_accessible", Source: accessibleVolDir, Destination: "/accessible"},
+					{Type: "volume", Name: "app_data", Source: "/nonexistent/docker/volumes/app_data/_data", Destination: "/data"},
+				},
+			},
+			"c-db": {
+				ID: "c-db",
+				Labels: map[string]string{
+					"pierward.backup.strategy":        "dump",
+					"pierward.backup.db.type":         "postgres",
+					"pierward.backup.db.password_env": "POSTGRES_PASSWORD",
+					"pierward.backup.exclude_volume":  "true",
+				},
+				Mounts: []runtime.MountInfo{
+					{Type: "volume", Name: "app_pgdata", Source: "/nonexistent/docker/volumes/app_pgdata/_data", Destination: "/var/lib/postgresql/data"},
+				},
+			},
+		},
+		execRes: runtime.ExecResult{ExitCode: 0, Stdout: "-- SQL DUMP\n"},
+	}
+
+	eng := NewEngine(runner, adapter, stacksDir, nil)
+	res, err := eng.RunStackBackup(ctx, protocol.BackupRunPayload{
+		StackName:  "app",
+		AgentID:    "agent-1",
+		Trigger:    "manual",
+		EnvContent: "POSTGRES_PASSWORD=secret\n",
+		Target:     protocol.BackupTargetConfig{Type: "rest", URI: "rest:https://backup/repo", ResticPassword: "pw"},
+	})
+	if err != nil {
+		t.Fatalf("RunStackBackup failed: %v", err)
+	}
+	if len(adapter.archivedVolumes) != 1 || adapter.archivedVolumes[0] != "app_data" {
+		t.Fatalf("expected only app_data to be archived via fallback, got %v", adapter.archivedVolumes)
+	}
+	if len(res.DumpSnapshotIDs) != 2 {
+		t.Fatalf("expected 2 stdin snapshots (db dump + app_data volume), got %d (%+v)", len(res.DumpSnapshotIDs), res)
+	}
+
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read restic log: %v", err)
+	}
+	logStr := string(logBytes)
+	if !strings.Contains(logStr, "--stdin-filename app/volumes/app_data.tar") {
+		t.Fatalf("expected restic --stdin-filename app/volumes/app_data.tar in log, got:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, "--tag volume:app_data") {
+		t.Fatalf("expected restic --tag volume:app_data in log, got:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, accessibleVolDir) {
+		t.Fatalf("expected direct backup path %q in log, got:\n%s", accessibleVolDir, logStr)
+	}
+	if strings.Contains(logStr, "volume:app_pgdata") || strings.Contains(logStr, "app/volumes/app_pgdata.tar") {
+		t.Fatalf("expected excluded DB volume app_pgdata not to be backed up, got:\n%s", logStr)
 	}
 }

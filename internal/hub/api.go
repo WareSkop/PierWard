@@ -208,6 +208,10 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	mux.HandleFunc("POST /api/v1/agents/{id}/images/push", s.requireAuth(s.handlePushAgentImage))
 	mux.HandleFunc("POST /api/v1/agents/{id}/images/load", s.requireAuth(s.handleLoadAgentImage))
 	mux.HandleFunc("DELETE /api/v1/agents/{id}/images/{imageId}", s.requireAuth(s.handleRemoveAgentImage))
+	mux.HandleFunc("GET /api/v1/agents/{id}/volumes", s.requireAuth(s.handleListAgentVolumes))
+	mux.HandleFunc("POST /api/v1/agents/{id}/volumes", s.requireAuth(s.handleCreateAgentVolume))
+	mux.HandleFunc("DELETE /api/v1/agents/{id}/volumes/{name}", s.requireAuth(s.handleDeleteAgentVolume))
+	mux.HandleFunc("POST /api/v1/agents/{id}/volumes/prune", s.requireAuth(s.handlePruneAgentVolumes))
 
 	// Stacks
 	mux.HandleFunc("GET /api/v1/stacks", s.requireAuth(s.handleListStacks))
@@ -269,6 +273,7 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	// Image Updates & OCI Registries
 	mux.HandleFunc("GET /api/v1/updates/policies", s.requireAuth(s.handleListUpdatePolicies))
 	mux.HandleFunc("PUT /api/v1/updates/policies/{stackId}", s.requireAuth(s.handlePutUpdatePolicy))
+	mux.HandleFunc("DELETE /api/v1/updates/policies/{stackId}", s.requireAuth(s.handleDeleteUpdatePolicy))
 	mux.HandleFunc("POST /api/v1/updates/check", s.requireAuth(s.handleCheckUpdates))
 	mux.HandleFunc("POST /api/v1/updates/apply", s.requireAuth(s.handleApplyUpdates))
 	mux.HandleFunc("GET /api/v1/updates/history", s.requireAuth(s.handleListUpdateHistory))

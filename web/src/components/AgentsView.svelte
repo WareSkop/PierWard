@@ -5,6 +5,7 @@
     type SystemComponentStatus,
     type SystemUpdatesStatus,
   } from '../lib/api';
+  import { toast } from '../lib/toast.svelte';
   import AgentDetailCard from './AgentDetailCard.svelte';
 
   interface Props {
@@ -28,6 +29,10 @@
   let enrollExpiry = $state('');
   let copied = $state(false);
   let error = $state('');
+
+  $effect(() => {
+    if (error) toast.error(error);
+  });
   let sysStatus = $state<SystemUpdatesStatus | null>(null);
   let componentUpdatesById = $derived.by(() => {
     const map: Record<string, SystemComponentStatus> = {};

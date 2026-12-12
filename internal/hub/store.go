@@ -1363,6 +1363,21 @@ func (s *Store) ListUpdatePolicies(ctx context.Context) ([]UpdatePolicyRecord, e
 	return out, rows.Err()
 }
 
+func (s *Store) DeleteUpdatePolicy(ctx context.Context, stackID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM update_policies WHERE stack_id = ?`, stackID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 type RegistryRecord struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`

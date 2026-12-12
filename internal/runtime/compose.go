@@ -14,6 +14,7 @@ import (
 	stdruntime "runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -388,8 +389,159 @@ func (a *LocalAdapter) ContainerStats(ctx context.Context, containerID string) (
 	return a.client.ContainerStats(ctx, containerID)
 }
 
-func (a *LocalAdapter) ListVolumes(ctx context.Context, _ string) ([]VolumeInfo, error) {
-	return a.client.ListVolumes(ctx)
+func (a *LocalAdapter) ListVolumes(ctx context.Context, stackFilter string) ([]VolumeInfo, error) {
+	vols, err := a.client.ListVolumes(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	usedBy := make(map[string][]string)
+	volStack := make(map[string]string)
+	if containers, cErr := a.client.ListContainers(ctx, true); cErr == nil {
+		for _, c := range containers {
+			ins, iErr := a.client.InspectContainer(ctx, c.ID)
+			if iErr != nil {
+				continue
+			}
+			for _, m := range ins.Mounts {
+				if m.Type == "volume" && strings.TrimSpace(m.Name) != "" {
+					usedBy[m.Name] = append(usedBy[m.Name], c.Name)
+					if volStack[m.Name] == "" && c.Stack != "" {
+						volStack[m.Name] = c.Stack
+					}
+				}
+			}
+		}
+	}
+
+	out := make([]VolumeInfo, 0, len(vols))
+	for _, v := range vols {
+		if cs := usedBy[v.Name]; len(cs) > 0 {
+			sort.Strings(cs)
+			v.InUse = true
+			v.Containers = cs
+		}
+		if v.Stack == "" {
+			v.Stack = volStack[v.Name]
+		}
+		if stackFilter != "" && !strings.EqualFold(v.Stack, stackFilter) {
+			continue
+		}
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (a *LocalAdapter) CreateVolume(ctx context.Context, spec VolumeCreateSpec) (VolumeInfo, error) {
+	spec.Name = strings.TrimSpace(spec.Name)
+	if spec.Name == "" {
+		return VolumeInfo{}, errors.New("volume name is required")
+	}
+	return a.client.CreateVolume(ctx, spec)
+}
+
+func (a *LocalAdapter) RemoveVolume(ctx context.Context, name string, force bool) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("volume name is required")
+	}
+	return a.client.RemoveVolume(ctx, name, force)
+}
+
+func (a *LocalAdapter) PruneVolumes(ctx context.Context) (VolumePruneResult, error) {
+	return a.client.PruneVolumes(ctx)
+}
+
+func (a *LocalAdapter) ArchiveVolume(ctx context.Context, volumeName, helperImage string) (io.ReadCloser, error) {
+	vol := strings.TrimSpace(volumeName)
+	if vol == "" || strings.ContainsAny(vol, `/\:`+" \t\r\n\x00") || strings.Contains(vol, "..") {
+		return nil, fmt.Errorf("invalid volume name %q", volumeName)
+	}
+
+	img := strings.TrimSpace(helperImage)
+	if img == "" {
+		img = a.pickHelperImage(ctx)
+	}
+
+	cmd := exec.CommandContext(ctx, a.composeBin,
+		"run", "--rm", "-i",
+		"-v", vol+":/volume:ro",
+		"--entrypoint", "tar",
+		img,
+		"-cf", "-", "-C", "/volume", ".",
+	)
+	cmd.Env = append(os.Environ(), "DOCKER_HOST=unix://"+a.socketPath)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("archive volume %q stdout pipe: %w", vol, err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start archive helper for volume %q: %w", vol, err)
+	}
+
+	return &cmdTarStream{
+		rc:         stdout,
+		cmd:        cmd,
+		stderr:     &stderr,
+		volumeName: vol,
+	}, nil
+}
+
+func (a *LocalAdapter) pickHelperImage(ctx context.Context) string {
+	imgs, err := a.client.ListImages(ctx)
+	if err == nil {
+		for _, keyword := range []string{"pierward-agent", "alpine", "busybox"} {
+			for _, im := range imgs {
+				for _, tag := range im.RepoTags {
+					if strings.Contains(strings.ToLower(tag), keyword) && !strings.HasSuffix(tag, ":<none>") {
+						return tag
+					}
+				}
+			}
+		}
+	}
+	return "alpine:3.21"
+}
+
+type cmdTarStream struct {
+	rc         io.ReadCloser
+	cmd        *exec.Cmd
+	stderr     *bytes.Buffer
+	volumeName string
+	waitOnce   sync.Once
+	waitErr    error
+}
+
+func (s *cmdTarStream) wait() error {
+	s.waitOnce.Do(func() {
+		s.waitErr = s.cmd.Wait()
+	})
+	return s.waitErr
+}
+
+func (s *cmdTarStream) Read(p []byte) (int, error) {
+	n, err := s.rc.Read(p)
+	if err == io.EOF {
+		if wErr := s.wait(); wErr != nil {
+			msg := strings.TrimSpace(s.stderr.String())
+			if msg != "" {
+				return n, fmt.Errorf("archive volume %q: %w: %s", s.volumeName, wErr, msg)
+			}
+			return n, fmt.Errorf("archive volume %q: %w", s.volumeName, wErr)
+		}
+	}
+	return n, err
+}
+
+func (s *cmdTarStream) Close() error {
+	closeErr := s.rc.Close()
+	_ = s.wait()
+	return closeErr
 }
 
 func (a *LocalAdapter) ListImages(ctx context.Context) ([]ImageInfo, error) {

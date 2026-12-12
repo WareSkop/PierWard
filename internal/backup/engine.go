@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,10 +16,11 @@ import (
 
 // Engine orchestrates mountpoint checks, DB dump hooks, cold stops, restic backups, and retention.
 type Engine struct {
-	Runner    *ResticRunner
-	Adapter   runtime.RuntimeAdapter
-	StacksDir string
-	Logger    *slog.Logger
+	Runner      *ResticRunner
+	Adapter     runtime.RuntimeAdapter
+	StacksDir   string
+	HelperImage string
+	Logger      *slog.Logger
 }
 
 // NewEngine initializes a backup Engine with safe defaults.
@@ -156,6 +158,9 @@ func (e *Engine) RunStackBackup(ctx context.Context, req protocol.BackupRunPaylo
 					if m.Source != "" {
 						excludes = append(excludes, m.Source)
 					}
+					if m.Name != "" {
+						excludes = append(excludes, m.Name)
+					}
 				}
 			}
 		}
@@ -196,8 +201,8 @@ func (e *Engine) RunStackBackup(ctx context.Context, req protocol.BackupRunPaylo
 		}
 	}
 
-	// 6. Collect stack directory + container volume/bind mount paths
-	paths := e.collectBackupPaths(req.StackName, inspects, excludes)
+	// 6. Collect stack directory + container volume/bind mount paths (plus fallback named volumes)
+	paths, fallbackVolumes := e.collectBackupTargets(req.StackName, inspects, excludes)
 	if len(paths) > 0 {
 		sum, err := e.Runner.BackupPaths(ctx, req.Target, paths, excludes, baseTags)
 		if err != nil {
@@ -210,7 +215,43 @@ func (e *Engine) RunStackBackup(ctx context.Context, req protocol.BackupRunPaylo
 		if sum.RawOutput != "" {
 			outputs = append(outputs, sum.RawOutput)
 		}
-	} else if len(res.DumpSnapshotIDs) > 0 {
+	}
+
+	// 6b. Fallback for named volumes whose host paths are not directly readable by the Agent
+	for _, volName := range fallbackVolumes {
+		archiver, ok := e.Adapter.(runtime.VolumeArchiver)
+		if !ok {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("Named Volume %q konnte nicht direkt gelesen werden und wird vom Adapter nicht archiviert", volName))
+			continue
+		}
+		e.Logger.Info("archiving named volume via helper container", "stack", req.StackName, "volume", volName)
+		rc, err := archiver.ArchiveVolume(ctx, volName, e.HelperImage)
+		if err != nil {
+			res.DurationMs = time.Since(started).Milliseconds()
+			return res, fmt.Errorf("archive named volume %s: %w", volName, err)
+		}
+		volTags := append(append([]string{}, baseTags...), "volume:"+volName)
+		stdinName := filepath.ToSlash(filepath.Join(req.StackName, "volumes", volName+".tar"))
+		sum, err := e.Runner.BackupStdin(ctx, req.Target, rc, stdinName, volTags)
+		_ = rc.Close()
+		if err != nil {
+			res.DurationMs = time.Since(started).Milliseconds()
+			return res, fmt.Errorf("stream named volume %s into restic: %w", volName, err)
+		}
+		if sum.SnapshotID != "" {
+			res.DumpSnapshotIDs = append(res.DumpSnapshotIDs, sum.SnapshotID)
+			if res.SnapshotID == "" {
+				res.SnapshotID = sum.SnapshotID
+			}
+		}
+		res.BytesAdded += sum.BytesAdded
+		res.FilesNew += sum.FilesNew
+		if sum.RawOutput != "" {
+			outputs = append(outputs, sum.RawOutput)
+		}
+	}
+
+	if res.SnapshotID == "" && len(res.DumpSnapshotIDs) > 0 {
 		res.SnapshotID = res.DumpSnapshotIDs[len(res.DumpSnapshotIDs)-1]
 	}
 
@@ -228,39 +269,62 @@ func (e *Engine) RunStackBackup(ctx context.Context, req protocol.BackupRunPaylo
 	return res, nil
 }
 
-func (e *Engine) collectBackupPaths(stackName string, inspects map[string]runtime.ContainerInspect, excludes []string) []string {
+func (e *Engine) collectBackupTargets(stackName string, inspects map[string]runtime.ContainerInspect, excludes []string) (paths, fallbackVolumes []string) {
 	exMap := make(map[string]bool, len(excludes))
 	for _, ex := range excludes {
-		exMap[filepath.Clean(ex)] = true
+		trimmed := strings.TrimSpace(ex)
+		if trimmed == "" {
+			continue
+		}
+		exMap[trimmed] = true
+		exMap[filepath.Clean(trimmed)] = true
 	}
 
-	seen := make(map[string]bool)
-	var paths []string
-	addPath := func(p string) {
+	seenPaths := make(map[string]bool)
+	addPath := func(p string) bool {
 		p = strings.TrimSpace(p)
 		if p == "" {
-			return
+			return false
 		}
 		clean := filepath.Clean(p)
-		if seen[clean] || exMap[clean] {
-			return
+		if exMap[clean] {
+			return false
+		}
+		if seenPaths[clean] {
+			return true
 		}
 		if _, err := os.Stat(clean); err == nil {
-			seen[clean] = true
+			seenPaths[clean] = true
 			paths = append(paths, clean)
+			return true
 		}
+		return false
 	}
 
 	if strings.TrimSpace(e.StacksDir) != "" {
 		addPath(filepath.Join(e.StacksDir, stackName))
 	}
+
+	seenVols := make(map[string]bool)
 	for _, ins := range inspects {
 		for _, m := range ins.Mounts {
 			if m.Type == "tmpfs" {
 				continue
 			}
-			addPath(m.Source)
+			added := addPath(m.Source)
+			if !added && m.Type == "volume" {
+				volName := strings.TrimSpace(m.Name)
+				if volName == "" || seenVols[volName] || exMap[volName] {
+					continue
+				}
+				if src := strings.TrimSpace(m.Source); src != "" && exMap[filepath.Clean(src)] {
+					continue
+				}
+				seenVols[volName] = true
+				fallbackVolumes = append(fallbackVolumes, volName)
+			}
 		}
 	}
-	return paths
+	sort.Strings(fallbackVolumes)
+	return paths, fallbackVolumes
 }

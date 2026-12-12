@@ -481,13 +481,16 @@ func (c *SocketClient) StreamLogs(ctx context.Context, req LogStreamRequest) (io
 	return resp.Body, nil
 }
 
+type engineVolumeItem struct {
+	Name       string            `json:"Name"`
+	Driver     string            `json:"Driver"`
+	Mountpoint string            `json:"Mountpoint"`
+	CreatedAt  string            `json:"CreatedAt"`
+	Labels     map[string]string `json:"Labels"`
+}
+
 type engineVolumeResp struct {
-	Volumes []struct {
-		Name       string            `json:"Name"`
-		Driver     string            `json:"Driver"`
-		Mountpoint string            `json:"Mountpoint"`
-		Labels     map[string]string `json:"Labels"`
-	} `json:"Volumes"`
+	Volumes []engineVolumeItem `json:"Volumes"`
 }
 
 func (c *SocketClient) ListVolumes(ctx context.Context) ([]VolumeInfo, error) {
@@ -497,14 +500,77 @@ func (c *SocketClient) ListVolumes(ctx context.Context) ([]VolumeInfo, error) {
 	}
 	out := make([]VolumeInfo, 0, len(raw.Volumes))
 	for _, v := range raw.Volumes {
+		stack := ""
+		if v.Labels != nil {
+			stack = strings.TrimSpace(v.Labels["com.docker.compose.project"])
+		}
 		out = append(out, VolumeInfo{
 			Name:       v.Name,
 			Driver:     v.Driver,
 			Mountpoint: v.Mountpoint,
+			CreatedAt:  v.CreatedAt,
+			Stack:      stack,
 			Labels:     v.Labels,
 		})
 	}
 	return out, nil
+}
+
+func (c *SocketClient) CreateVolume(ctx context.Context, spec VolumeCreateSpec) (VolumeInfo, error) {
+	body := map[string]any{
+		"Name": spec.Name,
+	}
+	if strings.TrimSpace(spec.Driver) != "" {
+		body["Driver"] = strings.TrimSpace(spec.Driver)
+	}
+	if len(spec.DriverOpts) > 0 {
+		body["DriverOpts"] = spec.DriverOpts
+	}
+	if len(spec.Labels) > 0 {
+		body["Labels"] = spec.Labels
+	}
+	var raw engineVolumeItem
+	if err := c.doJSON(ctx, http.MethodPost, "/volumes/create", body, &raw); err != nil {
+		return VolumeInfo{}, err
+	}
+	stack := ""
+	if raw.Labels != nil {
+		stack = strings.TrimSpace(raw.Labels["com.docker.compose.project"])
+	}
+	return VolumeInfo{
+		Name:       raw.Name,
+		Driver:     raw.Driver,
+		Mountpoint: raw.Mountpoint,
+		CreatedAt:  raw.CreatedAt,
+		Stack:      stack,
+		Labels:     raw.Labels,
+	}, nil
+}
+
+func (c *SocketClient) RemoveVolume(ctx context.Context, name string, force bool) error {
+	path := "/volumes/" + url.PathEscape(name)
+	if force {
+		path += "?force=true"
+	}
+	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+func (c *SocketClient) PruneVolumes(ctx context.Context) (VolumePruneResult, error) {
+	var raw struct {
+		VolumesDeleted []string `json:"VolumesDeleted"`
+		SpaceReclaimed int64    `json:"SpaceReclaimed"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/volumes/prune", nil, &raw); err != nil {
+		return VolumePruneResult{}, err
+	}
+	deleted := raw.VolumesDeleted
+	if deleted == nil {
+		deleted = []string{}
+	}
+	return VolumePruneResult{
+		VolumesDeleted: deleted,
+		SpaceReclaimed: raw.SpaceReclaimed,
+	}, nil
 }
 
 type engineNetwork struct {

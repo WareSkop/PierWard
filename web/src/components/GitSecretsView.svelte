@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type GitCommit, type GitConfig, type KeyStatus } from '../lib/api';
+  import { toast } from '../lib/toast.svelte';
 
   interface Props {
     onRecovered: () => Promise<void> | void;
@@ -201,6 +202,14 @@
 
   $effect(() => {
     loadAll();
+  });
+
+  $effect(() => {
+    if (error) toast.error(error);
+  });
+
+  $effect(() => {
+    if (notice) toast.success(notice);
   });
 </script>
 

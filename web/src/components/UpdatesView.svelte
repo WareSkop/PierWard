@@ -11,6 +11,7 @@
     type UpdateEvent,
     type UpdatePolicy,
   } from '../lib/api';
+  import { toast } from '../lib/toast.svelte';
 
   interface Props {
     onSystemUpdated?: () => void | Promise<void>;
@@ -50,6 +51,8 @@
   let autoRollback = $state(true);
   let healthTimeout = $state(120);
   let excludeText = $state('postgres, mariadb, mysql, redis');
+  let deletingPolicyStackId = $state('');
+  let policyFormEl = $state<HTMLDivElement | null>(null);
 
   // Registry form
   let regName = $state('');
@@ -211,6 +214,42 @@
       autoRollback = found.auto_rollback;
       healthTimeout = found.healthcheck_timeout_sec;
       excludeText = (found.exclude_services ?? []).join(', ');
+    } else {
+      mode = 'notify';
+      imageDelivery = 'agent_pull';
+      scheduleCron = '0 4 * * *';
+      tagStrategy = 'same_tag';
+      allowPrerelease = false;
+      preUpdateBackup = true;
+      autoRollback = true;
+      healthTimeout = 120;
+      excludeText = 'postgres, mariadb, mysql, redis';
+    }
+  }
+
+  function stackLabel(stackId: string, fallback = ''): string {
+    return fallback || stacks.find((s) => s.id === stackId)?.name || stackId;
+  }
+
+  function editPolicy(pol: UpdatePolicy) {
+    selectedStackId = pol.stack_id;
+    syncFormFromPolicy(pol.stack_id);
+    policyFormEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  async function deletePolicy(pol: UpdatePolicy) {
+    deletingPolicyStackId = pol.stack_id;
+    error = '';
+    notice = '';
+    try {
+      await api.deleteUpdatePolicy(pol.stack_id);
+      notice = `Update policy for "${stackLabel(pol.stack_id, pol.stack_name)}" deleted.`;
+      await loadAll();
+      syncFormFromPolicy(selectedStackId);
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to delete update policy';
+    } finally {
+      deletingPolicyStackId = '';
     }
   }
 
@@ -386,6 +425,14 @@
 
   $effect(() => {
     loadAll();
+  });
+
+  $effect(() => {
+    if (error) toast.error(error);
+  });
+
+  $effect(() => {
+    if (notice) toast.success(notice);
   });
 </script>
 
@@ -643,40 +690,221 @@
       </button>
     </div>
 
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-      <select
-        bind:value={selectedStackId}
-        onchange={() => syncFormFromPolicy(selectedStackId)}
-        class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-      >
-        {#each stacks as st}<option value={st.id}>{st.name}</option>{/each}
-      </select>
-      <select bind:value={mode} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-        <option value="off">Off (off)</option>
-        <option value="notify">Notify (notify)</option>
-        <option value="auto">Automatic (auto)</option>
-      </select>
-      <select bind:value={imageDelivery} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-        <option value="agent_pull">Agent pulls directly (agent_pull)</option>
-        <option value="hub_push">Hub pushes image (hub_push / Air-Gapped &amp; Proxy)</option>
-      </select>
-      <select bind:value={tagStrategy} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-        <option value="same_tag">Same Tag (Digest Check)</option>
-        <option value="semver_patch">SemVer Patch</option>
-        <option value="semver_minor">SemVer Minor</option>
-      </select>
-      <input bind:value={scheduleCron} placeholder="0 4 * * *" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
-      <input bind:value={excludeText} placeholder="Excluded services (e.g. postgres, redis)" class="md:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <input type="number" bind:value={healthTimeout} min="10" placeholder="Health timeout (s)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+    <div bind:this={policyFormEl} class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+      <div class="space-y-1">
+        <label
+          for="policy-stack"
+          title="Select the stack this update policy applies to. Each stack has its own schedule and update settings."
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          Stack
+        </label>
+        <select
+          id="policy-stack"
+          bind:value={selectedStackId}
+          onchange={() => syncFormFromPolicy(selectedStackId)}
+          title="Select the stack this update policy applies to. Each stack has its own schedule and update settings."
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          {#each stacks as st}<option value={st.id}>{st.name}</option>{/each}
+        </select>
+      </div>
+
+      <div class="space-y-1">
+        <label
+          for="policy-mode"
+          title="off: Update checks disabled. notify: Check and alert only without installing. auto: Check and automatically install available updates."
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          Update Mode
+        </label>
+        <select
+          id="policy-mode"
+          bind:value={mode}
+          title="off: Update checks disabled. notify: Check and alert only without installing. auto: Check and automatically install available updates."
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          <option value="off">Off (off)</option>
+          <option value="notify">Notify (notify)</option>
+          <option value="auto">Automatic (auto)</option>
+        </select>
+      </div>
+
+      <div class="space-y-1">
+        <label
+          for="policy-delivery"
+          title="agent_pull: Agent pulls images directly from the OCI registry. hub_push: Hub pulls images and pushes them via WSS/Proxy to air-gapped or isolated agents."
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          Image Delivery
+        </label>
+        <select
+          id="policy-delivery"
+          bind:value={imageDelivery}
+          title="agent_pull: Agent pulls images directly from the OCI registry. hub_push: Hub pulls images and pushes them via WSS/Proxy to air-gapped or isolated agents."
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          <option value="agent_pull">Agent pulls directly (agent_pull)</option>
+          <option value="hub_push">Hub pushes image (hub_push / Air-Gapped &amp; Proxy)</option>
+        </select>
+      </div>
+
+      <div class="space-y-1">
+        <label
+          for="policy-tag-strategy"
+          title="same_tag: Compares the SHA-256 digest of the current tag (no tag change). semver_patch: Upgrades within MAJOR.MINOR.x (e.g. 1.18.2 -> 1.18.5). semver_minor: Upgrades within MAJOR.x.y (e.g. 1.18.2 -> 1.21.0, no major jumps)."
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          Tag Strategy
+        </label>
+        <select
+          id="policy-tag-strategy"
+          bind:value={tagStrategy}
+          title="same_tag: Compares the SHA-256 digest of the current tag (no tag change). semver_patch: Upgrades within MAJOR.MINOR.x (e.g. 1.18.2 -> 1.18.5). semver_minor: Upgrades within MAJOR.x.y (e.g. 1.18.2 -> 1.21.0, no major jumps)."
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          <option value="same_tag">Same Tag (Digest Check)</option>
+          <option value="semver_patch">SemVer Patch</option>
+          <option value="semver_minor">SemVer Minor</option>
+        </select>
+      </div>
+
+      <div class="space-y-1">
+        <label
+          for="policy-cron"
+          title="5-field Cron schedule in UTC (minute hour day month weekday), e.g. '0 4 * * *' for daily at 04:00 UTC. Leave empty for manual checks only."
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          Schedule (Cron, UTC)
+        </label>
+        <input
+          id="policy-cron"
+          bind:value={scheduleCron}
+          placeholder="0 4 * * *"
+          title="5-field Cron schedule in UTC (minute hour day month weekday), e.g. '0 4 * * *' for daily at 04:00 UTC. Leave empty for manual checks only."
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+        />
+      </div>
+
+      <div class="space-y-1 md:col-span-2">
+        <label
+          for="policy-excludes"
+          title="Comma-separated Compose service names to skip during update checks and automatic updates (e.g. postgres, mariadb, mysql, redis)."
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          Excluded Services
+        </label>
+        <input
+          id="policy-excludes"
+          bind:value={excludeText}
+          placeholder="postgres, mariadb, mysql, redis"
+          title="Comma-separated Compose service names to skip during update checks and automatic updates (e.g. postgres, mariadb, mysql, redis)."
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label
+          for="policy-health-timeout"
+          title="Maximum wait time in seconds after redeploy for containers to be running and healthy before marking the update as failed or triggering auto-rollback (default: 120s, min: 10s)."
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          Healthcheck Timeout (s)
+        </label>
+        <input
+          id="policy-health-timeout"
+          type="number"
+          bind:value={healthTimeout}
+          min="10"
+          placeholder="120"
+          title="Maximum wait time in seconds after redeploy for containers to be running and healthy before marking the update as failed or triggering auto-rollback (default: 120s, min: 10s)."
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </div>
+
       <button onclick={savePolicy} class="md:col-span-4 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-2 font-semibold text-sky-200">
-        Save Policy
+        {policies.some((p) => p.stack_id === selectedStackId) ? 'Update Policy' : 'Save Policy'}
       </button>
     </div>
 
     <div class="flex flex-wrap gap-4 text-xs text-slate-300">
-      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={preUpdateBackup} /> Run pre-update backup</label>
-      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={autoRollback} /> Auto-rollback on healthcheck failure</label>
-      <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={allowPrerelease} /> Allow prereleases</label>
+      <label
+        class="flex items-center gap-1.5 cursor-help"
+        title="Runs this stack's active backup policy before applying an update. If the pre-update backup fails, the update is aborted."
+      >
+        <input type="checkbox" bind:checked={preUpdateBackup} /> Run pre-update backup
+      </label>
+      <label
+        class="flex items-center gap-1.5 cursor-help"
+        title="Automatically reverts failed services back to their previous image digest if the redeploy or healthcheck fails within the timeout."
+      >
+        <input type="checkbox" bind:checked={autoRollback} /> Auto-rollback on healthcheck failure
+      </label>
+      <label
+        class="flex items-center gap-1.5 cursor-help"
+        title="For SemVer Patch / SemVer Minor strategies: allows prerelease tags such as -rc1, -beta, or -alpha to be selected as update targets."
+      >
+        <input type="checkbox" bind:checked={allowPrerelease} /> Allow prereleases
+      </label>
+    </div>
+
+    <div class="space-y-2 pt-2 border-t border-slate-800/80">
+      <div class="flex items-center justify-between text-xs">
+        <h3 class="font-semibold text-slate-200">Configured Update Policies ({policies.length})</h3>
+      </div>
+      {#if policies.length === 0}
+        <p class="text-xs text-slate-400">No image update policies configured yet.</p>
+      {:else}
+        <div class="space-y-1.5">
+          {#each policies as pol}
+            <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <strong class="text-white">{stackLabel(pol.stack_id, pol.stack_name)}</strong>
+                <span
+                  class="rounded px-1.5 py-0.5 text-[11px] font-semibold {pol.mode === 'auto'
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : pol.mode === 'notify'
+                      ? 'bg-sky-500/15 text-sky-300'
+                      : 'bg-slate-800 text-slate-400'}"
+                >
+                  {pol.mode}
+                </span>
+                <span class="font-mono text-slate-300">{pol.tag_strategy}</span>
+                <span class="text-slate-400">{pol.image_delivery}</span>
+                <span class="font-mono text-sky-300">{pol.schedule_cron || 'manual'}</span>
+                <span class="text-slate-400">{pol.healthcheck_timeout_sec}s</span>
+                {#if pol.pre_update_backup}
+                  <span class="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">Pre-backup</span>
+                {/if}
+                {#if pol.auto_rollback}
+                  <span class="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">Auto-rollback</span>
+                {/if}
+                {#if pol.allow_prerelease}
+                  <span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-200">Prereleases</span>
+                {/if}
+                {#if pol.exclude_services?.length}
+                  <span class="text-slate-400">Excluded: <span class="font-mono text-slate-300">{pol.exclude_services.join(', ')}</span></span>
+                {/if}
+              </div>
+              <div class="flex gap-1.5">
+                <button
+                  onclick={() => editPolicy(pol)}
+                  class="rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-slate-200"
+                >
+                  Edit
+                </button>
+                <button
+                  onclick={() => deletePolicy(pol)}
+                  disabled={deletingPolicyStackId === pol.stack_id}
+                  class="rounded border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 px-2.5 py-1 text-rose-300"
+                >
+                  {deletingPolicyStackId === pol.stack_id ? 'Deleting...' : 'Delete'}
+                </button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
   </section>
 

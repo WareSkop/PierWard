@@ -61,3 +61,17 @@ type ContainerLifecycleAdapter interface {
 	RenameContainer(ctx context.Context, containerID, newName string) error
 	RemoveContainer(ctx context.Context, containerID string, force bool) error
 }
+
+// VolumeArchiver is an optional RuntimeAdapter extension that streams a named volume's
+// contents as an uncompressed tar archive when host volume paths are not directly readable
+// (e.g. from a containerized Agent without /var/lib/docker/volumes mounted).
+type VolumeArchiver interface {
+	ArchiveVolume(ctx context.Context, volumeName, helperImage string) (io.ReadCloser, error)
+}
+
+// VolumeManager is an optional RuntimeAdapter extension for creating, removing, and pruning volumes.
+type VolumeManager interface {
+	CreateVolume(ctx context.Context, spec VolumeCreateSpec) (VolumeInfo, error)
+	RemoveVolume(ctx context.Context, name string, force bool) error
+	PruneVolumes(ctx context.Context) (VolumePruneResult, error)
+}

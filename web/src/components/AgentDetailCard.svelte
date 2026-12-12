@@ -7,6 +7,7 @@
     type ImageInfo,
     type SystemComponentStatus,
   } from '../lib/api';
+  import { toast } from '../lib/toast.svelte';
 
   interface Props {
     agent: Agent;
@@ -41,6 +42,10 @@
   let busyAction = $state('');
   let updateMsg = $state('');
   let error = $state('');
+
+  $effect(() => {
+    if (error) toast.error(error);
+  });
 
   let lastAgentId = '';
   $effect(() => {

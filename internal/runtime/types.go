@@ -235,7 +235,23 @@ type VolumeInfo struct {
 	Name       string            `json:"name"`
 	Driver     string            `json:"driver"`
 	Mountpoint string            `json:"mountpoint"`
+	CreatedAt  string            `json:"created_at,omitempty"`
+	Stack      string            `json:"stack,omitempty"`
+	InUse      bool              `json:"in_use"`
+	Containers []string          `json:"containers,omitempty"`
 	Labels     map[string]string `json:"labels,omitempty"`
+}
+
+type VolumeCreateSpec struct {
+	Name       string            `json:"name"`
+	Driver     string            `json:"driver,omitempty"`
+	DriverOpts map[string]string `json:"driver_opts,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+}
+
+type VolumePruneResult struct {
+	VolumesDeleted []string `json:"volumes_deleted"`
+	SpaceReclaimed int64    `json:"space_reclaimed"`
 }
 
 type RegistryAuth struct {

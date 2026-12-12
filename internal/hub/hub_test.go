@@ -974,6 +974,20 @@ esac
 	if !foundRBAlert {
 		t.Fatalf("expected rollback alert referencing preup112233, got %+v", alerts)
 	}
+
+	// Verify DELETE /api/v1/updates/policies/{stackId} removes the policy and returns 404 on repeat
+	r, polListOut := doJSON(http.MethodGet, "/api/v1/updates/policies", "")
+	if r.StatusCode != http.StatusOK || len(polListOut["policies"].([]any)) == 0 {
+		t.Fatalf("expected at least 1 update policy before delete, got %d %+v", r.StatusCode, polListOut)
+	}
+	r, delOut := doJSON(http.MethodDelete, "/api/v1/updates/policies/"+stackID, "")
+	if r.StatusCode != http.StatusOK || delOut["deleted"] != true {
+		t.Fatalf("delete update policy failed: %d %+v", r.StatusCode, delOut)
+	}
+	r, _ = doJSON(http.MethodDelete, "/api/v1/updates/policies/"+stackID, "")
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on second delete update policy, got %d", r.StatusCode)
+	}
 }
 
 func TestHubTelemetryLogsRetentionRollupAndPrometheus(t *testing.T) {
@@ -2417,5 +2431,103 @@ func TestStackWeblinksAndProxyTunnel(t *testing.T) {
 	expectedLoc := "/api/v1/stacks/" + stackID + "/links/lnk-1/proxy/login"
 	if r4.StatusCode != http.StatusFound || r4.Header.Get("Location") != expectedLoc {
 		t.Fatalf("unexpected redirect rewrite: code=%d loc=%q (want %q)", r4.StatusCode, r4.Header.Get("Location"), expectedLoc)
+	}
+}
+
+func TestHubAgentVolumesCRUDAndPrune(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "hub-data")
+	store, err := OpenStore(filepath.Join(dataDir, "pierward.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewAgentManager(store)
+	handler := NewServer(ServerConfig{DataDir: dataDir}, store, mgr, nil)
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	cl := &http.Client{Timeout: 5 * time.Second}
+	setupResp, err := cl.Post(ts.URL+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"supersecretpassword"}`))
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	cookies := setupResp.Cookies()
+	setupResp.Body.Close()
+
+	doReq := func(method, path, body string) (*http.Response, map[string]any) {
+		t.Helper()
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return resp, out
+	}
+
+	_, enOut := doReq(http.MethodPost, "/api/v1/agents/enroll-token", `{"agent_name":"vol-node"}`)
+	agentID := enOut["agent_id"].(string)
+	token := enOut["token"].(string)
+
+	ag := agent.New(agent.Config{
+		AgentID:   agentID,
+		AgentName: "vol-node",
+		HubURL:    strings.Replace(ts.URL, "http://", "ws://", 1) + "/api/v1/agent/ws",
+		Token:     token,
+		StacksDir: filepath.Join(tmp, "stacks"),
+		Adapter:   runtime.NewMockAdapter(),
+	})
+	agCtx, agCancel := context.WithCancel(context.Background())
+	defer agCancel()
+	go func() { _ = ag.Run(agCtx) }()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		_, aOut := doReq(http.MethodGet, "/api/v1/agents/"+agentID, "")
+		if agMap, ok := aOut["agent"].(map[string]any); ok && agMap["status"] == "online" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Create two volumes
+	r, c1 := doReq(http.MethodPost, "/api/v1/agents/"+agentID+"/volumes", `{"name":"vol_alpha","driver":"local"}`)
+	if r.StatusCode != http.StatusCreated || c1["volume"].(map[string]any)["name"] != "vol_alpha" {
+		t.Fatalf("create vol_alpha failed: %d %+v", r.StatusCode, c1)
+	}
+	r, _ = doReq(http.MethodPost, "/api/v1/agents/"+agentID+"/volumes", `{"name":"vol_beta"}`)
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("create vol_beta failed: %d", r.StatusCode)
+	}
+
+	// List volumes
+	r, listOut := doReq(http.MethodGet, "/api/v1/agents/"+agentID+"/volumes", "")
+	if r.StatusCode != http.StatusOK || len(listOut["volumes"].([]any)) != 2 {
+		t.Fatalf("expected 2 volumes, got %d %+v", r.StatusCode, listOut)
+	}
+
+	// Delete one volume
+	r, delOut := doReq(http.MethodDelete, "/api/v1/agents/"+agentID+"/volumes/vol_alpha", "")
+	if r.StatusCode != http.StatusOK || delOut["deleted"] != true {
+		t.Fatalf("delete vol_alpha failed: %d %+v", r.StatusCode, delOut)
+	}
+
+	// Prune remaining unused volume
+	r, pruneOut := doReq(http.MethodPost, "/api/v1/agents/"+agentID+"/volumes/prune", "")
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("prune volumes failed: %d %+v", r.StatusCode, pruneOut)
+	}
+	pruned := pruneOut["result"].(map[string]any)["volumes_deleted"].([]any)
+	if len(pruned) != 1 || pruned[0] != "vol_beta" {
+		t.Fatalf("expected vol_beta to be pruned, got %+v", pruneOut)
 	}
 }

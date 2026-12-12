@@ -27,6 +27,22 @@ export interface HostInterface {
   up: boolean;
 }
 
+export interface VolumeInfo {
+  name: string;
+  driver: string;
+  mountpoint: string;
+  created_at?: string;
+  stack?: string;
+  in_use: boolean;
+  containers?: string[];
+  labels?: Record<string, string>;
+}
+
+export interface VolumePruneResult {
+  volumes_deleted: string[];
+  space_reclaimed: number;
+}
+
 export interface PortabilityWarning {
   code: string;
   service?: string;
@@ -582,6 +598,27 @@ export const api = {
     ),
   agentInterfaces: (agentId: string) =>
     req<{ interfaces: HostInterface[] }>(`/api/v1/agents/${encodeURIComponent(agentId)}/interfaces`),
+  listAgentVolumes: (agentId: string, stackFilter = '') => {
+    const q = stackFilter ? `?stack=${encodeURIComponent(stackFilter)}` : '';
+    return req<{ volumes: VolumeInfo[] }>(`/api/v1/agents/${encodeURIComponent(agentId)}/volumes${q}`);
+  },
+  createAgentVolume: (
+    agentId: string,
+    payload: { name: string; driver?: string; driver_opts?: Record<string, string>; labels?: Record<string, string> },
+  ) =>
+    req<{ volume: VolumeInfo }>(`/api/v1/agents/${encodeURIComponent(agentId)}/volumes`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteAgentVolume: (agentId: string, name: string, force = false) =>
+    req<{ deleted: boolean }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/volumes/${encodeURIComponent(name)}?force=${force}`,
+      { method: 'DELETE' },
+    ),
+  pruneAgentVolumes: (agentId: string) =>
+    req<{ result: VolumePruneResult }>(`/api/v1/agents/${encodeURIComponent(agentId)}/volumes/prune`, {
+      method: 'POST',
+    }),
   containerAction: (agentId: string, cid: string, action: string) =>
     req<{ ok: boolean }>(`/api/v1/agents/${encodeURIComponent(agentId)}/containers/${encodeURIComponent(cid)}/action`, {
       method: 'POST',
@@ -805,6 +842,10 @@ export const api = {
     req<{ policy: UpdatePolicy }>(`/api/v1/updates/policies/${encodeURIComponent(stackId)}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  deleteUpdatePolicy: (stackId: string) =>
+    req<{ deleted: boolean }>(`/api/v1/updates/policies/${encodeURIComponent(stackId)}`, {
+      method: 'DELETE',
     }),
   checkUpdates: (stack_id = '') =>
     req<{ results: UpdateCheckResult[] }>('/api/v1/updates/check', {

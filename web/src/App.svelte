@@ -4,12 +4,14 @@
   import StacksView from './components/StacksView.svelte';
   import AgentsView from './components/AgentsView.svelte';
   import NetworksView from './components/NetworksView.svelte';
+  import VolumesView from './components/VolumesView.svelte';
   import GitSecretsView from './components/GitSecretsView.svelte';
   import BackupsView from './components/BackupsView.svelte';
   import UpdatesView from './components/UpdatesView.svelte';
   import ObservabilityView from './components/ObservabilityView.svelte';
   import ContainerConsole from './components/ContainerConsole.svelte';
   import PierWardLogo from './components/PierWardLogo.svelte';
+  import ToastHost from './components/ToastHost.svelte';
 
   const urlParams = new URLSearchParams(location.search);
   const consoleMode = urlParams.get('console') === '1';
@@ -21,9 +23,9 @@
   let loading = $state(true);
   let setupRequired = $state(false);
   let user = $state<User | null>(null);
-  let version = $state('0.4.2');
+  let version = $state('0.4.3');
 
-  let view = $state<'stacks' | 'agents' | 'networks' | 'backups' | 'updates' | 'observability' | 'git'>('stacks');
+  let view = $state<'stacks' | 'agents' | 'networks' | 'volumes' | 'backups' | 'updates' | 'observability' | 'git'>('stacks');
   let agents = $state<Agent[]>([]);
   let networks = $state<NetworkRecord[]>([]);
   let systemUpdatesCount = $state(0);
@@ -131,6 +133,12 @@
               Networks &amp; IPAM ({networks.length})
             </button>
             <button
+              onclick={() => (view = 'volumes')}
+              class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'volumes' ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35' : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/60'}"
+            >
+              Volumes
+            </button>
+            <button
               onclick={() => (view = 'backups')}
               class="px-3 py-1.5 rounded-lg text-xs font-medium transition {view === 'backups' ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/35' : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/60'}"
             >
@@ -178,6 +186,8 @@
         <AgentsView {agents} onChanged={refreshShared} />
       {:else if view === 'networks'}
         <NetworksView {agents} {networks} onChanged={refreshShared} />
+      {:else if view === 'volumes'}
+        <VolumesView {agents} />
       {:else if view === 'backups'}
         <BackupsView {agents} />
       {:else if view === 'updates'}
@@ -190,3 +200,4 @@
     </main>
   </div>
 {/if}
+<ToastHost />

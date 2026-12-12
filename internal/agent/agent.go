@@ -578,6 +578,54 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		return map[string]any{"ok": true}, a.cfg.Adapter.RemoveNetwork(ctx, p.Name)
 	})
 
+	disp.Handle(protocol.TypeVolumeList, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeListPayload
+		if len(req.Payload) > 0 {
+			_ = protocol.DecodePayload(req, &p)
+		}
+		return a.cfg.Adapter.ListVolumes(ctx, p.StackFilter)
+	})
+
+	disp.Handle(protocol.TypeVolumeCreate, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeCreatePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		mgr, ok := a.cfg.Adapter.(runtime.VolumeManager)
+		if !ok {
+			return nil, errors.New("volume creation not supported by runtime adapter")
+		}
+		return mgr.CreateVolume(ctx, runtime.VolumeCreateSpec{
+			Name:       p.Name,
+			Driver:     p.Driver,
+			DriverOpts: p.DriverOpts,
+			Labels:     p.Labels,
+		})
+	})
+
+	disp.Handle(protocol.TypeVolumeRemove, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.VolumeRemovePayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		mgr, ok := a.cfg.Adapter.(runtime.VolumeManager)
+		if !ok {
+			return nil, errors.New("volume removal not supported by runtime adapter")
+		}
+		if err := mgr.RemoveVolume(ctx, p.Name, p.Force); err != nil {
+			return nil, err
+		}
+		return map[string]any{"deleted": true}, nil
+	})
+
+	disp.Handle(protocol.TypeVolumePrune, func(ctx context.Context, _ protocol.Envelope) (any, error) {
+		mgr, ok := a.cfg.Adapter.(runtime.VolumeManager)
+		if !ok {
+			return nil, errors.New("volume prune not supported by runtime adapter")
+		}
+		return mgr.PruneVolumes(ctx)
+	})
+
 	disp.Handle(protocol.TypeLogsSubscribe, func(_ context.Context, req protocol.Envelope) (any, error) {
 		var p protocol.LogsSubscribePayload
 		if err := protocol.DecodePayload(req, &p); err != nil {
@@ -668,6 +716,15 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 			return nil, err
 		}
 		eng := backup.NewEngine(a.cfg.BackupRunner, a.cfg.Adapter, a.cfg.StacksDir, slog.Default())
+		if a.cfg.ContainerID != "" && a.cfg.Adapter != nil {
+			if ins, err := a.cfg.Adapter.InspectContainer(ctx, a.cfg.ContainerID); err == nil {
+				if strings.TrimSpace(ins.Image) != "" {
+					eng.HelperImage = strings.TrimSpace(ins.Image)
+				} else if strings.TrimSpace(ins.ImageID) != "" {
+					eng.HelperImage = strings.TrimSpace(ins.ImageID)
+				}
+			}
+		}
 		return eng.RunStackBackup(ctx, p)
 	})
 

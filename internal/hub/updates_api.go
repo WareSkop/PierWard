@@ -84,6 +84,20 @@ func (s *Server) handlePutUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"policy": saved})
 }
 
+func (s *Server) handleDeleteUpdatePolicy(w http.ResponseWriter, r *http.Request) {
+	stackID := r.PathValue("stackId")
+	if err := s.store.DeleteUpdatePolicy(r.Context(), stackID); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "Update policy not found", nil)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+		return
+	}
+	s.store.RecordAudit(r.Context(), userFromContext(r).Username, "updates.policy.delete", stackID, nil)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
 func (s *Server) handleCheckUpdates(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		StackID string `json:"stack_id"`

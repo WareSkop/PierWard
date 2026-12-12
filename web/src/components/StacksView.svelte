@@ -12,6 +12,7 @@
     type SystemUpdatesStatus,
     type UnmanagedContainer,
   } from '../lib/api';
+  import { toast } from '../lib/toast.svelte';
   import NewStackModal from './NewStackModal.svelte';
   import AdoptContainerModal from './AdoptContainerModal.svelte';
   import MetricMiniChart from './MetricMiniChart.svelte';
@@ -73,6 +74,14 @@
   let busy = $state(false);
   let feedback = $state('');
   let error = $state('');
+
+  $effect(() => {
+    if (error) toast.error(error);
+  });
+
+  $effect(() => {
+    if (feedback) toast.success(feedback);
+  });
 
   // Live Docker / Compose action output
   let actionRunning = $state(false);

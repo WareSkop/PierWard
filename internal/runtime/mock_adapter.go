@@ -43,6 +43,7 @@ type MockAdapter struct {
 	stacks     map[string]*mockStackState
 	unmanaged  map[string]*mockUnmanagedContainer
 	networks   map[string]NetworkInfo
+	volumes    map[string]VolumeInfo
 	images     map[string]ImageInfo
 	interfaces []HostInterface
 }
@@ -406,8 +407,78 @@ func (m *MockAdapter) ContainerStats(_ context.Context, containerID string) (Con
 	return ContainerStatsSample{ContainerID: containerID, Timestamp: time.Now().UTC()}, nil
 }
 
-func (m *MockAdapter) ListVolumes(_ context.Context, _ string) ([]VolumeInfo, error) {
-	return []VolumeInfo{}, nil
+func (m *MockAdapter) ListVolumes(_ context.Context, stackFilter string) ([]VolumeInfo, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]VolumeInfo, 0, len(m.volumes))
+	for _, v := range m.volumes {
+		if stackFilter != "" && !strings.EqualFold(v.Stack, stackFilter) {
+			continue
+		}
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (m *MockAdapter) CreateVolume(_ context.Context, spec VolumeCreateSpec) (VolumeInfo, error) {
+	name := strings.TrimSpace(spec.Name)
+	if name == "" {
+		return VolumeInfo{}, errors.New("volume name is required")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.volumes == nil {
+		m.volumes = make(map[string]VolumeInfo)
+	}
+	drv := strings.TrimSpace(spec.Driver)
+	if drv == "" {
+		drv = "local"
+	}
+	v := VolumeInfo{
+		Name:       name,
+		Driver:     drv,
+		Mountpoint: "/var/lib/docker/volumes/" + name + "/_data",
+		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
+		Labels:     spec.Labels,
+	}
+	if spec.Labels != nil {
+		v.Stack = spec.Labels["com.docker.compose.project"]
+	}
+	m.volumes[name] = v
+	return v, nil
+}
+
+func (m *MockAdapter) RemoveVolume(_ context.Context, name string, force bool) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("volume name is required")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.volumes[name]
+	if !ok {
+		return fmt.Errorf("volume %q not found", name)
+	}
+	if v.InUse && !force {
+		return fmt.Errorf("volume %q is in use", name)
+	}
+	delete(m.volumes, name)
+	return nil
+}
+
+func (m *MockAdapter) PruneVolumes(_ context.Context) (VolumePruneResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	deleted := make([]string, 0)
+	for name, v := range m.volumes {
+		if !v.InUse {
+			delete(m.volumes, name)
+			deleted = append(deleted, name)
+		}
+	}
+	sort.Strings(deleted)
+	return VolumePruneResult{VolumesDeleted: deleted, SpaceReclaimed: int64(len(deleted)) * 1024}, nil
 }
 
 func (m *MockAdapter) ListImages(_ context.Context) ([]ImageInfo, error) {

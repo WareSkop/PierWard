@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type Agent, type IPAllocation, type NetworkRecord } from '../lib/api';
+  import { toast } from '../lib/toast.svelte';
 
   interface Props {
     agents: Agent[];
@@ -17,6 +18,10 @@
   let bindingAgentId = $state(agents[0]?.id ?? '');
   let bindingIface = $state('eth0');
   let error = $state('');
+
+  $effect(() => {
+    if (error) toast.error(error);
+  });
   let allocationsByNet = $state<Record<string, IPAllocation[]>>({});
 
   async function createNet(e: Event) {

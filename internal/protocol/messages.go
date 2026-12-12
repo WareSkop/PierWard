@@ -30,6 +30,10 @@ const (
 	TypeNetworkList      = "network.list"
 	TypeNetworkEnsure    = "network.ensure"
 	TypeNetworkRemove    = "network.remove"
+	TypeVolumeList       = "volume.list"
+	TypeVolumeCreate     = "volume.create"
+	TypeVolumeRemove     = "volume.remove"
+	TypeVolumePrune      = "volume.prune"
 	TypeLogsSubscribe     = "logs.subscribe"
 	TypeLogsUnsubscribe   = "logs.unsubscribe"
 	TypeLogsStream        = "logs.stream"
@@ -618,4 +622,23 @@ type AgentHTTPEndPayload struct {
 // AgentHTTPAbortPayload cancels an in-flight tunneled container HTTP request.
 type AgentHTTPAbortPayload struct {
 	Reason string `json:"reason,omitempty"`
+}
+
+// VolumeListPayload optionally filters volumes by stack name.
+type VolumeListPayload struct {
+	StackFilter string `json:"stack_filter,omitempty"`
+}
+
+// VolumeCreatePayload creates a new named volume on the target Agent.
+type VolumeCreatePayload struct {
+	Name       string            `json:"name"`
+	Driver     string            `json:"driver,omitempty"`
+	DriverOpts map[string]string `json:"driver_opts,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+}
+
+// VolumeRemovePayload deletes a named volume on the target Agent.
+type VolumeRemovePayload struct {
+	Name  string `json:"name"`
+	Force bool   `json:"force,omitempty"`
 }

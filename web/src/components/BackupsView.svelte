@@ -9,6 +9,7 @@
     type NotificationChannel,
     type Stack,
   } from '../lib/api';
+  import { toast } from '../lib/toast.svelte';
 
   interface Props {
     agents: Agent[];
@@ -239,6 +240,14 @@
 
   $effect(() => {
     loadAll();
+  });
+
+  $effect(() => {
+    if (error) toast.error(error);
+  });
+
+  $effect(() => {
+    if (notice) toast.success(notice);
   });
 </script>
 
