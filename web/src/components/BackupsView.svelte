@@ -29,8 +29,8 @@
 
   // New target form
   let tName = $state('');
-  let tType = $state<'rest' | 'sftp' | 'smb' | 'nfs' | 'local'>('rest');
-  let tURI = $state('');
+  let tType = $state<'hub' | 'rest' | 'sftp' | 'smb' | 'nfs' | 'local'>('hub');
+  let tURI = $state('./data/backups');
   let tMountRoot = $state('');
   let tMarker = $state('.pierward-backup-target');
   let tRequireMount = $state(false);
@@ -39,7 +39,8 @@
   let tRestPass = $state('');
   let tSftpKey = $state('');
 
-  // New policy form
+  // Policy form (Create / Edit)
+  let editingPolicyId = $state('');
   let pStackId = $state('');
   let pTargetId = $state('');
   let pCron = $state('0 3 * * *');
@@ -47,6 +48,10 @@
   let pKeepWeekly = $state(4);
   let pKeepMonthly = $state(6);
   let pPrune = $state(true);
+  let pEnabled = $state(true);
+  let savingPolicy = $state(false);
+  let deletingPolicyId = $state('');
+  let policyFormEl = $state<HTMLDivElement | null>(null);
 
   // Snapshot browser & restore
   let snapTargetId = $state('');
@@ -60,6 +65,55 @@
   let cType = $state<'webhook' | 'ntfy' | 'discord'>('webhook');
   let cEndpoint = $state('');
   let cSecret = $state('');
+
+  function onTargetTypeChange() {
+    if (tType === 'hub' && !tURI.trim()) {
+      tURI = './data/backups';
+    } else if (tType !== 'hub' && tURI.trim() === './data/backups') {
+      tURI = '';
+    }
+  }
+
+  function resetPolicyForm() {
+    editingPolicyId = '';
+    if (stacks.length > 0 && !stacks.some((s) => s.id === pStackId)) {
+      pStackId = stacks[0].id;
+    }
+    if (targets.length > 0 && !targets.some((t) => t.id === pTargetId)) {
+      pTargetId = targets[0].id;
+    }
+    pCron = '0 3 * * *';
+    pKeepDaily = 7;
+    pKeepWeekly = 4;
+    pKeepMonthly = 6;
+    pPrune = true;
+    pEnabled = true;
+  }
+
+  function editPolicy(pol: BackupPolicy) {
+    editingPolicyId = pol.id;
+    pStackId = pol.stack_id;
+    pTargetId = pol.target_id;
+    pCron = pol.schedule_cron || '0 3 * * *';
+    pKeepDaily = pol.keep_daily;
+    pKeepWeekly = pol.keep_weekly;
+    pKeepMonthly = pol.keep_monthly;
+    pPrune = pol.prune;
+    pEnabled = pol.enabled;
+    policyFormEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function targetLabel(targetId: string, fallback = ''): string {
+    return fallback || targets.find((t) => t.id === targetId)?.name || targetId;
+  }
+
+  function targetTypeFor(targetId: string): string {
+    return targets.find((t) => t.id === targetId)?.type || '';
+  }
+
+  function stackLabel(stackId: string, fallback = ''): string {
+    return fallback || stacks.find((s) => s.id === stackId)?.name || stackId;
+  }
 
   async function loadAll() {
     error = '';
@@ -93,16 +147,16 @@
         name: tName.trim(),
         type: tType,
         uri: tURI.trim(),
-        mount_root: tMountRoot.trim() || undefined,
-        marker_file: tMarker.trim() || undefined,
-        require_mountpoint: tRequireMount || tType === 'smb' || tType === 'nfs',
-        restic_password: tResticPass,
+        mount_root: tType === 'hub' ? undefined : tMountRoot.trim() || undefined,
+        marker_file: tType === 'hub' ? undefined : tMarker.trim() || undefined,
+        require_mountpoint: tType === 'hub' ? false : tRequireMount || tType === 'smb' || tType === 'nfs',
+        restic_password: tType === 'hub' ? undefined : tResticPass,
         rest_username: tRestUser.trim() || undefined,
         rest_password: tRestPass || undefined,
         sftp_key: tSftpKey.trim() || undefined,
       });
       tName = '';
-      tURI = '';
+      tURI = tType === 'hub' ? './data/backups' : '';
       tResticPass = '';
       tRestPass = '';
       tSftpKey = '';
@@ -118,15 +172,15 @@
     notice = '';
     try {
       const res = await api.testBackupTarget(id);
-      notice = `Target OK (${res.result.restic_version || 'restic'}) — ${res.result.message || 'ready'}`;
+      notice = `Target OK (${res.result.restic_version || 'hub-archive'}) — ${res.result.message || 'ready'}`;
     } catch (err) {
       error = err instanceof Error ? err.message : 'Target test failed';
     }
   }
 
-  async function runMaintenance(targetId: string, action: 'check' | 'unlock') {
+  async function runMaintenance(tgt: BackupTarget, action: 'check' | 'unlock') {
     const agentId = restoreAgentId || agents[0]?.id;
-    if (!agentId) {
+    if (tgt.type !== 'hub' && !agentId) {
       error = 'No agent selected.';
       return;
     }
@@ -135,10 +189,10 @@
     notice = '';
     try {
       const res = await api.backupMaintenance({
-        agent_id: agentId,
-        target_id: targetId,
+        agent_id: tgt.type === 'hub' ? undefined : agentId,
+        target_id: tgt.id,
         action,
-        read_data_subset: action === 'check' ? '5%' : undefined,
+        read_data_subset: tgt.type !== 'hub' && action === 'check' ? '5%' : undefined,
       });
       notice = `Maintenance (${res.result.action}) completed: ${res.result.output || 'OK'}`;
     } catch (err) {
@@ -146,11 +200,16 @@
     }
   }
 
-  async function createPolicy() {
+  async function savePolicy() {
+    if (!pStackId || !pTargetId) {
+      error = 'Stack and Backup Target are required.';
+      return;
+    }
+    savingPolicy = true;
     error = '';
     notice = '';
     try {
-      await api.createBackupPolicy({
+      const payload = {
         stack_id: pStackId,
         target_id: pTargetId,
         schedule_cron: pCron.trim(),
@@ -158,12 +217,39 @@
         keep_weekly: Number(pKeepWeekly),
         keep_monthly: Number(pKeepMonthly),
         prune: pPrune,
-        enabled: true,
-      });
-      notice = 'Backup policy saved.';
+        enabled: pEnabled,
+      };
+      if (editingPolicyId) {
+        await api.updateBackupPolicy(editingPolicyId, payload);
+        notice = 'Backup policy updated.';
+      } else {
+        await api.createBackupPolicy(payload);
+        notice = 'Backup policy created.';
+      }
+      resetPolicyForm();
       await loadAll();
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed to create policy';
+      error = err instanceof Error ? err.message : 'Failed to save policy';
+    } finally {
+      savingPolicy = false;
+    }
+  }
+
+  async function deletePolicy(pol: BackupPolicy) {
+    deletingPolicyId = pol.id;
+    error = '';
+    notice = '';
+    try {
+      await api.deleteBackupPolicy(pol.id);
+      if (editingPolicyId === pol.id) {
+        resetPolicyForm();
+      }
+      notice = `Backup policy for "${stackLabel(pol.stack_id, pol.stack_name)}" deleted.`;
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to delete policy';
+    } finally {
+      deletingPolicyId = '';
     }
   }
 
@@ -259,98 +345,403 @@
     <div class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300">{notice}</div>
   {/if}
 
-  <!-- 1. Restic Backup-Ziele -->
+  <!-- 1. Backup Targets -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div>
-      <h2 class="text-base font-semibold text-white">Restic Backup Targets</h2>
+      <h2 class="text-base font-semibold text-white">Backup Targets</h2>
       <p class="text-xs text-slate-400">
-        Credentials are encrypted with <code>age</code>. For <code>smb</code>/<code>nfs</code>, the agent strictly verifies mountpoint and marker file.
+        Choose <code>Hub</code> for zero-config stack + volume backups streamed directly to the Hub (<code>.tar.zst</code> over WebSocket, direct or via Proxy), or configure Restic targets (<code>rest</code>, <code>sftp</code>, <code>smb</code>, <code>nfs</code>, <code>local</code>).
       </p>
     </div>
 
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-      <input bind:value={tName} placeholder="Name (e.g. nas-restic)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <select bind:value={tType} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-        <option value="rest">Restic REST Server</option>
-        <option value="sftp">SFTP (SSH)</option>
-        <option value="smb">SMB Mount (Mount Check Required)</option>
-        <option value="nfs">NFS Mount (Mount Check Required)</option>
-        <option value="local">Local Path</option>
-      </select>
-      <input bind:value={tURI} placeholder="URI (e.g. rest:https://nas:8000/repo)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <input type="password" bind:value={tResticPass} placeholder="Restic Repo Password" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+      <div class="space-y-1">
+        <label
+          for="backup-target-name"
+          title="Display name for this backup destination."
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          Target Name
+        </label>
+        <input
+          id="backup-target-name"
+          bind:value={tName}
+          placeholder="e.g. hub-backups or nas-restic"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label
+          for="backup-target-type"
+          title="Hub stores .tar.zst archives directly on the Hub host without any Agent-side configuration. Restic targets run restic on the Agent."
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          Target Type
+        </label>
+        <select
+          id="backup-target-type"
+          bind:value={tType}
+          onchange={onTargetTypeChange}
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          <option value="hub">Hub (Local on Hub — .tar.zst via WSS)</option>
+          <option value="rest">Restic REST Server</option>
+          <option value="sftp">SFTP (SSH)</option>
+          <option value="smb">SMB Mount (Mount Check Required)</option>
+          <option value="nfs">NFS Mount (Mount Check Required)</option>
+          <option value="local">Local Path on Agent</option>
+        </select>
+      </div>
+
+      <div class="space-y-1 md:col-span-2">
+        <label
+          for="backup-target-uri"
+          title={tType === 'hub'
+            ? 'Directory on the Hub server where stack archives (.tar.zst) are stored.'
+            : 'Restic repository URI (e.g. rest:https://nas:8000/repo, sftp:user@host:/path, or /mnt/nas/repo).'}
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          {tType === 'hub' ? 'Hub Backup Directory' : 'Repository URI'}
+        </label>
+        <input
+          id="backup-target-uri"
+          bind:value={tURI}
+          placeholder={tType === 'hub' ? './data/backups (or /var/backups/pierward)' : 'e.g. rest:https://nas:8000/repo'}
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+        />
+      </div>
+
+      {#if tType !== 'hub'}
+        <div class="space-y-1">
+          <label
+            for="backup-restic-pass"
+            title="Encryption password for the Restic repository (encrypted with age on the Hub)."
+            class="block text-[11px] font-medium text-slate-400 cursor-help"
+          >
+            Restic Repo Password
+          </label>
+          <input
+            id="backup-restic-pass"
+            type="password"
+            bind:value={tResticPass}
+            placeholder="Repository password"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+          />
+        </div>
+      {/if}
+
       {#if tType === 'smb' || tType === 'nfs' || tType === 'local'}
-        <input bind:value={tMountRoot} placeholder="Mount root (e.g. /mnt/nas)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-        <input bind:value={tMarker} placeholder="Marker file (.pierward-backup-target)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+        <div class="space-y-1">
+          <label
+            for="backup-mount-root"
+            title="Expected mountpoint path on the Agent host (e.g. /mnt/nas)."
+            class="block text-[11px] font-medium text-slate-400 cursor-help"
+          >
+            Mount Root
+          </label>
+          <input
+            id="backup-mount-root"
+            bind:value={tMountRoot}
+            placeholder="e.g. /mnt/nas"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+          />
+        </div>
+
+        <div class="space-y-1">
+          <label
+            for="backup-marker-file"
+            title="Marker file that must exist inside the mount root before backups run."
+            class="block text-[11px] font-medium text-slate-400 cursor-help"
+          >
+            Marker File
+          </label>
+          <input
+            id="backup-marker-file"
+            bind:value={tMarker}
+            placeholder=".pierward-backup-target"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+          />
+        </div>
       {:else if tType === 'rest'}
-        <input bind:value={tRestUser} placeholder="REST Username (optional)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-        <input type="password" bind:value={tRestPass} placeholder="REST Password (optional)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+        <div class="space-y-1">
+          <label for="backup-rest-user" class="block text-[11px] font-medium text-slate-400">
+            REST Username (optional)
+          </label>
+          <input
+            id="backup-rest-user"
+            bind:value={tRestUser}
+            placeholder="Username"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+          />
+        </div>
+
+        <div class="space-y-1">
+          <label for="backup-rest-pass" class="block text-[11px] font-medium text-slate-400">
+            REST Password (optional)
+          </label>
+          <input
+            id="backup-rest-pass"
+            type="password"
+            bind:value={tRestPass}
+            placeholder="Password"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+          />
+        </div>
       {:else if tType === 'sftp'}
-        <textarea bind:value={tSftpKey} rows="2" placeholder="SFTP SSH Private Key (optional)" class="md:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"></textarea>
+        <div class="space-y-1 md:col-span-3">
+          <label for="backup-sftp-key" class="block text-[11px] font-medium text-slate-400">
+            SFTP SSH Private Key (optional)
+          </label>
+          <textarea
+            id="backup-sftp-key"
+            bind:value={tSftpKey}
+            rows="2"
+            placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+          ></textarea>
+        </div>
       {/if}
     </div>
 
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <label class="flex items-center gap-2 text-xs text-slate-300">
-        <input type="checkbox" bind:checked={tRequireMount} />
-        Enforce mandatory mountpoint check
-      </label>
+      {#if tType !== 'hub'}
+        <label class="flex items-center gap-2 text-xs text-slate-300">
+          <input type="checkbox" bind:checked={tRequireMount} />
+          Enforce mandatory mountpoint check
+        </label>
+      {:else}
+        <span class="text-[11px] text-slate-400">
+          No Agent-side shares, SMB/FTP, or restic setup required — streams stack directory, mounts, DB dumps &amp; volumes straight to the Hub.
+        </span>
+      {/if}
       <button onclick={createTarget} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-2 text-xs font-semibold text-slate-950">
         Create Backup Target
       </button>
     </div>
 
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-      {#each targets as tgt}
-        <div class="rounded-xl border border-slate-800 bg-slate-950 p-3.5 space-y-2 text-xs">
-          <div class="flex items-center justify-between">
-            <div>
-              <strong class="text-white">{tgt.name}</strong>
-              <span class="ml-2 rounded border border-slate-700 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">{tgt.type}</span>
+    {#if targets.length > 0}
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {#each targets as tgt}
+          <div class="rounded-xl border border-slate-800 bg-slate-950 p-3.5 space-y-2 text-xs">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <strong class="text-white">{tgt.name}</strong>
+                <span class="rounded border px-1.5 py-0.5 text-[10px] uppercase {tgt.type === 'hub' ? 'border-sky-500/40 bg-sky-500/10 text-sky-300' : 'border-slate-700 text-slate-300'}">
+                  {tgt.type}
+                </span>
+              </div>
+              <button onclick={() => api.deleteBackupTarget(tgt.id).then(loadAll)} class="text-rose-400 hover:text-rose-300">Delete</button>
             </div>
-            <button onclick={() => api.deleteBackupTarget(tgt.id).then(loadAll)} class="text-rose-400 hover:text-rose-300">Delete</button>
+            <div class="font-mono text-[11px] text-slate-400 break-all">{tgt.uri}</div>
+            <div class="flex flex-wrap gap-1.5 pt-1">
+              <button onclick={() => testTarget(tgt.id)} class="rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-slate-200">Test</button>
+              <button onclick={() => runMaintenance(tgt, 'check')} class="rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-slate-200">
+                {tgt.type === 'hub' ? 'Verify Checksums' : 'Check (5%)'}
+              </button>
+              {#if tgt.type !== 'hub'}
+                <button onclick={() => runMaintenance(tgt, 'unlock')} class="rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-amber-200">Unlock</button>
+              {/if}
+            </div>
           </div>
-          <div class="font-mono text-[11px] text-slate-400 break-all">{tgt.uri}</div>
-          <div class="flex flex-wrap gap-1.5 pt-1">
-            <button onclick={() => testTarget(tgt.id)} class="rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-slate-200">Test</button>
-            <button onclick={() => runMaintenance(tgt.id, 'check')} class="rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-slate-200">Check (5%)</button>
-            <button onclick={() => runMaintenance(tgt.id, 'unlock')} class="rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-amber-200">Unlock</button>
-          </div>
-        </div>
-      {/each}
-    </div>
+        {/each}
+      </div>
+    {/if}
   </section>
 
   <!-- 2. Backup Policies & Runs -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-    <h2 class="text-base font-semibold text-white">Backup Policies &amp; Schedules</h2>
-    <div class="grid grid-cols-1 md:grid-cols-6 gap-2 text-xs">
-      <select bind:value={pStackId} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-        {#each stacks as st}<option value={st.id}>{st.name}</option>{/each}
-      </select>
-      <select bind:value={pTargetId} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-        {#each targets as tgt}<option value={tgt.id}>{tgt.name}</option>{/each}
-      </select>
-      <input bind:value={pCron} placeholder="0 3 * * *" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
-      <input type="number" bind:value={pKeepDaily} min="0" placeholder="Daily" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <input type="number" bind:value={pKeepWeekly} min="0" placeholder="Weekly" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <button onclick={createPolicy} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-3 py-2 font-semibold text-slate-950">Create Policy</button>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 class="text-base font-semibold text-white">Backup Policies &amp; Schedules</h2>
+        <p class="text-xs text-slate-400">
+          Assign stacks to backup targets with a cron schedule and GFS retention. Select any configured policy below to edit or delete it.
+        </p>
+      </div>
+      {#if editingPolicyId}
+        <span class="rounded-full border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300">
+          Editing Policy
+        </span>
+      {/if}
     </div>
 
-    <div class="space-y-2">
-      {#each policies as pol}
-        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs">
-          <div>
-            <strong class="text-white">{pol.stack_name || pol.stack_id}</strong> → <span class="text-sky-300">{pol.target_name || pol.target_id}</span>
-            <span class="ml-2 font-mono text-slate-400">[{pol.schedule_cron || 'manual'}]</span>
-            <span class="ml-2 text-slate-500">GFS: {pol.keep_daily}d / {pol.keep_weekly}w / {pol.keep_monthly}m</span>
-          </div>
-          <div class="flex gap-2">
-            <button onclick={() => runNow(pol.id)} class="rounded bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1 font-semibold text-slate-950">Backup Now</button>
-            <button onclick={() => api.deleteBackupPolicy(pol.id).then(loadAll)} class="rounded border border-rose-500/30 px-2.5 py-1 text-rose-300 hover:bg-rose-500/10">Remove</button>
-          </div>
+    <div bind:this={policyFormEl} class="grid grid-cols-1 md:grid-cols-6 gap-3 text-xs">
+      <div class="space-y-1">
+        <label for="bp-stack" class="block text-[11px] font-medium text-slate-400">
+          Stack
+        </label>
+        <select
+          id="bp-stack"
+          bind:value={pStackId}
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          {#if stacks.length === 0}
+            <option value="">No stacks available</option>
+          {:else}
+            {#each stacks as st}<option value={st.id}>{st.name}</option>{/each}
+          {/if}
+        </select>
+      </div>
+
+      <div class="space-y-1">
+        <label for="bp-target" class="block text-[11px] font-medium text-slate-400">
+          Backup Target
+        </label>
+        <select
+          id="bp-target"
+          bind:value={pTargetId}
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          {#if targets.length === 0}
+            <option value="">No targets configured</option>
+          {:else}
+            {#each targets as tgt}<option value={tgt.id}>{tgt.name} ({tgt.type})</option>{/each}
+          {/if}
+        </select>
+      </div>
+
+      <div class="space-y-1">
+        <label
+          for="bp-cron"
+          title="5-field cron schedule (minute hour day month weekday), e.g. '0 3 * * *' for 03:00 daily."
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          Cron Schedule
+        </label>
+        <input
+          id="bp-cron"
+          bind:value={pCron}
+          placeholder="0 3 * * *"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label for="bp-keep-daily" class="block text-[11px] font-medium text-slate-400">
+          Keep Daily
+        </label>
+        <input
+          id="bp-keep-daily"
+          type="number"
+          bind:value={pKeepDaily}
+          min="0"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label for="bp-keep-weekly" class="block text-[11px] font-medium text-slate-400">
+          Keep Weekly
+        </label>
+        <input
+          id="bp-keep-weekly"
+          type="number"
+          bind:value={pKeepWeekly}
+          min="0"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label for="bp-keep-monthly" class="block text-[11px] font-medium text-slate-400">
+          Keep Monthly
+        </label>
+        <input
+          id="bp-keep-monthly"
+          type="number"
+          bind:value={pKeepMonthly}
+          min="0"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div class="flex flex-wrap items-center gap-4">
+        <label class="flex items-center gap-2 text-slate-300">
+          <input type="checkbox" bind:checked={pPrune} />
+          Prune old snapshots (apply GFS retention)
+        </label>
+        <label class="flex items-center gap-2 text-slate-300">
+          <input type="checkbox" bind:checked={pEnabled} />
+          Enabled (run on schedule)
+        </label>
+      </div>
+      <div class="flex items-center gap-2">
+        {#if editingPolicyId}
+          <button
+            onclick={resetPolicyForm}
+            class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-2 font-medium text-slate-200"
+          >
+            Cancel
+          </button>
+        {/if}
+        <button
+          onclick={savePolicy}
+          disabled={savingPolicy || !pStackId || !pTargetId}
+          class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-4 py-2 font-semibold text-slate-950"
+        >
+          {savingPolicy ? 'Saving...' : editingPolicyId ? 'Update Policy' : 'Create Policy'}
+        </button>
+      </div>
+    </div>
+
+    <div class="space-y-2 pt-2 border-t border-slate-800/80">
+      <div class="flex items-center justify-between text-xs">
+        <h3 class="font-semibold text-slate-200">Configured Backup Policies ({policies.length})</h3>
+      </div>
+      {#if policies.length === 0}
+        <p class="text-xs text-slate-400">No backup policies configured yet.</p>
+      {:else}
+        <div class="space-y-1.5">
+          {#each policies as pol (pol.id)}
+            {@const tTypeBadge = targetTypeFor(pol.target_id)}
+            <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <strong class="text-white">{stackLabel(pol.stack_id, pol.stack_name)}</strong>
+                <span class="text-slate-500">→</span>
+                <span class="text-sky-300">{targetLabel(pol.target_id, pol.target_name)}</span>
+                {#if tTypeBadge}
+                  <span class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">{tTypeBadge}</span>
+                {/if}
+                <span
+                  class="rounded px-1.5 py-0.5 text-[11px] font-semibold {pol.enabled
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-slate-800 text-slate-400'}"
+                >
+                  {pol.enabled ? 'enabled' : 'paused'}
+                </span>
+                <span class="font-mono text-sky-300">{pol.schedule_cron || 'manual'}</span>
+                <span class="text-slate-400">GFS: {pol.keep_daily}d / {pol.keep_weekly}w / {pol.keep_monthly}m</span>
+                {#if pol.prune}
+                  <span class="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">Prune</span>
+                {/if}
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  onclick={() => runNow(pol.id)}
+                  class="rounded bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1 font-semibold text-slate-950"
+                >
+                  Backup Now
+                </button>
+                <button
+                  onclick={() => editPolicy(pol)}
+                  class="rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-slate-200"
+                >
+                  Edit
+                </button>
+                <button
+                  onclick={() => deletePolicy(pol)}
+                  disabled={deletingPolicyId === pol.id}
+                  class="rounded border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 px-2.5 py-1 text-rose-300"
+                >
+                  {deletingPolicyId === pol.id ? 'Deleting...' : 'Delete'}
+                </button>
+              </div>
+            </div>
+          {/each}
         </div>
-      {/each}
+      {/if}
     </div>
 
     <h3 class="text-xs font-semibold text-slate-300 pt-2">Recent Backup Runs</h3>
@@ -374,17 +765,37 @@
 
   <!-- 3. Snapshot Browser & Restore -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
       <h2 class="text-base font-semibold text-white">Snapshot Browser &amp; Restore</h2>
-      <div class="flex flex-wrap gap-2 text-xs">
-        <select bind:value={snapTargetId} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100">
-          {#each targets as tgt}<option value={tgt.id}>{tgt.name}</option>{/each}
+      <p class="text-xs text-slate-400">
+        Inspect stored snapshots on any Hub or Restic target and restore them to a directory on the target Agent.
+      </p>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+      <div class="space-y-1">
+        <label for="snap-target" class="block text-[11px] font-medium text-slate-400">
+          Backup Target
+        </label>
+        <select id="snap-target" bind:value={snapTargetId} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+          {#each targets as tgt}<option value={tgt.id}>{tgt.name} ({tgt.type})</option>{/each}
         </select>
-        <select bind:value={snapStackId} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100">
+      </div>
+
+      <div class="space-y-1">
+        <label for="snap-stack" class="block text-[11px] font-medium text-slate-400">
+          Stack Filter
+        </label>
+        <select id="snap-stack" bind:value={snapStackId} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
           <option value="">All Stacks</option>
           {#each stacks as st}<option value={st.id}>{st.name}</option>{/each}
         </select>
-        <button onclick={loadSnapshots} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-slate-100">Load Snapshots</button>
+      </div>
+
+      <div class="flex items-end">
+        <button onclick={loadSnapshots} class="w-full rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-2 text-slate-100">
+          Load Snapshots
+        </button>
       </div>
     </div>
 
@@ -403,29 +814,107 @@
       </div>
     {/if}
 
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-2 text-xs">
-      <select bind:value={restoreAgentId} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-        {#each agents as ag}<option value={ag.id}>{ag.name} ({ag.status})</option>{/each}
-      </select>
-      <input bind:value={restoreSnapshotId} placeholder="Snapshot ID (or latest)" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
-      <input bind:value={restoreTargetPath} placeholder="Target path on agent" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
-      <button onclick={executeRestore} class="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-2 font-semibold text-slate-950">Restore Snapshot</button>
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+      <div class="space-y-1">
+        <label for="restore-agent" class="block text-[11px] font-medium text-slate-400">
+          Target Agent
+        </label>
+        <select id="restore-agent" bind:value={restoreAgentId} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+          {#each agents as ag}<option value={ag.id}>{ag.name} ({ag.status})</option>{/each}
+        </select>
+      </div>
+
+      <div class="space-y-1">
+        <label for="restore-snapshot-id" class="block text-[11px] font-medium text-slate-400">
+          Snapshot ID
+        </label>
+        <input
+          id="restore-snapshot-id"
+          bind:value={restoreSnapshotId}
+          placeholder="Snapshot ID (or latest)"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label for="restore-target-path" class="block text-[11px] font-medium text-slate-400">
+          Target Path on Agent
+        </label>
+        <input
+          id="restore-target-path"
+          bind:value={restoreTargetPath}
+          placeholder="/tmp/pierward-restore"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono"
+        />
+      </div>
+
+      <div class="flex items-end">
+        <button onclick={executeRestore} class="w-full rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-2 font-semibold text-slate-950">
+          Restore Snapshot
+        </button>
+      </div>
     </div>
   </section>
 
   <!-- 4. Alert Channels -->
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <h2 class="text-base font-semibold text-white">Failure Notifications (Alerts)</h2>
-    <div class="grid grid-cols-1 md:grid-cols-5 gap-2 text-xs">
-      <input bind:value={cName} placeholder="Channel Name" class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <select bind:value={cType} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
-        <option value="webhook">Webhook (JSON)</option>
-        <option value="ntfy">Ntfy</option>
-        <option value="discord">Discord</option>
-      </select>
-      <input bind:value={cEndpoint} placeholder="https://ntfy.sh/pierward" class="md:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
-      <button onclick={createChannel} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-3 py-2 font-semibold text-slate-950">Create Channel</button>
+    <div class="grid grid-cols-1 md:grid-cols-6 gap-3 text-xs">
+      <div class="space-y-1">
+        <label for="alert-name" class="block text-[11px] font-medium text-slate-400">
+          Channel Name
+        </label>
+        <input
+          id="alert-name"
+          bind:value={cName}
+          placeholder="e.g. Ops Alerts"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label for="alert-type" class="block text-[11px] font-medium text-slate-400">
+          Channel Type
+        </label>
+        <select id="alert-type" bind:value={cType} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+          <option value="webhook">Webhook (JSON)</option>
+          <option value="ntfy">Ntfy</option>
+          <option value="discord">Discord</option>
+        </select>
+      </div>
+
+      <div class="space-y-1 md:col-span-2">
+        <label for="alert-endpoint" class="block text-[11px] font-medium text-slate-400">
+          Endpoint URL
+        </label>
+        <input
+          id="alert-endpoint"
+          bind:value={cEndpoint}
+          placeholder="https://ntfy.sh/pierward"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label for="alert-secret" class="block text-[11px] font-medium text-slate-400">
+          Secret / Token (optional)
+        </label>
+        <input
+          id="alert-secret"
+          type="password"
+          bind:value={cSecret}
+          placeholder="Bearer / HMAC secret"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </div>
+
+      <div class="flex items-end">
+        <button onclick={createChannel} class="w-full rounded-lg bg-sky-500 hover:bg-sky-400 px-3 py-2 font-semibold text-slate-950">
+          Create Channel
+        </button>
+      </div>
     </div>
+
     <div class="space-y-1.5">
       {#each channels as ch}
         <div class="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs">

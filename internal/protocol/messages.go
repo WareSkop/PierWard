@@ -39,11 +39,18 @@ const (
 	TypeLogsStream        = "logs.stream"
 	TypeLogsBatch         = "logs.batch"
 	TypeMetricsBatch      = "metrics.batch"
-	TypeBackupTest        = "backup.test"
-	TypeBackupRun         = "backup.run"
-	TypeBackupSnapshots   = "backup.snapshots"
-	TypeBackupRestore     = "backup.restore"
-	TypeBackupMaintenance = "backup.maintenance"
+	TypeBackupTest             = "backup.test"
+	TypeBackupRun              = "backup.run"
+	TypeBackupSnapshots        = "backup.snapshots"
+	TypeBackupRestore          = "backup.restore"
+	TypeBackupMaintenance      = "backup.maintenance"
+	TypeBackupHubPullStart     = "backup.hub.pull.start"
+	TypeBackupHubPullChunk     = "backup.hub.pull.chunk"
+	TypeBackupHubPullAbort     = "backup.hub.pull.abort"
+	TypeBackupHubRestoreStart  = "backup.hub.restore.start"
+	TypeBackupHubRestoreChunk  = "backup.hub.restore.chunk"
+	TypeBackupHubRestoreFinish = "backup.hub.restore.finish"
+	TypeBackupHubRestoreAbort  = "backup.hub.restore.abort"
 	TypeUpdateCheck       = "update.check"
 	TypeUpdateApply       = "update.apply"
 	TypeImageList         = "image.list"
@@ -195,7 +202,7 @@ type LogLinePayload struct {
 type BackupTargetConfig struct {
 	ID                string `json:"id"`
 	Name              string `json:"name"`
-	Type              string `json:"type"` // sftp | rest | local | smb | nfs
+	Type              string `json:"type"` // sftp | rest | local | smb | nfs | hub
 	URI               string `json:"uri"`
 	MountRoot         string `json:"mount_root,omitempty"`
 	MarkerFile        string `json:"marker_file,omitempty"`
@@ -641,4 +648,76 @@ type VolumeCreatePayload struct {
 type VolumeRemovePayload struct {
 	Name  string `json:"name"`
 	Force bool   `json:"force,omitempty"`
+}
+
+// BackupHubPullStartPayload starts a streamed .tar.zst stack backup pull from the Agent to the Hub.
+type BackupHubPullStartPayload struct {
+	TransferID  string                  `json:"transfer_id"`
+	StackName   string                  `json:"stack_name"`
+	AgentID     string                  `json:"agent_id"`
+	Trigger     string                  `json:"trigger"`
+	ComposeYAML string                  `json:"compose_yaml,omitempty"`
+	EnvContent  string                  `json:"env_content,omitempty"`
+	Strategies  []BackupServiceStrategy `json:"strategies,omitempty"`
+	Excludes    []string                `json:"excludes,omitempty"`
+}
+
+// BackupHubPullStartResult confirms that the Agent started streaming the stack archive.
+type BackupHubPullStartResult struct {
+	TransferID string `json:"transfer_id"`
+	Started    bool   `json:"started"`
+}
+
+// BackupHubPullChunkPayload requests the next archive chunk from an active Hub pull session.
+type BackupHubPullChunkPayload struct {
+	TransferID string `json:"transfer_id"`
+	MaxBytes   int    `json:"max_bytes,omitempty"`
+}
+
+// BackupHubPullChunkResult returns a base64-encoded chunk (and final metadata when EOF is true).
+type BackupHubPullChunkResult struct {
+	TransferID string   `json:"transfer_id"`
+	Seq        uint64   `json:"seq"`
+	DataBase64 string   `json:"data_base64,omitempty"`
+	EOF        bool     `json:"eof"`
+	SHA256     string   `json:"sha256,omitempty"`
+	BytesTotal int64    `json:"bytes_total,omitempty"`
+	FilesCount int64    `json:"files_count,omitempty"`
+	Paths      []string `json:"paths,omitempty"`
+	Volumes    []string `json:"volumes,omitempty"`
+	Warnings   []string `json:"warnings,omitempty"`
+}
+
+// BackupHubPullAbortPayload aborts an active Hub pull transfer on the Agent.
+type BackupHubPullAbortPayload struct {
+	TransferID string `json:"transfer_id"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// BackupHubRestoreStartPayload starts a streamed .tar.zst restore from the Hub to the Agent.
+type BackupHubRestoreStartPayload struct {
+	TransferID string `json:"transfer_id"`
+	SnapshotID string `json:"snapshot_id"`
+	TargetPath string `json:"target_path"`
+	StackName  string `json:"stack_name,omitempty"`
+}
+
+// BackupHubRestoreChunkPayload delivers a base64-encoded chunk of a Hub backup archive to the Agent.
+type BackupHubRestoreChunkPayload struct {
+	TransferID string `json:"transfer_id"`
+	Seq        uint64 `json:"seq"`
+	DataBase64 string `json:"data_base64"`
+}
+
+// BackupHubRestoreFinishPayload finalizes a Hub restore stream and verifies its SHA-256 digest.
+type BackupHubRestoreFinishPayload struct {
+	TransferID     string `json:"transfer_id"`
+	ExpectedSHA256 string `json:"expected_sha256"`
+	TotalBytes     int64  `json:"total_bytes"`
+}
+
+// BackupHubRestoreAbortPayload cancels an in-progress Hub restore stream on the Agent.
+type BackupHubRestoreAbortPayload struct {
+	TransferID string `json:"transfer_id"`
+	Reason     string `json:"reason,omitempty"`
 }

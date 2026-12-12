@@ -59,9 +59,10 @@ type Config struct {
 }
 
 type Agent struct {
-	cfg          Config
-	RingBuffer   *telemetry.RingBuffer
-	imageUploads *imageUploadManager
+	cfg             Config
+	RingBuffer      *telemetry.RingBuffer
+	imageUploads    *imageUploadManager
+	backupTransfers *backupTransferManager
 
 	mu           sync.Mutex
 	streams      map[string]context.CancelFunc
@@ -91,8 +92,9 @@ func New(cfg Config) *Agent {
 	}
 	return &Agent{
 		cfg:          cfg,
-		RingBuffer:   telemetry.NewRingBuffer(cfg.OfflineBufferBytes),
-		imageUploads: newImageUploadManager(cfg.Adapter),
+		RingBuffer:      telemetry.NewRingBuffer(cfg.OfflineBufferBytes),
+		imageUploads:    newImageUploadManager(cfg.Adapter),
+		backupTransfers: newBackupTransferManager(),
 		streams:      make(map[string]context.CancelFunc),
 		token:        cfg.Token,
 	}
@@ -715,17 +717,63 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		if err := protocol.DecodePayload(req, &p); err != nil {
 			return nil, err
 		}
-		eng := backup.NewEngine(a.cfg.BackupRunner, a.cfg.Adapter, a.cfg.StacksDir, slog.Default())
-		if a.cfg.ContainerID != "" && a.cfg.Adapter != nil {
-			if ins, err := a.cfg.Adapter.InspectContainer(ctx, a.cfg.ContainerID); err == nil {
-				if strings.TrimSpace(ins.Image) != "" {
-					eng.HelperImage = strings.TrimSpace(ins.Image)
-				} else if strings.TrimSpace(ins.ImageID) != "" {
-					eng.HelperImage = strings.TrimSpace(ins.ImageID)
-				}
-			}
+		return a.newBackupEngine(ctx).RunStackBackup(ctx, p)
+	})
+
+	disp.Handle(protocol.TypeBackupHubPullStart, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupHubPullStartPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
 		}
-		return eng.RunStackBackup(ctx, p)
+		return a.backupTransfers.StartPull(ctx, a.newBackupEngine(ctx), p)
+	})
+
+	disp.Handle(protocol.TypeBackupHubPullChunk, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupHubPullChunkPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.backupTransfers.ReadPullChunk(ctx, p)
+	})
+
+	disp.Handle(protocol.TypeBackupHubPullAbort, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupHubPullAbortPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.backupTransfers.AbortPull(p)
+	})
+
+	disp.Handle(protocol.TypeBackupHubRestoreStart, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupHubRestoreStartPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.backupTransfers.StartRestore(ctx, p)
+	})
+
+	disp.Handle(protocol.TypeBackupHubRestoreChunk, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupHubRestoreChunkPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.backupTransfers.WriteRestoreChunk(p)
+	})
+
+	disp.Handle(protocol.TypeBackupHubRestoreFinish, func(ctx context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupHubRestoreFinishPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.backupTransfers.FinishRestore(ctx, p)
+	})
+
+	disp.Handle(protocol.TypeBackupHubRestoreAbort, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.BackupHubRestoreAbortPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		return a.backupTransfers.AbortRestore(p)
 	})
 
 	disp.Handle(protocol.TypeBackupSnapshots, func(ctx context.Context, req protocol.Envelope) (any, error) {
@@ -1206,6 +1254,20 @@ func cleanDockerLogPrefix(s string) string {
 		return strings.TrimRight(s[8:], "\r\n")
 	}
 	return strings.TrimRight(s, "\r\n")
+}
+
+func (a *Agent) newBackupEngine(ctx context.Context) *backup.Engine {
+	eng := backup.NewEngine(a.cfg.BackupRunner, a.cfg.Adapter, a.cfg.StacksDir, slog.Default())
+	if a.cfg.ContainerID != "" && a.cfg.Adapter != nil {
+		if ins, err := a.cfg.Adapter.InspectContainer(ctx, a.cfg.ContainerID); err == nil {
+			if strings.TrimSpace(ins.Image) != "" {
+				eng.HelperImage = strings.TrimSpace(ins.Image)
+			} else if strings.TrimSpace(ins.ImageID) != "" {
+				eng.HelperImage = strings.TrimSpace(ins.ImageID)
+			}
+		}
+	}
+	return eng
 }
 
 // SendLogsBatch dispatches a container log batch to the Hub, falling back to RingBuffer while offline.

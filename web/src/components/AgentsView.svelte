@@ -30,9 +30,16 @@
   let copied = $state(false);
   let error = $state('');
 
+  // List filters & expandable details
+  let search = $state('');
+  let statusFilter = $state<'all' | 'online' | 'offline'>('all');
+  let typeFilter = $state<'all' | 'runtime' | 'proxy'>('all');
+  let expandedIds = $state<Record<string, boolean>>({});
+
   $effect(() => {
     if (error) toast.error(error);
   });
+
   let sysStatus = $state<SystemUpdatesStatus | null>(null);
   let componentUpdatesById = $derived.by(() => {
     const map: Record<string, SystemComponentStatus> = {};
@@ -40,6 +47,34 @@
     for (const a of sysStatus?.agents ?? []) map[a.id] = a;
     return map;
   });
+
+  let onlineCount = $derived(agents.filter((a) => a.status === 'online').length);
+  let offlineCount = $derived(agents.length - onlineCount);
+  let proxyCount = $derived(agents.filter((a) => a.runtime_type === 'proxy').length);
+  let runtimeCount = $derived(agents.length - proxyCount);
+
+  let filteredAgents = $derived(
+    agents.filter((ag) => {
+      if (statusFilter === 'online' && ag.status !== 'online') return false;
+      if (statusFilter === 'offline' && ag.status === 'online') return false;
+      if (typeFilter === 'proxy' && ag.runtime_type !== 'proxy') return false;
+      if (typeFilter === 'runtime' && ag.runtime_type === 'proxy') return false;
+
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        ag.name.toLowerCase().includes(q) ||
+        (ag.ip_address ?? '').toLowerCase().includes(q) ||
+        (ag.description ?? '').toLowerCase().includes(q) ||
+        (ag.hostname ?? '').toLowerCase().includes(q) ||
+        ag.id.toLowerCase().includes(q)
+      );
+    }),
+  );
+
+  function toggleExpanded(id: string) {
+    expandedIds = { ...expandedIds, [id]: !expandedIds[id] };
+  }
 
   async function loadSystemUpdateStatus() {
     try {
@@ -98,35 +133,61 @@
 </script>
 
 <div class="space-y-6">
-  <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-    <h2 class="text-base font-semibold text-white">Connect New Server Agent</h2>
-    <p class="text-xs text-slate-400">
-      Agents connect outbound to the Hub via WebSocket — no open ports are required on target servers.
-    </p>
-    <div class="flex flex-wrap gap-2">
-      <input
-        bind:value={newAgentName}
-        placeholder="Agent name (e.g. homeserver-02)"
-        class="flex-1 min-w-56 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
-      />
-      <input
-        bind:value={enrollProxyUrl}
-        placeholder="Optional: Proxy URL (e.g. http://192.168.10.5:8443)"
-        class="flex-1 min-w-56 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 font-mono"
-      />
-      <select
-        bind:value={enrollPlatform}
-        aria-label="Target Platform"
-        class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
-      >
-        <option value="">Platform: Auto (Host Default)</option>
-        <option value="linux/amd64">linux/amd64 (x86_64)</option>
-        <option value="linux/arm64">linux/arm64 (ARM64 / aarch64)</option>
-        <option value="linux/arm/v7">linux/arm/v7 (ARM 32-bit)</option>
-      </select>
-      <button onclick={generateEnroll} class="rounded-lg bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-semibold text-slate-950">
-        Generate Enrollment Command
-      </button>
+  <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+    <div>
+      <h2 class="text-base font-semibold text-white">Connect New Server Agent</h2>
+      <p class="text-xs text-slate-400">
+        Agents connect outbound to the Hub via WebSocket — no open ports are required on target servers.
+      </p>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+      <div class="space-y-1">
+        <label for="enroll-agent-name" class="block text-[11px] font-medium text-slate-400">
+          Agent Name
+        </label>
+        <input
+          id="enroll-agent-name"
+          bind:value={newAgentName}
+          placeholder="e.g. homeserver-02"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label for="enroll-proxy-url" class="block text-[11px] font-medium text-slate-400">
+          Proxy URL (optional)
+        </label>
+        <input
+          id="enroll-proxy-url"
+          bind:value={enrollProxyUrl}
+          placeholder="e.g. http://192.168.10.5:8443"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 font-mono"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label for="enroll-platform" class="block text-[11px] font-medium text-slate-400">
+          Target Platform
+        </label>
+        <select
+          id="enroll-platform"
+          bind:value={enrollPlatform}
+          aria-label="Target Platform"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+        >
+          <option value="">Platform: Auto (Host Default)</option>
+          <option value="linux/amd64">linux/amd64 (x86_64)</option>
+          <option value="linux/arm64">linux/arm64 (ARM64 / aarch64)</option>
+          <option value="linux/arm/v7">linux/arm/v7 (ARM 32-bit)</option>
+        </select>
+      </div>
+
+      <div class="flex items-end">
+        <button onclick={generateEnroll} class="w-full rounded-lg bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-semibold text-slate-950">
+          Generate Enrollment Command
+        </button>
+      </div>
     </div>
 
     {#if error}
@@ -212,17 +273,145 @@
         {/if}
       </div>
     {/if}
-  </div>
+  </section>
 
-  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-    {#each agents as ag (ag.id)}
-      <AgentDetailCard
-        agent={ag}
-        componentUpdate={componentUpdatesById[ag.id]}
-        hasGithubRepo={Boolean(sysStatus?.config?.github_repo)}
-        {onChanged}
-        onSystemUpdateTriggered={loadSystemUpdateStatus}
-      />
-    {/each}
-  </div>
+  <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="text-base font-semibold text-white">Agents ({filteredAgents.length} / {agents.length})</h2>
+        <p class="text-xs text-slate-400">
+          Filter by name, IP address, or description and expand any row to manage host interfaces, images, metadata, or updates.
+        </p>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+      <div class="space-y-1 md:col-span-2">
+        <label
+          for="agent-search"
+          title="Filter agents by name, IP address, description, hostname, or agent ID."
+          class="block text-[11px] font-medium text-slate-400 cursor-help"
+        >
+          Search (Name, IP, Description)
+        </label>
+        <input
+          id="agent-search"
+          bind:value={search}
+          placeholder="Filter by name, IP address, or description..."
+          title="Filter agents by name, IP address, description, hostname, or agent ID."
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label for="agent-status-filter" class="block text-[11px] font-medium text-slate-400">
+          Status
+        </label>
+        <select
+          id="agent-status-filter"
+          bind:value={statusFilter}
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          <option value="all">All ({agents.length})</option>
+          <option value="online">Online ({onlineCount})</option>
+          <option value="offline">Offline ({offlineCount})</option>
+        </select>
+      </div>
+
+      <div class="space-y-1">
+        <label for="agent-type-filter" class="block text-[11px] font-medium text-slate-400">
+          Agent Type
+        </label>
+        <select
+          id="agent-type-filter"
+          bind:value={typeFilter}
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        >
+          <option value="all">All ({agents.length})</option>
+          <option value="runtime">Runtime Agents ({runtimeCount})</option>
+          <option value="proxy">Proxy Agents ({proxyCount})</option>
+        </select>
+      </div>
+    </div>
+
+    {#if filteredAgents.length === 0}
+      <p class="text-xs text-slate-400">No agents match the current filter.</p>
+    {:else}
+      <div class="space-y-2">
+        {#each filteredAgents as ag (ag.id)}
+          {@const upd = componentUpdatesById[ag.id]}
+          {@const agentVersion = typeof ag.capabilities?.agent_version === 'string' ? ag.capabilities.agent_version : ''}
+          {@const isExpanded = Boolean(expandedIds[ag.id])}
+          <div class="rounded-xl border border-slate-800 bg-slate-950 px-4 py-3 text-xs space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="space-y-1 min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <strong class="text-sm text-white">{ag.name}</strong>
+                  <span
+                    class="rounded px-2 py-0.5 text-[11px] font-semibold {ag.status === 'online'
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-slate-800 text-slate-400'}"
+                  >
+                    {ag.status}
+                  </span>
+                  <span class="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
+                    {ag.runtime_type || 'unknown'}{ag.rootless ? ' (rootless)' : ''}
+                  </span>
+                  {#if ag.ip_address}
+                    <span class="rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] font-mono text-sky-300">
+                      {ag.ip_address}
+                    </span>
+                  {/if}
+                  {#if ag.hostname}
+                    <span class="font-mono text-[11px] text-slate-400">{ag.hostname}</span>
+                  {/if}
+                  {#if ag.proxy_agent_id}
+                    <span class="rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] text-violet-300">
+                      via {ag.proxy_agent_id}
+                    </span>
+                  {/if}
+                  {#if agentVersion}
+                    <span class="font-mono text-[11px] text-slate-400">v{agentVersion}</span>
+                  {/if}
+                  {#if upd?.update_available}
+                    <span class="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] text-amber-200">
+                      Update → v{upd.latest_version}
+                    </span>
+                  {/if}
+                </div>
+                <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                  <span class="font-mono">{ag.id}</span>
+                  <span>{ag.os}/{ag.arch}</span>
+                  {#if ag.description}
+                    <span class="text-slate-300">— {ag.description}</span>
+                  {/if}
+                </div>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <button
+                  onclick={() => toggleExpanded(ag.id)}
+                  class="rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-slate-200"
+                >
+                  {isExpanded ? 'Hide Details' : 'Details'}
+                </button>
+              </div>
+            </div>
+
+            {#if isExpanded}
+              <div class="border-t border-slate-800 pt-3">
+                <AgentDetailCard
+                  agent={ag}
+                  componentUpdate={componentUpdatesById[ag.id]}
+                  hasGithubRepo={Boolean(sysStatus?.config?.github_repo)}
+                  {onChanged}
+                  onSystemUpdateTriggered={loadSystemUpdateStatus}
+                />
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </section>
 </div>

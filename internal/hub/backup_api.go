@@ -138,12 +138,21 @@ func (s *Server) handleCreateBackupTarget(w http.ResponseWriter, r *http.Request
 	req.Name = strings.TrimSpace(req.Name)
 	req.Type = strings.ToLower(strings.TrimSpace(req.Type))
 	req.URI = strings.TrimSpace(req.URI)
-	if req.Name == "" || req.Type == "" || req.URI == "" || strings.TrimSpace(req.ResticPassword) == "" {
+	if req.Type == "hub" {
+		if req.URI == "" {
+			req.URI = s.defaultHubBackupDir()
+		}
+		if _, err := s.resolveHubBackupDir(req.URI); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), nil)
+			return
+		}
+	}
+	if req.Name == "" || req.Type == "" || req.URI == "" || (req.Type != "hub" && strings.TrimSpace(req.ResticPassword) == "") {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "name, type, uri, and restic_password are required", nil)
 		return
 	}
 	switch req.Type {
-	case "rest", "sftp", "local", "smb", "nfs":
+	case "rest", "sftp", "local", "smb", "nfs", "hub":
 	default:
 		writeError(w, http.StatusBadRequest, "INVALID_TARGET_TYPE", fmt.Sprintf("Unsupported target type %q", req.Type), nil)
 		return
@@ -155,10 +164,14 @@ func (s *Server) handleCreateBackupTarget(w http.ResponseWriter, r *http.Request
 		RESTUsername:   req.RESTUsername,
 		RESTPassword:   req.RESTPassword,
 	}
-	blob, err := s.encryptBackupTargetSecrets(sec)
-	if err != nil {
-		writeError(w, http.StatusPreconditionFailed, "AGE_KEY_REQUIRED", err.Error(), nil)
-		return
+	var blob string
+	if req.Type != "hub" || strings.TrimSpace(req.ResticPassword) != "" || req.SFTPKey != "" || req.RESTUsername != "" || req.RESTPassword != "" {
+		var err error
+		blob, err = s.encryptBackupTargetSecrets(sec)
+		if err != nil {
+			writeError(w, http.StatusPreconditionFailed, "AGE_KEY_REQUIRED", err.Error(), nil)
+			return
+		}
 	}
 
 	created, err := s.store.UpsertBackupTarget(r.Context(), BackupTargetRecord{
@@ -200,10 +213,26 @@ func (s *Server) handleUpdateBackupTarget(w http.ResponseWriter, r *http.Request
 		existing.Name = strings.TrimSpace(req.Name)
 	}
 	if req.Type != "" {
-		existing.Type = strings.ToLower(strings.TrimSpace(req.Type))
+		nextType := strings.ToLower(strings.TrimSpace(req.Type))
+		switch nextType {
+		case "rest", "sftp", "local", "smb", "nfs", "hub":
+			existing.Type = nextType
+		default:
+			writeError(w, http.StatusBadRequest, "INVALID_TARGET_TYPE", fmt.Sprintf("Unsupported target type %q", nextType), nil)
+			return
+		}
 	}
 	if req.URI != "" {
 		existing.URI = strings.TrimSpace(req.URI)
+	}
+	if existing.Type == "hub" {
+		if existing.URI == "" {
+			existing.URI = s.defaultHubBackupDir()
+		}
+		if _, err := s.resolveHubBackupDir(existing.URI); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), nil)
+			return
+		}
 	}
 	if req.MountRoot != "" {
 		existing.MountRoot = strings.TrimSpace(req.MountRoot)
@@ -262,6 +291,15 @@ func (s *Server) handleTestBackupTarget(w http.ResponseWriter, r *http.Request) 
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+		return
+	}
+	if tRec.Type == "hub" {
+		res, mErr := s.testHubBackupTarget(tRec)
+		if mErr != nil {
+			writeError(w, http.StatusBadRequest, "BACKUP_TEST_FAILED", mErr.Error(), nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"result": res})
 		return
 	}
 	var req struct {
@@ -475,23 +513,30 @@ func (s *Server) executeBackupPolicy(ctx context.Context, pol BackupPolicyRecord
 	callCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer cancel()
 
-	var result protocol.BackupRunResult
-	rpcErr := s.agents.CallAgent(callCtx, st.AgentID, protocol.TypeBackupRun, protocol.BackupRunPayload{
-		StackName:   st.Name,
-		AgentID:     st.AgentID,
-		Trigger:     trigger,
-		Target:      protoTarget,
-		ComposeYAML: st.ComposeYAML,
-		EnvContent:  st.EnvPlaintext,
-		Strategies:  pol.StrategyOverrides,
-		Excludes:    pol.Excludes,
-		Retention: protocol.BackupRetentionPolicy{
-			KeepDaily:   pol.KeepDaily,
-			KeepWeekly:  pol.KeepWeekly,
-			KeepMonthly: pol.KeepMonthly,
-			Prune:       pol.Prune,
-		},
-	}, &result)
+	var (
+		result protocol.BackupRunResult
+		rpcErr error
+	)
+	if tRec.Type == "hub" {
+		result, rpcErr = s.executeHubPullBackup(callCtx, st, tRec, pol, trigger)
+	} else {
+		rpcErr = s.agents.CallAgent(callCtx, st.AgentID, protocol.TypeBackupRun, protocol.BackupRunPayload{
+			StackName:   st.Name,
+			AgentID:     st.AgentID,
+			Trigger:     trigger,
+			Target:      protoTarget,
+			ComposeYAML: st.ComposeYAML,
+			EnvContent:  st.EnvPlaintext,
+			Strategies:  pol.StrategyOverrides,
+			Excludes:    pol.Excludes,
+			Retention: protocol.BackupRetentionPolicy{
+				KeepDaily:   pol.KeepDaily,
+				KeepWeekly:  pol.KeepWeekly,
+				KeepMonthly: pol.KeepMonthly,
+				Prune:       pol.Prune,
+			},
+		}, &result)
+	}
 
 	run.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 	if rpcErr != nil {
@@ -563,6 +608,15 @@ func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Reques
 			stackName = stackID
 		}
 	}
+	if tRec.Type == "hub" {
+		snaps, sErr := s.listHubBackupSnapshots(tRec, stackName)
+		if sErr != nil {
+			writeError(w, http.StatusBadGateway, "SNAPSHOTS_FAILED", sErr.Error(), nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps})
+		return
+	}
 	if agentID == "" {
 		agents, _ := s.store.ListAgents(r.Context())
 		for _, a := range agents {
@@ -626,15 +680,24 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	callCtx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
 	var res protocol.BackupRestoreResult
-	if err := s.agents.CallAgent(callCtx, req.AgentID, protocol.TypeBackupRestore, protocol.BackupRestorePayload{
-		Target:       protoTarget,
-		SnapshotID:   req.SnapshotID,
-		TargetPath:   req.TargetPath,
-		IncludePaths: req.IncludePaths,
-		StackName:    req.StackName,
-	}, &res); err != nil {
-		writeError(w, http.StatusBadGateway, "RESTORE_FAILED", err.Error(), nil)
-		return
+	if tRec.Type == "hub" {
+		var rErr error
+		res, rErr = s.restoreHubBackup(callCtx, tRec, req.AgentID, req.SnapshotID, req.TargetPath, req.StackName)
+		if rErr != nil {
+			writeError(w, http.StatusBadGateway, "RESTORE_FAILED", rErr.Error(), nil)
+			return
+		}
+	} else {
+		if err := s.agents.CallAgent(callCtx, req.AgentID, protocol.TypeBackupRestore, protocol.BackupRestorePayload{
+			Target:       protoTarget,
+			SnapshotID:   req.SnapshotID,
+			TargetPath:   req.TargetPath,
+			IncludePaths: req.IncludePaths,
+			StackName:    req.StackName,
+		}, &res); err != nil {
+			writeError(w, http.StatusBadGateway, "RESTORE_FAILED", err.Error(), nil)
+			return
+		}
 	}
 	s.store.RecordAudit(r.Context(), userFromContext(r).Username, "backup.restore", req.SnapshotID, map[string]any{"agent_id": req.AgentID, "target_path": req.TargetPath})
 	writeJSON(w, http.StatusOK, map[string]any{"result": res})
@@ -656,13 +719,32 @@ func (s *Server) handleBackupMaintenance(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
 		return
 	}
-	if req.AgentID == "" || req.TargetID == "" || req.Action == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "agent_id, target_id, and action are required", nil)
+	if req.TargetID == "" || req.Action == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "target_id and action are required", nil)
 		return
 	}
 	tRec, err := s.store.GetBackupTarget(r.Context(), req.TargetID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "TARGET_NOT_FOUND", "Backup target not found", nil)
+		return
+	}
+	if tRec.Type == "hub" {
+		res, mErr := s.maintainHubBackupTarget(tRec, req.Action, req.StackName, protocol.BackupRetentionPolicy{
+			KeepDaily:   req.KeepDaily,
+			KeepWeekly:  req.KeepWeekly,
+			KeepMonthly: req.KeepMonthly,
+			Prune:       req.Prune,
+		})
+		if mErr != nil {
+			writeError(w, http.StatusBadGateway, "MAINTENANCE_FAILED", mErr.Error(), nil)
+			return
+		}
+		s.store.RecordAudit(r.Context(), userFromContext(r).Username, "backup.maintenance."+req.Action, tRec.Name, nil)
+		writeJSON(w, http.StatusOK, map[string]any{"result": res})
+		return
+	}
+	if req.AgentID == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "agent_id, target_id, and action are required", nil)
 		return
 	}
 	protoTarget, err := s.buildProtocolTarget(tRec)

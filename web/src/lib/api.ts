@@ -236,7 +236,7 @@ export interface GitCommit {
 export interface BackupTarget {
   id: string;
   name: string;
-  type: 'rest' | 'sftp' | 'smb' | 'nfs' | 'local';
+  type: 'rest' | 'sftp' | 'smb' | 'nfs' | 'local' | 'hub';
   uri: string;
   mount_root?: string;
   marker_file?: string;
@@ -763,12 +763,12 @@ export const api = {
   listBackupTargets: () => req<{ targets: BackupTarget[] }>('/api/v1/backup/targets'),
   createBackupTarget: (payload: {
     name: string;
-    type: 'rest' | 'sftp' | 'smb' | 'nfs' | 'local';
+    type: 'rest' | 'sftp' | 'smb' | 'nfs' | 'local' | 'hub';
     uri: string;
     mount_root?: string;
     marker_file?: string;
     require_mountpoint?: boolean;
-    restic_password: string;
+    restic_password?: string;
     sftp_key?: string;
     rest_username?: string;
     rest_password?: string;
@@ -784,6 +784,8 @@ export const api = {
   listBackupPolicies: () => req<{ policies: BackupPolicy[] }>('/api/v1/backup/policies'),
   createBackupPolicy: (payload: Partial<BackupPolicy> & { stack_id: string; target_id: string }) =>
     req<{ policy: BackupPolicy }>('/api/v1/backup/policies', { method: 'POST', body: JSON.stringify(payload) }),
+  updateBackupPolicy: (id: string, payload: Partial<BackupPolicy>) =>
+    req<{ policy: BackupPolicy }>(`/api/v1/backup/policies/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteBackupPolicy: (id: string) =>
     req<{ deleted: boolean }>(`/api/v1/backup/policies/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
@@ -812,7 +814,7 @@ export const api = {
     body: JSON.stringify(payload),
   }),
   backupMaintenance: (payload: {
-    agent_id: string;
+    agent_id?: string;
     target_id: string;
     action: 'forget' | 'check' | 'unlock';
     stack_name?: string;

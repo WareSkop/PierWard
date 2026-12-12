@@ -23,7 +23,7 @@
   let loading = $state(true);
   let setupRequired = $state(false);
   let user = $state<User | null>(null);
-  let version = $state('0.4.3');
+  let version = $state('0.5.0');
 
   let view = $state<'stacks' | 'agents' | 'networks' | 'volumes' | 'backups' | 'updates' | 'observability' | 'git'>('stacks');
   let agents = $state<Agent[]>([]);
@@ -106,7 +106,7 @@
 {:else}
   <div class="min-h-screen flex flex-col bg-[#0B1120] text-[#F8FAFC]">
     <header class="border-b border-[#1E293B] bg-[#0F172A]/90 backdrop-blur">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+      <div class="w-full px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
         <div class="flex items-center gap-6">
           <div class="flex items-center gap-2">
             <span class="sm:hidden"><PierWardLogo variant="icon" size={32} /></span>
@@ -179,7 +179,7 @@
       </div>
     </header>
 
-    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+    <main class="flex-1 w-full px-4 sm:px-6 py-6">
       {#if view === 'stacks'}
         <StacksView {agents} {networks} onAgentsChanged={refreshShared} />
       {:else if view === 'agents'}

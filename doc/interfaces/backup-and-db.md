@@ -4,12 +4,13 @@ This document specifies the backup engine (`internal/backup`) built on **Restic*
 
 ---
 
-## 1. Backup Target Types (Restic Backends)
+## 1. Backup Target Types (Hub-Pull & Restic Backends)
 
-| Type | Restic URI Scheme | Notes & Recommendation |
+| Type | URI / Directory | Notes & Recommendation |
 | :--- | :--- | :--- |
-| **`rest`** *(Recommended)* | `rest:https://user:pass@backup.lan:8000/repo` | Restic REST server. Supports **Append-Only mode** (a compromised agent cannot delete or encrypt older backups). |
-| **`sftp`** *(Recommended)* | `sftp:user@nas.lan:/volume1/pierward-backups` | Robust over SSH with no local mount hazards. |
+| **`hub`** *(Zero-Config)* | `./data/backups` (or any path on Hub) | Streams `.tar.zst` archives (stack dir, mounts, DB dumps, named volumes) with SHA-256 verification directly from the Agent to the Hub over WSS (direct or via Proxy-Agent). No Agent-side shares or `restic` required. |
+| **`rest`** *(Recommended for Restic)* | `rest:https://user:pass@backup.lan:8000/repo` | Restic REST server. Supports **Append-Only mode** (a compromised agent cannot delete or encrypt older backups). |
+| **`sftp`** *(Recommended for Restic)* | `sftp:user@nas.lan:/volume1/pierward-backups` | Robust over SSH with no local mount hazards. |
 | **`smb` / `nfs` / `local`** | `/mnt/nas-backups/pierward` | **Mandatory mountpoint check!** Only executes if the target is actually mounted. |
 
 ### Mandatory Mountpoint Verification (Invariant Protection)

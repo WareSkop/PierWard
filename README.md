@@ -36,7 +36,7 @@ flowchart LR
   - Manual streaming upload of `.tar`, `.tar.gz`, `.tgz`, or `.tar.zst` archives via Web UI or `curl`.
   - Built-in read-only `/v2/` pull-through registry on both Hub and Proxy-Agent (`agent-only` mode by default) to bootstrap the `pierward-agent` container on offline Docker hosts.
 - **GitOps & 1-Key Disaster Recovery:** Stack `compose.yaml` files and `age`-encrypted `.env.age` / backup credentials are automatically committed to Git. A single `age` private key recovers your entire setup.
-- **Database-Consistent Restic Backups:** Automatic mountpoint verification (`local`, `smb`, `nfs`, `sftp`, `rest`), native DB dump hooks (`pg_dump`, `mariadb-dump`/`mysqldump`, `sqlite3 .backup`, `mongodump`, `redis-cli BGSAVE`) or ordered cold stops, plus GFS retention & restore.
+- **Database-Consistent Restic & Zero-Config Hub Backups:** Stream `.tar.zst` stack & volume backups directly to the Hub over WSS (direct or via Proxy-Agent, with zero Agent-side share/restic setup) or use Restic targets with automatic mountpoint verification (`local`, `smb`, `nfs`, `sftp`, `rest`), native DB dump hooks (`pg_dump`, `mariadb-dump`/`mysqldump`, `sqlite3 .backup`, `mongodump`, `redis-cli BGSAVE`) or ordered cold stops, plus GFS retention & restore.
 - **Central Networking & IPAM:** Manage `bridge`, `macvlan`, and `ipvlan` networks with collision-free IP allocation via deterministic `compose.pierward.yaml` overrides (user `compose.yaml` files are never rewritten).
 - **Observability:** Live container log tailing, daily `.log.zst` log storage with retention policies, host & container metrics with 5-minute rollups, plus optional Prometheus `/metrics` and OTLP/HTTP export.
 
