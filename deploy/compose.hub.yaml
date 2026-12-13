@@ -11,8 +11,8 @@ services:
     environment:
       PIERWARD_LISTEN: ":8090"
       PIERWARD_DATA_DIR: "/data"
-      # Externe URL für generierte Agent-Enrollment-Befehle (empfohlen hinter Reverse Proxy mit HTTPS/WSS):
-      PIERWARD_PUBLIC_URL: "https://hub.example.org"
+      # Optional external URL for generated Agent enrollment commands (recommended behind a reverse proxy with HTTPS/WSS):
+      # PIERWARD_PUBLIC_URL: "https://hub.example.org"
       # Optional: Standalone-Modus (lokaler eingebetteter Agent; dann /var/run/docker.sock + STACKS_DIR mounten)
       # PIERWARD_STANDALONE: "true"
       # PIERWARD_STACKS_DIR: "/opt/pierward/stacks"

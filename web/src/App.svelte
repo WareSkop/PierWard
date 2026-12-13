@@ -60,7 +60,7 @@
   let loading = $state(true);
   let setupRequired = $state(false);
   let user = $state<User | null>(null);
-  let version = $state('0.7.4');
+  let version = $state('0.7.5');
 
   let view = $state<ViewId>(parseHashView());
   let sidebarCollapsed = $state(

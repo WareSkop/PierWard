@@ -27,6 +27,23 @@
   let selectedProxyId = $state('');
   let proxyUrlOverride = $state('');
 
+  function isLoopbackHost(h: string): boolean {
+    const lower = h.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    return lower === '' || lower === 'localhost' || lower === '127.0.0.1' || lower === '::1';
+  }
+
+  function defaultDirectHubUrl(): string {
+    if (typeof window === 'undefined' || !window.location?.host) return '';
+    if (isLoopbackHost(window.location.hostname)) return '';
+    const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
+    return `${scheme}://${window.location.host}/api/v1/agent/ws`;
+  }
+
+  let hubUrlOverride = $state(defaultDirectHubUrl());
+  let browserIsLoopback = $derived(
+    typeof window !== 'undefined' && isLoopbackHost(window.location?.hostname ?? ''),
+  );
+
   let installing = $state(false);
   let error = $state('');
   let installResult = $state<RemoteInstallResponse | null>(null);
@@ -92,11 +109,18 @@
         agent_name: agentName.trim() || undefined,
         stacks_dir: stacksDir.trim() || '/opt/pierward/stacks',
         replace_existing: replaceExisting,
+        hub_url: !selectedProxyId && hubUrlOverride.trim() ? hubUrlOverride.trim() : undefined,
         proxy_id: selectedProxyId || undefined,
         proxy_url: selectedProxyId && proxyUrlOverride.trim() ? proxyUrlOverride.trim() : undefined,
       });
       installResult = res;
-      toast.success(`Agent ${res.result.agent_name} installed on ${res.result.target_host}`);
+      if (res.result.connected) {
+        toast.success(`Agent ${res.result.agent_name} installed and connected from ${res.result.target_host}`);
+      } else {
+        toast.error(
+          `Container started on ${res.result.target_host}, but agent did not register in Hub — inspect logs below`,
+        );
+      }
       await onInstalled?.();
       setTimeout(() => {
         void onInstalled?.();
@@ -134,19 +158,51 @@
     {/if}
 
     {#if installResult}
-      <div class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 space-y-2 text-xs text-emerald-200">
-        <div class="font-semibold text-emerald-300">
-          Installed {installResult.result.agent_name} ({installResult.result.agent_id}) on {installResult.result.target_host} (linux/{installResult.result.arch})
+      {#if installResult.result.connected}
+        <div class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 space-y-2 text-xs text-emerald-200">
+          <div class="font-semibold text-emerald-300">
+            Installed &amp; connected {installResult.result.agent_name} ({installResult.result.agent_id}) on {installResult.result.target_host} (linux/{installResult.result.arch})
+          </div>
+          <div class="text-[11px] text-emerald-200/80">
+            Upstream URL: <code class="font-mono">{installResult.hub_url}</code>
+          </div>
+          <ul class="list-disc pl-4 space-y-0.5 text-[11px] font-mono text-emerald-100/90">
+            {#each installResult.result.steps as step}
+              <li>{step}</li>
+            {/each}
+          </ul>
         </div>
-        <div class="text-[11px] text-emerald-200/80">
-          Upstream URL: <code class="font-mono">{installResult.hub_url}</code>
+      {:else}
+        <div class="rounded-xl border border-amber-500/50 bg-amber-500/10 p-3.5 space-y-2 text-xs text-amber-200">
+          <div class="font-semibold text-amber-300">
+            Container started on {installResult.result.target_host}, but agent did not appear in Hub
+          </div>
+          <div class="text-[11px] text-amber-200/90 space-y-0.5">
+            <div>
+              Upstream URL used: <code class="font-mono">{installResult.hub_url}</code>
+            </div>
+            {#if installResult.result.container_status}
+              <div>
+                Container status: <code class="font-mono">{installResult.result.container_status}</code>
+              </div>
+            {/if}
+          </div>
+          <ul class="list-disc pl-4 space-y-0.5 text-[11px] font-mono text-amber-100/90">
+            {#each installResult.result.steps as step}
+              <li>{step}</li>
+            {/each}
+          </ul>
+          {#if installResult.result.container_logs}
+            <div class="space-y-1 pt-1">
+              <div class="text-[11px] font-semibold text-amber-300">Container Logs (pierward-agent)</div>
+              <pre class="max-h-48 overflow-auto rounded-lg border border-amber-500/30 bg-slate-950/90 p-2.5 font-mono text-[11px] text-slate-200 whitespace-pre-wrap break-all">{installResult.result.container_logs}</pre>
+            </div>
+          {/if}
+          <div class="text-[11px] text-amber-200/80">
+            Verify that <code class="font-mono">{installResult.hub_url}</code> is reachable from <code class="font-mono">{installResult.result.target_host}</code> (firewall/IP/port), then enable <strong>Replace existing pierward-agent container</strong> and retry.
+          </div>
         </div>
-        <ul class="list-disc pl-4 space-y-0.5 text-[11px] font-mono text-emerald-100/90">
-          {#each installResult.result.steps as step}
-            <li>{step}</li>
-          {/each}
-        </ul>
-      </div>
+      {/if}
     {/if}
 
     <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
@@ -282,32 +338,35 @@
         </div>
       {:else}
         <div class="space-y-1">
-          <label for="ri-agent-name" class="block text-[11px] font-medium text-slate-400">Agent Name (optional)</label>
+          <label for="ri-hub-url" class="block text-[11px] font-medium text-slate-400">Hub Upstream URL (seen by target)</label>
           <input
-            id="ri-agent-name"
-            bind:value={agentName}
-            placeholder="Defaults to target hostname"
+            id="ri-hub-url"
+            bind:value={hubUrlOverride}
+            placeholder="Auto-detect (e.g. ws://192.168.1.49:8090/api/v1/agent/ws)"
             disabled={installing}
-            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
           />
+          {#if browserIsLoopback && !hubUrlOverride.trim()}
+            <div class="text-[10px] text-amber-300/90">
+              Opened via localhost — Hub will auto-detect its LAN IP toward the target, or enter the Hub IP/URL explicitly.
+            </div>
+          {/if}
         </div>
       {/if}
     </div>
 
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-      {#if selectedProxyId}
-        <div class="space-y-1">
-          <label for="ri-agent-name-px" class="block text-[11px] font-medium text-slate-400">Agent Name (optional)</label>
-          <input
-            id="ri-agent-name-px"
-            bind:value={agentName}
-            placeholder="Defaults to target hostname"
-            disabled={installing}
-            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-          />
-        </div>
-      {/if}
-      <div class="space-y-1 {selectedProxyId ? '' : 'md:col-span-2'}">
+      <div class="space-y-1">
+        <label for="ri-agent-name" class="block text-[11px] font-medium text-slate-400">Agent Name (optional)</label>
+        <input
+          id="ri-agent-name"
+          bind:value={agentName}
+          placeholder="Defaults to target hostname"
+          disabled={installing}
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+        />
+      </div>
+      <div class="space-y-1">
         <label for="ri-stacks-dir" class="block text-[11px] font-medium text-slate-400">Stacks Directory</label>
         <input
           id="ri-stacks-dir"

@@ -143,7 +143,7 @@ Every request carries `id`; the reply sets `correlation_id = request.id`. Errors
 | `agent.import_stacks` | Agent → Hub | Import/sync managed Compose stacks (`stacks[]` with `name`, `compose_yaml`, `env_plaintext`, `state`) from the Agent's local `StacksDir` onto the connected Hub on connect or Hub-to-Hub migration |
 | `agent.update_metadata` | Hub → Agent | Sync display `name` and `description` changes to the Agent so they persist in `agent-state.json` and survive Hub-to-Hub migrations |
 | `agent.upstream_switched` | Agent/Proxy → Hub | Notify the old Hub that the Agent/Proxy has successfully registered on the target Hub (`target_url`, `remove_from_old_hub`) so the old Hub can deregister it |
-| `proxy.remote_install_agent` | Hub → Proxy | Instruct a Proxy-Agent to install `pierward-agent` onto a remote Docker host over SSH, streaming the platform-matched image tarball from the Hub over the existing WSS HTTP tunnel (`proxy.http.*`) |
+| `proxy.remote_install_agent` | Hub → Proxy | Instruct a Proxy-Agent to install `pierward-agent` onto a remote Docker host over SSH, streaming the platform-matched image tarball from the Hub over the existing WSS HTTP tunnel (`proxy.http.*`), clearing stale state volumes, and returning `connected`, `container_status`, and diagnostic `container_logs` |
 
 ### 3.3 Streaming (`stream_id` Multiplexing)
 | Type | Direction | Description |

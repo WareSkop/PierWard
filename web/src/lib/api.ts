@@ -52,6 +52,7 @@ export interface RemoteInstallRequest {
   agent_name?: string;
   stacks_dir?: string;
   replace_existing?: boolean;
+  hub_url?: string;
   proxy_id?: string;
   proxy_url?: string;
 }
@@ -65,6 +66,9 @@ export interface RemoteInstallResponse {
     arch: string;
     docker_version?: string;
     container_id?: string;
+    connected: boolean;
+    container_status?: string;
+    container_logs?: string;
     steps: string[];
   };
 }

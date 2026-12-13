@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,12 +20,170 @@ import (
 	"github.com/google/uuid"
 )
 
-func (s *Server) resolvedAgentImageRef() string {
+func (s *Server) resolvedAgentImageRef(ctx context.Context) string {
 	ref := strings.TrimSpace(s.cfg.AgentImage)
+	if ref == "" || ref == defaultAgentImage {
+		if s.store != nil {
+			if sysCfg, err := s.store.GetSystemUpdateConfig(ctx); err == nil && strings.TrimSpace(sysCfg.GitHubRepo) != "" {
+				if owner, _, _, pErr := updater.ParseGitHubRepo(sysCfg.GitHubRepo); pErr == nil {
+					ref = fmt.Sprintf("ghcr.io/%s/pierward-agent:latest", strings.ToLower(owner))
+				}
+			}
+		}
+	}
 	if ref == "" {
 		ref = defaultAgentImage
 	}
 	return ref
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if h == "" || h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	return false
+}
+
+func isPlaceholderHubHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	return h == "hub.example.org" || h == "hub.example.com" || h == "example.org" || h == "example.com"
+}
+
+func isVirtualIfaceName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, prefix := range []string{"lo", "docker", "br-", "veth", "cni", "podman", "flannel", "cali", "virbr", "lxcbr", "kube"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func detectOutboundIPForTarget(targetHost string) string {
+	targetHost = strings.TrimSpace(strings.Trim(targetHost, "[]"))
+	if targetHost != "" {
+		if conn, err := net.DialTimeout("udp4", net.JoinHostPort(targetHost, "80"), 500*time.Millisecond); err == nil {
+			defer func() { _ = conn.Close() }()
+			if ta, ok := conn.LocalAddr().(*net.UDPAddr); ok && ta.IP != nil && !ta.IP.IsLoopback() && !ta.IP.IsUnspecified() {
+				return ta.IP.String()
+			}
+		}
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 || isVirtualIfaceName(ifc.Name) {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			v4 := ipNet.IP.To4()
+			if v4 == nil || v4.IsLoopback() || v4.IsLinkLocalUnicast() || v4.IsUnspecified() {
+				continue
+			}
+			return v4.String()
+		}
+	}
+	return ""
+}
+
+func (s *Server) resolveRemoteHubWSURL(overrideURL, targetHost string, r *http.Request) (string, error) {
+	defaultScheme := "ws"
+	defaultPort := "8090"
+	if r != nil {
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			defaultScheme = "wss"
+			defaultPort = "443"
+		}
+		if _, p, err := net.SplitHostPort(strings.TrimSpace(r.Host)); err == nil && p != "" {
+			defaultPort = p
+		}
+	}
+
+	var rawURL string
+	if ov := strings.TrimSpace(overrideURL); ov != "" {
+		norm, err := protocol.NormalizeUpstreamWSURL(ov, "agent", defaultScheme, defaultPort)
+		if err != nil {
+			return "", fmt.Errorf("invalid hub_url: %w", err)
+		}
+		rawURL = norm
+	} else {
+		pub := strings.TrimSpace(s.cfg.PublicHubURL)
+		if pub != "" {
+			if norm, err := protocol.NormalizeUpstreamWSURL(pub, "agent", defaultScheme, defaultPort); err == nil {
+				if u, pErr := url.Parse(norm); pErr == nil {
+					// Ignore the compose.hub.yaml example placeholder when the real request Host is known.
+					if !(isPlaceholderHubHost(u.Hostname()) && r != nil && strings.TrimSpace(r.Host) != "") {
+						rawURL = norm
+					}
+				}
+			}
+		}
+		if rawURL == "" {
+			rawURL = buildAgentWSURL("", r)
+		}
+	}
+
+	if u, err := url.Parse(rawURL); err == nil {
+		if isLoopbackHost(u.Hostname()) && !isLoopbackHost(targetHost) {
+			if lanIP := detectOutboundIPForTarget(targetHost); lanIP != "" {
+				port := u.Port()
+				if port == "" {
+					port = defaultPort
+				}
+				u.Host = net.JoinHostPort(lanIP, port)
+				rawURL = u.String()
+			}
+		}
+	}
+	return rawURL, nil
+}
+
+func (s *Server) isAgentRegisteredOnline(ctx context.Context, agentID string) bool {
+	if s.agents == nil {
+		return false
+	}
+	if _, online := s.agents.GetConnected(agentID); !online {
+		return false
+	}
+	if s.store == nil {
+		return true
+	}
+	ag, err := s.store.GetAgent(ctx, agentID)
+	return err == nil && strings.TrimSpace(ag.RuntimeType) != ""
+}
+
+func (s *Server) waitForAgentOnline(ctx context.Context, agentID string, timeout time.Duration) bool {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if s.isAgentRegisteredOnline(ctx, agentID) {
+			return true
+		}
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
 }
 
 func (s *Server) getOrPullAgentImageTar(ctx context.Context, osName, arch string) (io.ReadCloser, string, error) {
@@ -38,7 +197,7 @@ func (s *Server) getOrPullAgentImageTar(ctx context.Context, osName, arch string
 		return nil, "", fmt.Errorf("unsupported agent image arch %q", arch)
 	}
 
-	imageRef := s.resolvedAgentImageRef()
+	imageRef := s.resolvedAgentImageRef(ctx)
 	cacheDir := filepath.Join(s.cfg.DataDir, "cache")
 	if strings.TrimSpace(s.cfg.DataDir) != "" {
 		_ = os.MkdirAll(cacheDir, 0o750)
@@ -188,6 +347,7 @@ func (s *Server) handleRemoteInstallAgent(w http.ResponseWriter, r *http.Request
 		AgentName            string `json:"agent_name"`
 		StacksDir            string `json:"stacks_dir"`
 		ReplaceExisting      bool   `json:"replace_existing"`
+		HubURL               string `json:"hub_url"`
 		ProxyID              string `json:"proxy_id"`
 		ProxyURL             string `json:"proxy_url"`
 	}
@@ -214,7 +374,7 @@ func (s *Server) handleRemoteInstallAgent(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	imageRef := s.resolvedAgentImageRef()
+	imageRef := s.resolvedAgentImageRef(r.Context())
 	proxyID := strings.TrimSpace(req.ProxyID)
 
 	// Install via Proxy-Agent in isolated network
@@ -265,10 +425,24 @@ func (s *Server) handleRemoteInstallAgent(w http.ResponseWriter, r *http.Request
 			return
 		}
 
+		if s.waitForAgentOnline(r.Context(), agentID, 15*time.Second) {
+			out.Connected = true
+			out.ContainerStatus = "running"
+			out.Steps = append(out.Steps, "Verified agent connected and registered in Hub via Proxy")
+		} else {
+			out.Connected = false
+			statusNote := out.ContainerStatus
+			if statusNote == "" {
+				statusNote = "unknown"
+			}
+			out.Steps = append(out.Steps, fmt.Sprintf("Agent did not register in Hub within 15s (container status: %s)", statusNote))
+		}
+
 		s.store.RecordAudit(r.Context(), userFromContext(r).Username, "agent.remote_install", out.AgentID, map[string]any{
 			"target_host": out.TargetHost,
 			"via_proxy":   proxyID,
 			"arch":        out.Arch,
+			"connected":   out.Connected,
 		})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"result":  out,
@@ -278,7 +452,11 @@ func (s *Server) handleRemoteInstallAgent(w http.ResponseWriter, r *http.Request
 	}
 
 	// Direct SSH installation from Hub
-	hubWS := buildAgentWSURL(s.cfg.PublicHubURL, r)
+	hubWS, uErr := s.resolveRemoteHubWSURL(req.HubURL, req.Host, r)
+	if uErr != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", uErr.Error(), nil)
+		return
+	}
 	installCtx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 
@@ -298,6 +476,10 @@ func (s *Server) handleRemoteInstallAgent(w http.ResponseWriter, r *http.Request
 		HubURL:               hubWS,
 		EnrollToken:          rawTok,
 		ImageRef:             imageRef,
+		ConnectTimeout:       15 * time.Second,
+		WaitConnected: func(wCtx context.Context) bool {
+			return s.isAgentRegisteredOnline(wCtx, agentID)
+		},
 	}, func(tCtx context.Context, osName, arch string) (io.ReadCloser, error) {
 		stream, _, tErr := s.getOrPullAgentImageTar(tCtx, osName, arch)
 		return stream, tErr
@@ -310,6 +492,7 @@ func (s *Server) handleRemoteInstallAgent(w http.ResponseWriter, r *http.Request
 	s.store.RecordAudit(r.Context(), userFromContext(r).Username, "agent.remote_install", res.AgentID, map[string]any{
 		"target_host": res.TargetHost,
 		"arch":        res.Arch,
+		"connected":   res.Connected,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result":  res,

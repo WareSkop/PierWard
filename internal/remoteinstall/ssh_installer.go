@@ -32,17 +32,24 @@ type Request struct {
 	HubURL               string
 	EnrollToken          string
 	ImageRef             string
+	// WaitConnected optionally polls until the newly started agent connects and registers in the Hub.
+	WaitConnected func(ctx context.Context) bool
+	// ConnectTimeout controls how long InstallOverSSH waits for connection / initial container stability.
+	ConnectTimeout time.Duration
 }
 
 // Result describes the outcome of a remote SSH installation.
 type Result struct {
-	AgentID       string   `json:"agent_id"`
-	AgentName     string   `json:"agent_name"`
-	TargetHost    string   `json:"target_host"`
-	Arch          string   `json:"arch"`
-	DockerVersion string   `json:"docker_version,omitempty"`
-	ContainerID   string   `json:"container_id,omitempty"`
-	Steps         []string `json:"steps"`
+	AgentID         string   `json:"agent_id"`
+	AgentName       string   `json:"agent_name"`
+	TargetHost      string   `json:"target_host"`
+	Arch            string   `json:"arch"`
+	DockerVersion   string   `json:"docker_version,omitempty"`
+	ContainerID     string   `json:"container_id,omitempty"`
+	Connected       bool     `json:"connected"`
+	ContainerStatus string   `json:"container_status,omitempty"`
+	ContainerLogs   string   `json:"container_logs,omitempty"`
+	Steps           []string `json:"steps"`
 }
 
 // ImageTarProvider returns a Docker-loadable .tar stream for the requested target OS and architecture.
@@ -332,7 +339,7 @@ func InstallOverSSH(ctx context.Context, req Request, tarProvider ImageTarProvid
 	}
 	res.Steps = append(res.Steps, fmt.Sprintf("Streamed and loaded image %s (no target internet required)", loadedRef))
 
-	// 5. Ensure stacks directory exists and optionally replace existing agent container/state.
+	// 5. Ensure stacks directory exists and always clear stale state volume before fresh enrollment.
 	if _, mErr, err := runPrivileged(ctx, client, req.UseSudo, req.Password, "mkdir -p "+ShellQuote(req.StacksDir)); err != nil {
 		return res, fmt.Errorf("create stacks directory %s failed: %w (%s)", req.StacksDir, err, strings.TrimSpace(mErr))
 	}
@@ -340,6 +347,14 @@ func InstallOverSSH(ctx context.Context, req Request, tarProvider ImageTarProvid
 		_, _, _ = runPrivileged(ctx, client, req.UseSudo, req.Password, "docker rm -f pierward-agent >/dev/null 2>&1 || true")
 		_, _, _ = runPrivileged(ctx, client, req.UseSudo, req.Password, "docker volume rm -f pierward_agent_data >/dev/null 2>&1 || true")
 		res.Steps = append(res.Steps, "Removed previous pierward-agent container and state volume")
+	} else {
+		// Step 3 already verified no pierward-agent container exists; remove any orphaned state volume so
+		// stale agent-state.json (old Hub URL / old token) cannot override the new enrollment credentials.
+		staleVolOut, _, _ := runPrivileged(ctx, client, req.UseSudo, req.Password, "docker volume ls -q --filter 'name=^pierward_agent_data$'")
+		if strings.TrimSpace(staleVolOut) != "" {
+			_, _, _ = runPrivileged(ctx, client, req.UseSudo, req.Password, "docker volume rm -f pierward_agent_data >/dev/null 2>&1 || true")
+			res.Steps = append(res.Steps, "Cleared stale pierward_agent_data state volume before enrollment")
+		}
 	}
 
 	// 6. Start pierward-agent container.
@@ -366,5 +381,53 @@ func InstallOverSSH(ctx context.Context, req Request, tarProvider ImageTarProvid
 	}
 	res.ContainerID = strings.TrimSpace(cidOut)
 	res.Steps = append(res.Steps, fmt.Sprintf("Started pierward-agent container (%s)", res.ContainerID))
+
+	// 7. Verify live registration or capture container status + logs for diagnostics.
+	waitDur := req.ConnectTimeout
+	if req.WaitConnected != nil {
+		if waitDur <= 0 {
+			waitDur = 15 * time.Second
+		}
+		deadline := time.Now().Add(waitDur)
+		for {
+			if req.WaitConnected(ctx) {
+				res.Connected = true
+				res.ContainerStatus = "running"
+				res.Steps = append(res.Steps, "Verified agent connected and registered in Hub")
+				return res, nil
+			}
+			if ctx.Err() != nil || !time.Now().Before(deadline) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+	} else if waitDur > 0 {
+		select {
+		case <-ctx.Done():
+		case <-time.After(waitDur):
+		}
+	}
+
+	inspectOut, _, _ := runPrivileged(ctx, client, req.UseSudo, req.Password, "docker inspect -f '{{.State.Status}} (exit={{.State.ExitCode}})' pierward-agent 2>/dev/null || true")
+	res.ContainerStatus = strings.TrimSpace(inspectOut)
+	logsOut, logsErr, _ := runPrivileged(ctx, client, req.UseSudo, req.Password, "docker logs --tail 40 pierward-agent 2>&1 || true")
+	combinedLogs := strings.TrimSpace(logsOut)
+	if combinedLogs == "" {
+		combinedLogs = strings.TrimSpace(logsErr)
+	}
+	if len(combinedLogs) > 4000 {
+		combinedLogs = combinedLogs[len(combinedLogs)-4000:]
+	}
+	res.ContainerLogs = combinedLogs
+	if req.WaitConnected != nil && !res.Connected {
+		statusNote := res.ContainerStatus
+		if statusNote == "" {
+			statusNote = "unknown"
+		}
+		res.Steps = append(res.Steps, fmt.Sprintf("Agent did not register in Hub within %s (container status: %s)", waitDur.Round(time.Second), statusNote))
+	}
 	return res, nil
 }

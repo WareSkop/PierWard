@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -120,14 +121,20 @@ func startMockSSHServer(t *testing.T, expectedUser, expectedPass string) (string
 								out = "27.3.1\n"
 							case strings.Contains(cmd, "docker ps -a"):
 								out = ""
+							case strings.Contains(cmd, "docker volume ls"):
+								out = "pierward_agent_data\n"
 							case strings.TrimSpace(cmd) == "docker load":
 								data, _ := io.ReadAll(c)
 								rec.mu.Lock()
 								rec.loadedBytes = data
 								rec.mu.Unlock()
-								out = "Loaded image: ghcr.io/wareskop/pierward-agent:0.7.4\n"
+								out = "Loaded image: ghcr.io/wareskop/pierward-agent:0.7.5\n"
 							case strings.Contains(cmd, "docker run -d"):
 								out = "abcdef1234567890\n"
+							case strings.Contains(cmd, "docker inspect"):
+								out = "running (exit=0)\n"
+							case strings.Contains(cmd, "docker logs"):
+								out = "level=WARN msg=\"dial hub ws: connection refused\"\n"
 							}
 							if out != "" {
 								_, _ = io.WriteString(c, out)
@@ -163,7 +170,10 @@ func TestInstallOverSSHStreamsTarAndStartsContainer(t *testing.T) {
 		StacksDir:   "/opt/pierward/stacks",
 		HubURL:      "ws://192.168.1.49:8090/api/v1/agent/ws",
 		EnrollToken: "enroll-tok-xyz",
-		ImageRef:    "ghcr.io/wareskop/pierward-agent:0.7.4",
+		ImageRef:    "ghcr.io/wareskop/pierward-agent:0.7.5",
+		WaitConnected: func(_ context.Context) bool {
+			return true
+		},
 	}, func(_ context.Context, osName, arch string) (io.ReadCloser, error) {
 		gotOS = osName
 		gotArch = arch
@@ -175,7 +185,7 @@ func TestInstallOverSSHStreamsTarAndStartsContainer(t *testing.T) {
 	if gotOS != "linux" || gotArch != "arm64" {
 		t.Fatalf("expected linux/arm64 tar request, got %s/%s", gotOS, gotArch)
 	}
-	if res.AgentName != "odroid-test" || res.Arch != "arm64" || res.DockerVersion != "27.3.1" || res.ContainerID != "abcdef1234567890" {
+	if res.AgentName != "odroid-test" || res.Arch != "arm64" || res.DockerVersion != "27.3.1" || res.ContainerID != "abcdef1234567890" || !res.Connected {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 
@@ -185,15 +195,56 @@ func TestInstallOverSSHStreamsTarAndStartsContainer(t *testing.T) {
 		t.Fatalf("docker load received %q, want %q", string(rec.loadedBytes), string(tarData))
 	}
 	foundRun := false
+	foundVolClean := false
 	for _, c := range rec.cmds {
+		if strings.Contains(c, "docker volume rm -f pierward_agent_data") {
+			foundVolClean = true
+		}
 		if strings.Contains(c, "docker run -d") &&
 			strings.Contains(c, "PIERWARD_HUB_URL=ws://192.168.1.49:8090/api/v1/agent/ws") &&
 			strings.Contains(c, "PIERWARD_AGENT_NAME=odroid-test") &&
-			strings.Contains(c, "ghcr.io/wareskop/pierward-agent:0.7.4") {
+			strings.Contains(c, "ghcr.io/wareskop/pierward-agent:0.7.5") {
 			foundRun = true
 		}
 	}
+	if !foundVolClean {
+		t.Fatalf("expected stale pierward_agent_data volume cleanup, cmds=%v", rec.cmds)
+	}
 	if !foundRun {
 		t.Fatalf("expected docker run command with hub URL and image ref, cmds=%v", rec.cmds)
+	}
+}
+
+func TestInstallOverSSHCapturesLogsWhenAgentDoesNotConnect(t *testing.T) {
+	host, port, _ := startMockSSHServer(t, "ingo", "secret123")
+	res, err := InstallOverSSH(context.Background(), Request{
+		Host:           host,
+		Port:           port,
+		Username:       "ingo",
+		AuthMethod:     "password",
+		Password:       "secret123",
+		AgentID:        "agent-unreach",
+		StacksDir:      "/opt/pierward/stacks",
+		HubURL:         "ws://192.168.1.49:8090/api/v1/agent/ws",
+		EnrollToken:    "enroll-tok-xyz",
+		ImageRef:       "ghcr.io/wareskop/pierward-agent:0.7.5",
+		ConnectTimeout: 100 * time.Millisecond,
+		WaitConnected: func(_ context.Context) bool {
+			return false
+		},
+	}, func(_ context.Context, _, _ string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader([]byte("TAR"))), nil
+	})
+	if err != nil {
+		t.Fatalf("InstallOverSSH failed: %v", err)
+	}
+	if res.Connected {
+		t.Fatal("expected Connected=false when WaitConnected never succeeds")
+	}
+	if res.ContainerStatus != "running (exit=0)" {
+		t.Fatalf("expected container status, got %q", res.ContainerStatus)
+	}
+	if !strings.Contains(res.ContainerLogs, "connection refused") {
+		t.Fatalf("expected container logs diagnostic, got %q", res.ContainerLogs)
 	}
 }

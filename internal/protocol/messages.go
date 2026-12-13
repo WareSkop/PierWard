@@ -569,13 +569,16 @@ type ProxyRemoteInstallPayload struct {
 
 // ProxyRemoteInstallResult reports the outcome of a remote SSH installation.
 type ProxyRemoteInstallResult struct {
-	AgentID       string   `json:"agent_id"`
-	AgentName     string   `json:"agent_name"`
-	TargetHost    string   `json:"target_host"`
-	Arch          string   `json:"arch"`
-	DockerVersion string   `json:"docker_version,omitempty"`
-	ContainerID   string   `json:"container_id,omitempty"`
-	Steps         []string `json:"steps"`
+	AgentID         string   `json:"agent_id"`
+	AgentName       string   `json:"agent_name"`
+	TargetHost      string   `json:"target_host"`
+	Arch            string   `json:"arch"`
+	DockerVersion   string   `json:"docker_version,omitempty"`
+	ContainerID     string   `json:"container_id,omitempty"`
+	Connected       bool     `json:"connected"`
+	ContainerStatus string   `json:"container_status,omitempty"`
+	ContainerLogs   string   `json:"container_logs,omitempty"`
+	Steps           []string `json:"steps"`
 }
 
 // ReconfigureUpstreamPayload instructs an Agent or Proxy to switch its upstream Hub or Proxy URL.

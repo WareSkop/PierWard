@@ -1492,6 +1492,7 @@ func (p *Proxy) handleRemoteInstallAgent(ctx context.Context, req protocol.Envel
 			HubURL:               payload.HubURL,
 			EnrollToken:          payload.EnrollToken,
 			ImageRef:             payload.ImageRef,
+			ConnectTimeout:       2 * time.Second,
 		}, func(tCtx context.Context, osName, arch string) (io.ReadCloser, error) {
 			q := url.Values{}
 			q.Set("os", osName)
@@ -1505,13 +1506,16 @@ func (p *Proxy) handleRemoteInstallAgent(ctx context.Context, req protocol.Envel
 			}
 		} else {
 			out := protocol.ProxyRemoteInstallResult{
-				AgentID:       res.AgentID,
-				AgentName:     res.AgentName,
-				TargetHost:    res.TargetHost,
-				Arch:          res.Arch,
-				DockerVersion: res.DockerVersion,
-				ContainerID:   res.ContainerID,
-				Steps:         res.Steps,
+				AgentID:         res.AgentID,
+				AgentName:       res.AgentName,
+				TargetHost:      res.TargetHost,
+				Arch:            res.Arch,
+				DockerVersion:   res.DockerVersion,
+				ContainerID:     res.ContainerID,
+				Connected:       res.Connected,
+				ContainerStatus: res.ContainerStatus,
+				ContainerLogs:   res.ContainerLogs,
+				Steps:           res.Steps,
 			}
 			raw, mErr := json.Marshal(out)
 			if mErr != nil {
