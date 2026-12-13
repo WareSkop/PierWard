@@ -36,12 +36,14 @@ type ConnectedAgent struct {
 type AgentManager struct {
 	store *Store
 
-	mu                sync.RWMutex
-	agents            map[string]*ConnectedAgent
-	subscribers       map[chan UIEvent]struct{}
-	onLogsBatch       func(ctx context.Context, agentID string, payload protocol.LogsBatchPayload)
-	onMetricsBatch    func(ctx context.Context, agentID string, payload protocol.MetricsBatchPayload)
-	httpTunnelHandler http.Handler
+	mu                  sync.RWMutex
+	agents              map[string]*ConnectedAgent
+	subscribers         map[chan UIEvent]struct{}
+	onLogsBatch         func(ctx context.Context, agentID string, payload protocol.LogsBatchPayload)
+	onMetricsBatch      func(ctx context.Context, agentID string, payload protocol.MetricsBatchPayload)
+	onStackImport       func(ctx context.Context, agentID string, payload protocol.AgentImportStacksPayload) (protocol.AgentImportStacksResult, error)
+	onAgentMigratedAway func(ctx context.Context, agentID string, targetURL string) error
+	httpTunnelHandler   http.Handler
 }
 
 func NewAgentManager(store *Store) *AgentManager {
@@ -68,6 +70,20 @@ func (m *AgentManager) SetTelemetryHandlers(
 	defer m.mu.Unlock()
 	m.onLogsBatch = onLogs
 	m.onMetricsBatch = onMetrics
+}
+
+// SetStackImportHandler registers the callback invoked when a migrating agent sends its stacks to the Hub.
+func (m *AgentManager) SetStackImportHandler(fn func(ctx context.Context, agentID string, payload protocol.AgentImportStacksPayload) (protocol.AgentImportStacksResult, error)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onStackImport = fn
+}
+
+// SetAgentMigratedAwayHandler registers the callback invoked when an agent or proxy confirms migration to another Hub.
+func (m *AgentManager) SetAgentMigratedAwayHandler(fn func(ctx context.Context, agentID string, targetURL string) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onAgentMigratedAway = fn
 }
 
 func (m *AgentManager) SubscribeEvents() (chan UIEvent, func()) {
@@ -239,6 +255,64 @@ func (m *AgentManager) AttachTransportWithRemoteIP(ctx context.Context, agentID,
 		return nil, nil
 	})
 
+	disp.Handle(protocol.TypeAgentImportStacks, func(hCtx context.Context, env protocol.Envelope) (any, error) {
+		var p protocol.AgentImportStacksPayload
+		if err := protocol.DecodePayload(env, &p); err != nil {
+			return nil, err
+		}
+		m.mu.RLock()
+		fn := m.onStackImport
+		m.mu.RUnlock()
+		if fn == nil {
+			return protocol.AgentImportStacksResult{}, nil
+		}
+		return fn(hCtx, agentID, p)
+	})
+
+	disp.Handle(protocol.TypeAgentUpstreamSwitched, func(hCtx context.Context, env protocol.Envelope) (any, error) {
+		var p protocol.AgentUpstreamSwitchedPayload
+		if err := protocol.DecodePayload(env, &p); err != nil {
+			return nil, err
+		}
+		if !p.RemoveFromOldHub {
+			return map[string]any{"removed": false}, nil
+		}
+		m.mu.RLock()
+		cur := m.agents[agentID]
+		fn := m.onAgentMigratedAway
+		m.mu.RUnlock()
+		if cur != ca {
+			return map[string]any{"removed": false}, nil
+		}
+		if fn != nil {
+			if err := fn(hCtx, agentID, p.TargetURL); err != nil {
+				return nil, err
+			}
+		}
+		return map[string]any{"removed": true}, nil
+	})
+
+	disp.Handle(protocol.TypeAgentUpstreamError, func(hCtx context.Context, env protocol.Envelope) (any, error) {
+		var p protocol.AgentUpstreamErrorPayload
+		if err := protocol.DecodePayload(env, &p); err != nil {
+			return nil, err
+		}
+		errObj := map[string]any{
+			"target_url": protocol.SanitizeUpstreamURL(p.TargetURL),
+			"message":    strings.TrimSpace(p.Message),
+			"failed_at":  strings.TrimSpace(p.FailedAt),
+		}
+		_ = m.store.UpdateAgentCapabilities(hCtx, agentID, func(caps map[string]any) {
+			delete(caps, "upstream_switch")
+			caps["upstream_error"] = errObj
+		})
+		m.Broadcast("agent.upstream_error", map[string]any{
+			"agent_id": agentID,
+			"error":    errObj,
+		})
+		return nil, nil
+	})
+
 	m.mu.Lock()
 	if old, ok := m.agents[agentID]; ok {
 		_ = old.Transport.Close()
@@ -304,6 +378,48 @@ func (m *AgentManager) AttachProxyTransportWithTokenAndRemoteIP(ctx context.Cont
 		Dispatcher: proxyDisp,
 		Transport:  proxyHubSide,
 	}
+	proxyDisp.Handle(protocol.TypeAgentUpstreamSwitched, func(hCtx context.Context, env protocol.Envelope) (any, error) {
+		var p protocol.AgentUpstreamSwitchedPayload
+		if err := protocol.DecodePayload(env, &p); err != nil {
+			return nil, err
+		}
+		if !p.RemoveFromOldHub {
+			return map[string]any{"removed": false}, nil
+		}
+		m.mu.RLock()
+		cur := m.agents[proxyID]
+		fn := m.onAgentMigratedAway
+		m.mu.RUnlock()
+		if cur != proxyCA {
+			return map[string]any{"removed": false}, nil
+		}
+		if fn != nil {
+			if err := fn(hCtx, proxyID, p.TargetURL); err != nil {
+				return nil, err
+			}
+		}
+		return map[string]any{"removed": true}, nil
+	})
+	proxyDisp.Handle(protocol.TypeAgentUpstreamError, func(hCtx context.Context, env protocol.Envelope) (any, error) {
+		var p protocol.AgentUpstreamErrorPayload
+		if err := protocol.DecodePayload(env, &p); err != nil {
+			return nil, err
+		}
+		errObj := map[string]any{
+			"target_url": protocol.SanitizeUpstreamURL(p.TargetURL),
+			"message":    strings.TrimSpace(p.Message),
+			"failed_at":  strings.TrimSpace(p.FailedAt),
+		}
+		_ = m.store.UpdateAgentCapabilities(hCtx, proxyID, func(caps map[string]any) {
+			delete(caps, "upstream_switch")
+			caps["upstream_error"] = errObj
+		})
+		m.Broadcast("agent.upstream_error", map[string]any{
+			"agent_id": proxyID,
+			"error":    errObj,
+		})
+		return nil, nil
+	})
 	proxyCtrlCtx, proxyCtrlCancel := context.WithCancel(ctx)
 
 	m.mu.Lock()

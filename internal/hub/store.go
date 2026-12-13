@@ -342,6 +342,28 @@ func (s *Store) DeleteAgent(ctx context.Context, id string) error {
 	return nil
 }
 
+// DeleteAgentForMigration removes an Agent and its migrated stack records in a single transaction.
+func (s *Store) DeleteAgentForMigration(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM stacks WHERE id IN (SELECT stack_id FROM stack_deployments WHERE agent_id = ?)`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
 func (s *Store) CreateEnrollmentToken(ctx context.Context, tokenHash, agentID, agentName string, expiresAt time.Time) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO enrollment_tokens (token_hash, agent_id, agent_name, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,

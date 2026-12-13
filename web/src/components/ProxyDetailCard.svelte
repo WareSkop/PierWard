@@ -31,6 +31,7 @@
   let upstreamTarget = $state('');
   let upstreamToken = $state('');
   let upstreamUseTLS = $state(typeof location !== 'undefined' && location.protocol === 'https:');
+  let removeFromOldHub = $state(true);
   let switchingUpstream = $state(false);
 
   let updateMsg = $state('');
@@ -103,6 +104,7 @@
     upstreamTarget = '';
     upstreamToken = '';
     upstreamUseTLS = typeof location !== 'undefined' && location.protocol === 'https:';
+    removeFromOldHub = true;
     showUpstreamForm = true;
     error = '';
     updateMsg = '';
@@ -124,6 +126,7 @@
         token: upstreamToken.trim() || undefined,
         use_tls: hasExplicitScheme ? undefined : upstreamUseTLS,
         fallback_timeout_sec: 120,
+        remove_from_old_hub: removeFromOldHub,
       });
       showUpstreamForm = false;
       updateMsg = `Switching upstream Hub to ${res.target_url}. Automatically rolling back after 2 minutes if unreachable.`;
@@ -243,6 +246,11 @@
           class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
         ></textarea>
       </div>
+      <label class="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+        <input type="checkbox" bind:checked={removeFromOldHub} class="rounded border-slate-600 bg-slate-900" />
+        <span>Remove proxy from this Hub after successful migration</span>
+      </label>
+
       <div class="flex justify-end gap-2">
         <button
           type="button"
@@ -344,6 +352,11 @@
           Only required when moving to a separate Hub instance with a different database.
         </p>
       </div>
+
+      <label class="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+        <input type="checkbox" bind:checked={removeFromOldHub} class="rounded border-slate-600 bg-slate-900" />
+        <span>Remove proxy from this Hub after successful migration</span>
+      </label>
 
       <div class="flex justify-end gap-2">
         <button

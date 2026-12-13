@@ -83,6 +83,9 @@ const (
 	TypeProxyHTTPAbort           = "proxy.http.abort"
 	TypeAgentSelfUpdate          = "agent.self_update"
 	TypeAgentReconfigureUpstream = "agent.reconfigure_upstream"
+	TypeAgentImportStacks        = "agent.import_stacks"
+	TypeAgentUpstreamSwitched    = "agent.upstream_switched"
+	TypeAgentUpstreamError       = "agent.upstream_error"
 	TypeAgentHTTPRequest         = "agent.http.request"
 	TypeAgentHTTPHead            = "agent.http.head"
 	TypeAgentHTTPChunk           = "agent.http.chunk"
@@ -500,11 +503,45 @@ type ProxyWelcomePayload struct {
 	ProxyToken string `json:"proxy_token,omitempty"`
 }
 
+// MigratedStackPayload carries a managed stack definition and decrypted .env during Hub-to-Hub migration.
+type MigratedStackPayload struct {
+	Name         string `json:"name"`
+	ComposeYAML  string `json:"compose_yaml"`
+	EnvPlaintext string `json:"env_plaintext,omitempty"`
+	State        string `json:"state,omitempty"`
+}
+
+// AgentImportStacksPayload sends managed stacks from an Agent to a new Hub after migration.
+type AgentImportStacksPayload struct {
+	Stacks []MigratedStackPayload `json:"stacks"`
+}
+
+// AgentImportStacksResult reports which stacks were imported or skipped on the new Hub.
+type AgentImportStacksResult struct {
+	Imported []string `json:"imported"`
+	Skipped  []string `json:"skipped"`
+}
+
+// AgentUpstreamSwitchedPayload notifies the old Hub that the Agent or Proxy successfully registered on the new Hub.
+type AgentUpstreamSwitchedPayload struct {
+	TargetURL        string `json:"target_url"`
+	RemoveFromOldHub bool   `json:"remove_from_old_hub"`
+}
+
+// AgentUpstreamErrorPayload reports a failed upstream probe/migration while keeping the old Hub connection alive.
+type AgentUpstreamErrorPayload struct {
+	TargetURL string `json:"target_url"`
+	Message   string `json:"message"`
+	FailedAt  string `json:"failed_at"`
+}
+
 // ReconfigureUpstreamPayload instructs an Agent or Proxy to switch its upstream Hub or Proxy URL.
 type ReconfigureUpstreamPayload struct {
-	TargetURL          string `json:"target_url"`
-	Token              string `json:"token,omitempty"`
-	FallbackTimeoutSec int    `json:"fallback_timeout_sec,omitempty"`
+	TargetURL          string                 `json:"target_url"`
+	Token              string                 `json:"token,omitempty"`
+	FallbackTimeoutSec int                    `json:"fallback_timeout_sec,omitempty"`
+	RemoveFromOldHub   bool                   `json:"remove_from_old_hub,omitempty"`
+	Stacks             []MigratedStackPayload `json:"stacks,omitempty"`
 }
 
 // ReconfigureUpstreamResult acknowledges an upstream switch request before the session reconnects.

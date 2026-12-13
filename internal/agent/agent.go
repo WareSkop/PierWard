@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ type Config struct {
 	DeployMode         string
 	ContainerID        string
 	HubURL             string
+	HubURLConfigured   bool
 	Token              string
 	StacksDir          string
 	DataDir            string
@@ -68,6 +70,7 @@ type pendingUpstreamSwitch struct {
 	deadline      time.Time
 	timeoutSec    int
 	lastErr       string
+	stacks        []protocol.MigratedStackPayload
 }
 
 type upstreamFallbackReport struct {
@@ -92,12 +95,14 @@ type Agent struct {
 	token            string
 	tokenMu          sync.RWMutex
 	upstreamMu       sync.Mutex
+	agentID          string
 	hubURL           string
 	hubURLConfigured bool
 	sessionCancel    context.CancelFunc
 	sessionTr        protocol.Transport
 	pendingSwitch    *pendingUpstreamSwitch
 	fallbackReport   *upstreamFallbackReport
+	pendingStacks    []protocol.MigratedStackPayload
 	localIP          string
 	standalone       bool
 }
@@ -117,15 +122,26 @@ func New(cfg Config) *Agent {
 		cfg.RegistryClient = updater.NewRegistryClient()
 	}
 	return &Agent{
-		cfg:             cfg,
-		RingBuffer:      telemetry.NewRingBuffer(cfg.OfflineBufferBytes),
-		imageUploads:    newImageUploadManager(cfg.Adapter),
-		backupTransfers: newBackupTransferManager(),
-		volumeFiles:     newVolumeFileManager(),
-		streams:         make(map[string]context.CancelFunc),
-		token:           cfg.Token,
-		hubURL:          strings.TrimSpace(cfg.HubURL),
+		cfg:              cfg,
+		RingBuffer:       telemetry.NewRingBuffer(cfg.OfflineBufferBytes),
+		imageUploads:     newImageUploadManager(cfg.Adapter),
+		backupTransfers:  newBackupTransferManager(),
+		volumeFiles:      newVolumeFileManager(),
+		streams:          make(map[string]context.CancelFunc),
+		token:            cfg.Token,
+		agentID:          strings.TrimSpace(cfg.AgentID),
+		hubURL:           strings.TrimSpace(cfg.HubURL),
+		hubURLConfigured: cfg.HubURLConfigured,
 	}
+}
+
+func (a *Agent) currentAgentID() string {
+	a.upstreamMu.Lock()
+	defer a.upstreamMu.Unlock()
+	if a.agentID != "" {
+		return a.agentID
+	}
+	return a.cfg.AgentID
 }
 
 func (a *Agent) currentHubURL() string {
@@ -138,6 +154,27 @@ func (a *Agent) currentToken() string {
 	a.tokenMu.RLock()
 	defer a.tokenMu.RUnlock()
 	return a.token
+}
+
+func formatDialError(resp *http.Response, err error) string {
+	if resp != nil {
+		msg := fmt.Sprintf("HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			msg += " — provide a valid enrollment token from the target Hub"
+		}
+		return msg
+	}
+	if err == nil {
+		return "unknown dial error"
+	}
+	return err.Error()
+}
+
+func isTimeoutLikeError(errStr string) bool {
+	lower := strings.ToLower(errStr)
+	return strings.Contains(lower, "i/o timeout") ||
+		strings.Contains(lower, "deadline exceeded") ||
+		strings.Contains(lower, "timed out")
 }
 
 func (a *Agent) setSessionCancel(cancel context.CancelFunc) {
@@ -170,7 +207,7 @@ func (a *Agent) persistState(hubURL string, configured bool, tok string) {
 		return
 	}
 	_ = SaveState(a.cfg.DataDir, State{
-		AgentID:          a.cfg.AgentID,
+		AgentID:          a.currentAgentID(),
 		AgentName:        a.cfg.AgentName,
 		HubURL:           hubURL,
 		HubURLConfigured: configured,
@@ -221,7 +258,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.upstreamMu.Lock()
 		activePending := a.pendingSwitch
 		if activePending != nil && err != nil {
-			activePending.lastErr = err.Error()
+			errStr := err.Error()
+			if activePending.lastErr == "" || !isTimeoutLikeError(errStr) || isTimeoutLikeError(activePending.lastErr) {
+				activePending.lastErr = errStr
+			}
 		}
 		a.upstreamMu.Unlock()
 
@@ -271,7 +311,7 @@ func (a *Agent) connectOnce(ctx context.Context) error {
 			tok = a.pendingSwitch.targetToken
 		}
 		rem := time.Until(a.pendingSwitch.deadline)
-		if rem <= 0 {
+		if rem < 500*time.Millisecond {
 			a.upstreamMu.Unlock()
 			return errors.New("upstream switch deadline exceeded")
 		}
@@ -283,15 +323,15 @@ func (a *Agent) connectOnce(ctx context.Context) error {
 
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+tok)
-	headers.Set("X-PierWard-Agent-ID", a.cfg.AgentID)
+	headers.Set("X-PierWard-Agent-ID", a.currentAgentID())
 	headers.Set("X-PierWard-Protocol-Version", "1")
 
 	dialer := websocket.Dialer{HandshakeTimeout: dialTimeout}
 	dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
-	conn, _, err := dialer.DialContext(dialCtx, targetURL, headers)
+	conn, resp, err := dialer.DialContext(dialCtx, targetURL, headers)
 	dialCancel()
 	if err != nil {
-		return fmt.Errorf("dial hub ws: %w", err)
+		return fmt.Errorf("dial hub ws: %s", formatDialError(resp, err))
 	}
 	a.setLocalIP(extractLocalConnIP(conn.LocalAddr()))
 	tr := protocol.NewWSTransport(conn)
@@ -429,7 +469,7 @@ func detectPrimaryHostIP() string {
 
 // RunWithTransport runs the Agent protocol loop over any Transport (WebSocket or PipeTransport).
 func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) error {
-	disp := protocol.NewDispatcher(a.cfg.AgentID, tr)
+	disp := protocol.NewDispatcher(a.currentAgentID(), tr)
 	a.registerHandlers(ctx, disp)
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -502,8 +542,14 @@ func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) err
 	}
 
 	var switchedURL, switchedTok string
+	var stacksToImport []protocol.MigratedStackPayload
+	idChanged := false
 	a.upstreamMu.Lock()
 	a.fallbackReport = nil
+	if wID := strings.TrimSpace(welcome.AgentID); wID != "" && wID != a.agentID {
+		a.agentID = wID
+		idChanged = true
+	}
 	if a.pendingSwitch != nil && activeHubURL == a.pendingSwitch.targetURL {
 		a.hubURL = a.pendingSwitch.targetURL
 		a.hubURLConfigured = true
@@ -518,7 +564,11 @@ func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) err
 		}
 		switchedURL = a.hubURL
 		switchedTok = a.currentToken()
+		stacksToImport = a.pendingSwitch.stacks
 		a.pendingSwitch = nil
+	} else if len(a.pendingStacks) > 0 && activeHubURL == a.hubURL {
+		stacksToImport = a.pendingStacks
+		a.pendingStacks = nil
 	}
 	configured := a.hubURLConfigured
 	curURL := a.hubURL
@@ -537,6 +587,16 @@ func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) err
 			a.cfg.OnTokenUpdated(welcome.AgentToken)
 		} else {
 			a.persistState(curURL, configured, welcome.AgentToken)
+		}
+	} else if idChanged {
+		a.persistState(curURL, configured, a.currentToken())
+	}
+	if len(stacksToImport) > 0 {
+		allStacks := a.collectStacksForMigration(stacksToImport)
+		if len(allStacks) > 0 {
+			impCtx, impCancel := context.WithTimeout(runCtx, 15*time.Second)
+			_ = disp.CallRPC(impCtx, "hub", protocol.TypeAgentImportStacks, protocol.AgentImportStacksPayload{Stacks: allStacks}, nil)
+			impCancel()
 		}
 	}
 	if a.cfg.DataDir != "" {
@@ -593,7 +653,7 @@ func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) err
 		case rErr := <-errCh:
 			return rErr
 		case <-ticker.C:
-			hb, err := protocol.NewEnvelope(a.cfg.AgentID, "hub", protocol.TypeAgentHeartbeat, protocol.HeartbeatPayload{
+			hb, err := protocol.NewEnvelope(a.currentAgentID(), "hub", protocol.TypeAgentHeartbeat, protocol.HeartbeatPayload{
 				SentAt:      time.Now().UTC(),
 				BufferBytes: a.RingBuffer.UsedBytes(),
 			})
@@ -1289,6 +1349,19 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 			nextTok = prevTok
 		}
 
+		if p.RemoveFromOldHub {
+			logging.SafeGo(slog.Default(), "agent-migration-probe", func() {
+				a.runMigrationProbe(rootCtx, disp, targetURL, nextTok, timeoutSec, p.Stacks)
+			})
+			return protocol.ReconfigureUpstreamResult{
+				Accepted:           true,
+				PreviousURL:        protocol.SanitizeUpstreamURL(prevURL),
+				TargetURL:          protocol.SanitizeUpstreamURL(targetURL),
+				FallbackTimeoutSec: timeoutSec,
+				Message:            "Probing target Hub and migrating stacks; will keep current Hub if unreachable",
+			}, nil
+		}
+
 		a.upstreamMu.Lock()
 		a.pendingSwitch = &pendingUpstreamSwitch{
 			previousURL:   prevURL,
@@ -1297,6 +1370,7 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 			targetToken:   nextTok,
 			deadline:      time.Now().Add(time.Duration(timeoutSec) * time.Second),
 			timeoutSec:    timeoutSec,
+			stacks:        p.Stacks,
 		}
 		a.fallbackReport = nil
 		a.upstreamMu.Unlock()
@@ -1810,4 +1884,223 @@ func (a *Agent) CollectAndSendMetrics(ctx context.Context) error {
 		Host:       hostSample,
 		Containers: containerSamples,
 	})
+}
+
+func (a *Agent) collectStacksForMigration(provided []protocol.MigratedStackPayload) []protocol.MigratedStackPayload {
+	out := make([]protocol.MigratedStackPayload, 0, len(provided))
+	seen := make(map[string]bool, len(provided))
+	for _, st := range provided {
+		name := strings.TrimSpace(st.Name)
+		if name == "" || strings.TrimSpace(st.ComposeYAML) == "" {
+			continue
+		}
+		seen[name] = true
+		out = append(out, st)
+	}
+
+	stacksDir := strings.TrimSpace(a.cfg.StacksDir)
+	if stacksDir == "" {
+		return out
+	}
+	entries, err := os.ReadDir(stacksDir)
+	if err != nil {
+		return out
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := strings.TrimSpace(entry.Name())
+		if name == "" || strings.HasPrefix(name, ".") || seen[name] {
+			continue
+		}
+		composePath := filepath.Join(stacksDir, name, "compose.yaml")
+		composeBytes, err := os.ReadFile(composePath)
+		if err != nil || strings.TrimSpace(string(composeBytes)) == "" {
+			continue
+		}
+		var envStr string
+		if envBytes, eErr := os.ReadFile(filepath.Join(stacksDir, name, ".env")); eErr == nil {
+			envStr = string(envBytes)
+		}
+		seen[name] = true
+		out = append(out, protocol.MigratedStackPayload{
+			Name:         name,
+			ComposeYAML:  string(composeBytes),
+			EnvPlaintext: envStr,
+			State:        "running",
+		})
+	}
+	return out
+}
+
+func (a *Agent) runMigrationProbe(
+	ctx context.Context,
+	oldDisp *protocol.Dispatcher,
+	targetURL string,
+	targetToken string,
+	timeoutSec int,
+	providedStacks []protocol.MigratedStackPayload,
+) {
+	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
+	sanitizedTarget := protocol.SanitizeUpstreamURL(targetURL)
+	var lastErr string
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		rem := time.Until(deadline)
+		if rem < 500*time.Millisecond {
+			break
+		}
+
+		dialTimeout := 10 * time.Second
+		if rem < dialTimeout {
+			dialTimeout = rem
+		}
+
+		headers := http.Header{}
+		headers.Set("Authorization", "Bearer "+targetToken)
+		headers.Set("X-PierWard-Agent-ID", a.currentAgentID())
+		headers.Set("X-PierWard-Protocol-Version", "1")
+
+		dialer := websocket.Dialer{HandshakeTimeout: dialTimeout}
+		dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
+		conn, resp, dErr := dialer.DialContext(dialCtx, targetURL, headers)
+		dialCancel()
+		if dErr != nil {
+			errStr := fmt.Sprintf("dial target Hub: %s", formatDialError(resp, dErr))
+			if lastErr == "" || !isTimeoutLikeError(errStr) || isTimeoutLikeError(lastErr) {
+				lastErr = errStr
+			}
+			wait := 2 * time.Second
+			if r := time.Until(deadline); r > 0 && wait > r {
+				wait = r
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			continue
+		}
+
+		localIP := extractLocalConnIP(conn.LocalAddr())
+		if localIP == "" {
+			localIP = detectPrimaryHostIP()
+		}
+		probeTr := protocol.NewWSTransport(conn)
+		probeDisp := protocol.NewDispatcher(a.currentAgentID(), probeTr)
+		probeCtx, probeCancel := context.WithCancel(ctx)
+		go func() { _ = probeDisp.Run(probeCtx) }()
+
+		var info runtime.RuntimeInfo
+		if a.cfg.Adapter != nil {
+			info, _ = a.cfg.Adapter.Info(probeCtx)
+		}
+		hostname := strings.TrimSpace(info.Hostname)
+		if hostname == "" {
+			if h, hErr := os.Hostname(); hErr == nil {
+				hostname = strings.TrimSpace(h)
+			}
+		}
+		resticVer, _ := a.cfg.BackupRunner.Version(probeCtx)
+
+		var welcome protocol.AgentWelcomePayload
+		helloErr := probeDisp.CallRPC(probeCtx, "hub", protocol.TypeAgentHello, protocol.AgentHelloPayload{
+			AgentName:       a.cfg.AgentName,
+			AgentVersion:    AgentVersion,
+			DeployMode:      a.cfg.DeployMode,
+			ContainerID:     a.cfg.ContainerID,
+			Hostname:        hostname,
+			IPAddress:       localIP,
+			OS:              info.OS,
+			Arch:            info.Arch,
+			Runtime:         string(info.Kind),
+			RuntimeVersion:  info.Version,
+			Rootless:        info.Rootless,
+			ComposeProvider: info.ComposeProvider,
+			ResticVersion:   resticVer,
+			StacksDir:       a.cfg.StacksDir,
+			HubURL:          sanitizedTarget,
+		}, &welcome)
+		if helloErr != nil {
+			probeCancel()
+			_ = probeTr.Close()
+			errStr := fmt.Sprintf("agent.hello on target Hub failed: %v", helloErr)
+			if lastErr == "" || !isTimeoutLikeError(errStr) || isTimeoutLikeError(lastErr) {
+				lastErr = errStr
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+			continue
+		}
+
+		finalID := a.currentAgentID()
+		if wID := strings.TrimSpace(welcome.AgentID); wID != "" {
+			finalID = wID
+		}
+		finalTok := targetToken
+		if wTok := strings.TrimSpace(welcome.AgentToken); wTok != "" {
+			finalTok = wTok
+		}
+
+		stacks := a.collectStacksForMigration(providedStacks)
+		if len(stacks) > 0 {
+			impCtx, impCancel := context.WithTimeout(probeCtx, 15*time.Second)
+			if impErr := probeDisp.CallRPC(impCtx, "hub", protocol.TypeAgentImportStacks, protocol.AgentImportStacksPayload{
+				Stacks: stacks,
+			}, nil); impErr != nil {
+				slog.Warn("failed to import stacks to target Hub during migration", "error", impErr)
+			}
+			impCancel()
+		}
+
+		probeCancel()
+		_ = probeTr.Close()
+
+		a.upstreamMu.Lock()
+		a.agentID = finalID
+		a.hubURL = targetURL
+		a.hubURLConfigured = true
+		a.pendingSwitch = nil
+		a.fallbackReport = nil
+		a.upstreamMu.Unlock()
+
+		a.tokenMu.Lock()
+		a.token = finalTok
+		a.tokenMu.Unlock()
+
+		a.persistState(targetURL, true, finalTok)
+		if a.cfg.OnUpstreamUpdated != nil {
+			a.cfg.OnUpstreamUpdated(targetURL, finalTok)
+		}
+
+		notifyCtx, notifyCancel := context.WithTimeout(ctx, 5*time.Second)
+		_ = oldDisp.CallRPC(notifyCtx, "hub", protocol.TypeAgentUpstreamSwitched, protocol.AgentUpstreamSwitchedPayload{
+			TargetURL:        sanitizedTarget,
+			RemoveFromOldHub: true,
+		}, nil)
+		notifyCancel()
+
+		a.cancelActiveSession()
+		return
+	}
+
+	if lastErr == "" {
+		lastErr = "connection timed out"
+	}
+	errMsg := fmt.Sprintf("Target Hub %s was unreachable within %ds; stayed on current Hub (%s)", sanitizedTarget, timeoutSec, lastErr)
+	slog.Warn("agent migration probe timed out; keeping current hub", "target_url", sanitizedTarget, "error", lastErr)
+	if env, err := protocol.NewEnvelope(a.currentAgentID(), "hub", protocol.TypeAgentUpstreamError, protocol.AgentUpstreamErrorPayload{
+		TargetURL: sanitizedTarget,
+		Message:   errMsg,
+		FailedAt:  time.Now().UTC().Format(time.RFC3339),
+	}); err == nil {
+		_ = oldDisp.Send(ctx, env)
+	}
 }

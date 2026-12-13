@@ -167,6 +167,8 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	}
 	if agents != nil {
 		agents.SetTelemetryHandlers(s.handleIncomingLogsBatch, s.handleIncomingMetricsBatch)
+		agents.SetStackImportHandler(s.handleImportMigratedStacks)
+		agents.SetAgentMigratedAwayHandler(s.handleAgentMigratedAway)
 		agents.SetHTTPTunnelHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/api/v1/system/release-assets/") {
 				s.handleDownloadReleaseAsset(w, r)
@@ -852,6 +854,7 @@ func (s *Server) handleReconfigureAgentUpstream(w http.ResponseWriter, r *http.R
 		Token              string `json:"token"`
 		UseTLS             *bool  `json:"use_tls"`
 		FallbackTimeoutSec int    `json:"fallback_timeout_sec"`
+		RemoveFromOldHub   *bool  `json:"remove_from_old_hub"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
@@ -890,6 +893,29 @@ func (s *Server) handleReconfigureAgentUpstream(w http.ResponseWriter, r *http.R
 		timeoutSec = 120
 	}
 
+	removeFromOldHub := false
+	if req.RemoveFromOldHub != nil {
+		removeFromOldHub = *req.RemoveFromOldHub
+	}
+
+	var migratedStacks []protocol.MigratedStackPayload
+	if !strings.EqualFold(ag.RuntimeType, "proxy") {
+		if allStacks, sErr := s.store.ListStacks(r.Context()); sErr == nil {
+			for _, st := range allStacks {
+				if st.AgentID != id {
+					continue
+				}
+				_ = s.decryptStackEnv(&st)
+				migratedStacks = append(migratedStacks, protocol.MigratedStackPayload{
+					Name:         st.Name,
+					ComposeYAML:  st.ComposeYAML,
+					EnvPlaintext: st.EnvPlaintext,
+					State:        st.State,
+				})
+			}
+		}
+	}
+
 	callCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
@@ -898,6 +924,8 @@ func (s *Server) handleReconfigureAgentUpstream(w http.ResponseWriter, r *http.R
 		TargetURL:          targetURL,
 		Token:              strings.TrimSpace(req.Token),
 		FallbackTimeoutSec: timeoutSec,
+		RemoveFromOldHub:   removeFromOldHub,
+		Stacks:             migratedStacks,
 	}, &out)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "UPSTREAM_RECONFIGURE_FAILED", err.Error(), nil)
@@ -941,6 +969,65 @@ func (s *Server) handleDismissAgentUpstreamError(w http.ResponseWriter, r *http.
 	ag, _ := s.store.GetAgent(r.Context(), id)
 	s.agents.Broadcast("agent.updated", map[string]any{"agent": ag})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleImportMigratedStacks(ctx context.Context, agentID string, payload protocol.AgentImportStacksPayload) (protocol.AgentImportStacksResult, error) {
+	var res protocol.AgentImportStacksResult
+	existingByName := make(map[string]bool)
+	if existing, err := s.store.ListStacks(ctx); err == nil {
+		for _, ex := range existing {
+			existingByName[ex.Name] = true
+		}
+	}
+	for _, st := range payload.Stacks {
+		name := strings.TrimSpace(st.Name)
+		if name == "" || strings.TrimSpace(st.ComposeYAML) == "" {
+			continue
+		}
+		if existingByName[name] {
+			res.Skipped = append(res.Skipped, name)
+			continue
+		}
+		warnings := runtime.LintCompose(st.ComposeYAML)
+		envPlain, envAge, encErr := s.encryptStackEnv(st.EnvPlaintext)
+		if encErr != nil {
+			return res, encErr
+		}
+		state := strings.TrimSpace(st.State)
+		if state == "" {
+			state = "running"
+		}
+		saved, err := s.store.UpsertStack(ctx, StackRecord{
+			Name:                name,
+			AgentID:             agentID,
+			State:               state,
+			ComposeYAML:         st.ComposeYAML,
+			EnvPlaintext:        envPlain,
+			EnvAgeBlob:          envAge,
+			PortabilityWarnings: warnings,
+		})
+		if err != nil {
+			res.Skipped = append(res.Skipped, name)
+			continue
+		}
+		s.syncStackToGit(ctx, "migration:"+agentID, "migrate-import", &saved)
+		s.store.RecordAudit(ctx, "migration:"+agentID, "stack.import", name, map[string]any{"agent_id": agentID})
+		s.agents.Broadcast("stack.updated", map[string]any{"stack_id": saved.ID, "name": saved.Name})
+		res.Imported = append(res.Imported, name)
+	}
+	return res, nil
+}
+
+func (s *Server) handleAgentMigratedAway(ctx context.Context, agentID string, targetURL string) error {
+	if err := s.store.DeleteAgentForMigration(ctx, agentID); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	s.store.RecordAudit(ctx, "migration:"+agentID, "agent.migrated_away", agentID, map[string]any{
+		"target_url": protocol.SanitizeUpstreamURL(targetURL),
+	})
+	s.agents.Broadcast("agent.deleted", map[string]any{"agent_id": agentID})
+	s.agents.Broadcast("stack.updated", map[string]any{"agent_id": agentID})
+	return nil
 }
 
 func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {

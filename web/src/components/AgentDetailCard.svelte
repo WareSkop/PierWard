@@ -40,6 +40,7 @@
   let upstreamTarget = $state('');
   let upstreamToken = $state('');
   let upstreamUseTLS = $state(typeof location !== 'undefined' && location.protocol === 'https:');
+  let removeFromOldHub = $state(true);
   let switchingUpstream = $state(false);
 
   let interfaces = $state<HostInterface[] | null>(null);
@@ -94,6 +95,7 @@
     upstreamTarget = '';
     upstreamToken = '';
     upstreamUseTLS = typeof location !== 'undefined' && location.protocol === 'https:';
+    removeFromOldHub = upstreamMode === 'hub';
     showUpstreamForm = true;
     error = '';
     updateMsg = '';
@@ -129,6 +131,7 @@
         token: upstreamToken.trim() || undefined,
         use_tls: hasExplicitScheme ? undefined : upstreamUseTLS,
         fallback_timeout_sec: 120,
+        remove_from_old_hub: upstreamMode === 'hub' ? removeFromOldHub : false,
       });
       showUpstreamForm = false;
       updateMsg = `Switching upstream to ${res.target_url}. Automatically rolling back after 2 minutes if unreachable.`;
@@ -398,6 +401,13 @@
           class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
         ></textarea>
       </div>
+      {#if upstreamMode === 'hub'}
+        <label class="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+          <input type="checkbox" bind:checked={removeFromOldHub} class="rounded border-slate-600 bg-slate-900" />
+          <span>Remove agent &amp; migrated stacks from this Hub after successful migration</span>
+        </label>
+      {/if}
+
       <div class="flex justify-end gap-2">
         <button
           type="button"
@@ -457,7 +467,10 @@
       <div class="flex flex-wrap gap-2">
         <button
           type="button"
-          onclick={() => (upstreamMode = 'hub')}
+          onclick={() => {
+            upstreamMode = 'hub';
+            removeFromOldHub = true;
+          }}
           class="rounded-lg border px-2.5 py-1 text-xs font-medium {upstreamMode === 'hub'
             ? 'border-sky-500 bg-sky-500/15 text-sky-300'
             : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'}"
@@ -466,7 +479,10 @@
         </button>
         <button
           type="button"
-          onclick={() => (upstreamMode = 'proxy')}
+          onclick={() => {
+            upstreamMode = 'proxy';
+            removeFromOldHub = false;
+          }}
           class="rounded-lg border px-2.5 py-1 text-xs font-medium {upstreamMode === 'proxy'
             ? 'border-violet-500 bg-violet-500/15 text-violet-300'
             : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'}"
@@ -529,6 +545,13 @@
           Only required when moving to a separate Hub instance with a different database.
         </p>
       </div>
+
+      {#if upstreamMode === 'hub'}
+        <label class="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+          <input type="checkbox" bind:checked={removeFromOldHub} class="rounded border-slate-600 bg-slate-900" />
+          <span>Remove agent &amp; migrated stacks from this Hub after successful migration</span>
+        </label>
+      {/if}
 
       <div class="flex justify-end gap-2">
         <button

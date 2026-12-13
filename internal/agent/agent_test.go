@@ -233,3 +233,172 @@ func TestAgentUpstreamSwitchAutoRollback(t *testing.T) {
 		t.Fatal("timed out waiting for agent rollback to old hub")
 	}
 }
+
+func TestAgentMigrationProbeImportsStacksAndAdoptsNewID(t *testing.T) {
+	dataDir := t.TempDir()
+	helloOld := make(chan protocol.AgentHelloPayload, 2)
+	helloNew := make(chan protocol.AgentHelloPayload, 2)
+	importedCh := make(chan protocol.AgentImportStacksPayload, 1)
+	switchedOldCh := make(chan protocol.AgentUpstreamSwitchedPayload, 1)
+
+	oldSrv, oldDispCh := startMockAgentWSHub(t, func(p protocol.AgentHelloPayload) protocol.AgentWelcomePayload {
+		helloOld <- p
+		return protocol.AgentWelcomePayload{AgentID: "ag-old-id", HeartbeatIntervalMs: 15000}
+	})
+	oldWS := "ws" + strings.TrimPrefix(oldSrv.URL, "http") + "/api/v1/agent/ws"
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
+	newSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		tr := protocol.NewWSTransport(conn)
+		disp := protocol.NewDispatcher("hub", tr)
+		disp.Handle(protocol.TypeAgentHello, func(_ context.Context, req protocol.Envelope) (any, error) {
+			var p protocol.AgentHelloPayload
+			if err := protocol.DecodePayload(req, &p); err != nil {
+				return nil, err
+			}
+			helloNew <- p
+			return protocol.AgentWelcomePayload{
+				AgentID:             "ag-new-id",
+				AgentToken:          "tok-new-hub",
+				HeartbeatIntervalMs: 15000,
+			}, nil
+		})
+		disp.Handle(protocol.TypeAgentImportStacks, func(_ context.Context, req protocol.Envelope) (any, error) {
+			var p protocol.AgentImportStacksPayload
+			if err := protocol.DecodePayload(req, &p); err != nil {
+				return nil, err
+			}
+			importedCh <- p
+			return protocol.AgentImportStacksResult{Imported: []string{"my-stack"}}, nil
+		})
+		_ = disp.Run(r.Context())
+		_ = tr.Close()
+	}))
+	defer newSrv.Close()
+	newWS := "ws" + strings.TrimPrefix(newSrv.URL, "http") + "/api/v1/agent/ws"
+
+	switchedCallback := make(chan struct{}, 1)
+	ag := New(Config{
+		AgentID:   "ag-old-id",
+		AgentName: "ag-mig",
+		HubURL:    oldWS,
+		Token:     "tok-old",
+		DataDir:   dataDir,
+		Adapter:   runtime.NewMockAdapter(),
+		OnUpstreamUpdated: func(_, _ string) {
+			select {
+			case switchedCallback <- struct{}{}:
+			default:
+			}
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = ag.Run(ctx) }()
+
+	<-helloOld
+	oldDisp := <-oldDispCh
+	oldDisp.Handle(protocol.TypeAgentUpstreamSwitched, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.AgentUpstreamSwitchedPayload
+		_ = protocol.DecodePayload(req, &p)
+		switchedOldCh <- p
+		return map[string]any{"removed": true}, nil
+	})
+
+	var res protocol.ReconfigureUpstreamResult
+	if err := oldDisp.CallRPC(ctx, "ag-old-id", protocol.TypeAgentReconfigureUpstream, protocol.ReconfigureUpstreamPayload{
+		TargetURL:          newWS,
+		Token:              "enroll-tok",
+		FallbackTimeoutSec: 5,
+		RemoveFromOldHub:   true,
+		Stacks: []protocol.MigratedStackPayload{
+			{Name: "my-stack", ComposeYAML: "services:\n  app:\n    image: alpine\n", EnvPlaintext: "A=1\n"},
+		},
+	}, &res); err != nil || !res.Accepted {
+		t.Fatalf("reconfigure RPC failed: res=%+v err=%v", res, err)
+	}
+
+	select {
+	case imp := <-importedCh:
+		if len(imp.Stacks) != 1 || imp.Stacks[0].Name != "my-stack" {
+			t.Fatalf("unexpected imported stacks: %+v", imp)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for agent.import_stacks")
+	}
+
+	select {
+	case sw := <-switchedOldCh:
+		if !sw.RemoveFromOldHub || sw.TargetURL != newWS {
+			t.Fatalf("unexpected upstream_switched payload: %+v", sw)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for agent.upstream_switched")
+	}
+
+	select {
+	case <-switchedCallback:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for OnUpstreamUpdated")
+	}
+
+	st, err := LoadState(dataDir)
+	if err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	if st.AgentID != "ag-new-id" || st.AgentToken != "tok-new-hub" || st.HubURL != newWS || !st.HubURLConfigured {
+		t.Fatalf("unexpected persisted state after migration: %+v", st)
+	}
+}
+
+func TestAgentPreservesHTTP401ErrorOnRollback(t *testing.T) {
+	helloCh := make(chan protocol.AgentHelloPayload, 4)
+	oldSrv, oldDispCh := startMockAgentWSHub(t, func(p protocol.AgentHelloPayload) protocol.AgentWelcomePayload {
+		helloCh <- p
+		return protocol.AgentWelcomePayload{AgentID: "ag-401", HeartbeatIntervalMs: 15000}
+	})
+	oldWS := "ws" + strings.TrimPrefix(oldSrv.URL, "http") + "/api/v1/agent/ws"
+
+	unauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer unauthSrv.Close()
+	unauthWS := "ws" + strings.TrimPrefix(unauthSrv.URL, "http") + "/api/v1/agent/ws"
+
+	ag := New(Config{
+		AgentID:   "ag-401",
+		AgentName: "ag-401",
+		HubURL:    oldWS,
+		Token:     "old-tok",
+		Adapter:   runtime.NewMockAdapter(),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = ag.Run(ctx) }()
+
+	<-helloCh
+	disp := <-oldDispCh
+
+	var res protocol.ReconfigureUpstreamResult
+	if err := disp.CallRPC(ctx, "ag-401", protocol.TypeAgentReconfigureUpstream, protocol.ReconfigureUpstreamPayload{
+		TargetURL:          unauthWS,
+		FallbackTimeoutSec: 1,
+	}, &res); err != nil || !res.Accepted {
+		t.Fatalf("reconfigure RPC failed: res=%+v err=%v", res, err)
+	}
+
+	select {
+	case rbHello := <-helloCh:
+		if !strings.Contains(rbHello.UpstreamFallbackError, "HTTP 401") {
+			t.Fatalf("expected HTTP 401 in fallback error, got %q", rbHello.UpstreamFallbackError)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("timed out waiting for rollback with HTTP 401 error")
+	}
+}

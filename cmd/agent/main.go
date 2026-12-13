@@ -120,7 +120,9 @@ func main() {
 		finalHubURL = st.HubURL
 	}
 	finalAgentID := strings.TrimSpace(*agentID)
-	if finalAgentID == "" {
+	if st.HubURLConfigured && strings.TrimSpace(st.AgentID) != "" {
+		finalAgentID = strings.TrimSpace(st.AgentID)
+	} else if finalAgentID == "" {
 		finalAgentID = st.AgentID
 	}
 	finalAgentName := strings.TrimSpace(*agentName)
@@ -175,6 +177,7 @@ func main() {
 		DeployMode:        deployMode,
 		ContainerID:       containerID,
 		HubURL:            finalHubURL,
+		HubURLConfigured:  st.HubURLConfigured,
 		Token:             finalToken,
 		StacksDir:         sDir,
 		DataDir:           dDir,

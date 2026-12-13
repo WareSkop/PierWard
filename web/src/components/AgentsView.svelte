@@ -21,6 +21,12 @@
   let { agents, initialAgentId = null, onInitialAgentConsumed, onChanged }: Props = $props();
 
   let showEnrollModal = $state(false);
+  let showMigrationTokenModal = $state(false);
+  let migrationTokenName = $state('');
+  let migrationToken = $state('');
+  let migrationTokenExpiry = $state('');
+  let copiedMigrationToken = $state(false);
+  let generatingMigrationToken = $state(false);
 
   let newAgentName = $state('');
   let enrollProxyUrl = $state('');
@@ -31,8 +37,10 @@
   let enrollCompose = $state('');
   let enrollBinary = $state('');
   let enrollProxy = $state('');
+  let enrollRawToken = $state('');
   let enrollExpiry = $state('');
   let copied = $state(false);
+  let copiedToken = $state(false);
   let error = $state('');
 
   // List filters & expandable details
@@ -138,6 +146,7 @@
   async function generateEnroll() {
     error = '';
     copied = false;
+    copiedToken = false;
     try {
       const res = await api.createEnrollToken(newAgentName.trim() || 'remote-node', enrollProxyUrl.trim(), enrollPlatform);
       enrollDocker = res.docker_command || res.command;
@@ -145,10 +154,39 @@
       enrollCompose = res.compose_yaml || '';
       enrollBinary = res.binary_command || res.command;
       enrollProxy = res.proxy_command || '';
+      enrollRawToken = res.token || '';
       enrollExpiry = res.expires_at;
       newAgentName = '';
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to generate token';
+    }
+  }
+
+  async function generateMigrationToken() {
+    error = '';
+    copiedMigrationToken = false;
+    generatingMigrationToken = true;
+    try {
+      const res = await api.createEnrollToken(migrationTokenName.trim() || 'migrated-agent', '', '');
+      migrationToken = res.token || '';
+      migrationTokenExpiry = res.expires_at;
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to generate migration token';
+    } finally {
+      generatingMigrationToken = false;
+    }
+  }
+
+  async function copyMigrationToken() {
+    if (!migrationToken) return;
+    try {
+      await navigator.clipboard.writeText(migrationToken);
+      copiedMigrationToken = true;
+      setTimeout(() => {
+        copiedMigrationToken = false;
+      }, 2000);
+    } catch {
+      error = 'Failed to write to clipboard';
     }
   }
 
@@ -175,14 +213,30 @@
           Filter by name, IP address, or description and expand any row to manage host interfaces, images, upstream Hub/Proxy routing, or updates.
         </p>
       </div>
-      <button
-        type="button"
-        onclick={() => (showEnrollModal = true)}
-        class="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-2 text-xs font-semibold text-slate-950"
-      >
-        <Icon name="plus" size={14} />
-        <span>Enroll Agent</span>
-      </button>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onclick={() => {
+            migrationToken = '';
+            migrationTokenExpiry = '';
+            copiedMigrationToken = false;
+            showMigrationTokenModal = true;
+            void generateMigrationToken();
+          }}
+          class="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 px-3 py-2 text-xs font-semibold text-violet-300"
+        >
+          <Icon name="key" size={14} />
+          <span>Migration Token</span>
+        </button>
+        <button
+          type="button"
+          onclick={() => (showEnrollModal = true)}
+          class="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-2 text-xs font-semibold text-slate-950"
+        >
+          <Icon name="plus" size={14} />
+          <span>Enroll Agent</span>
+        </button>
+      </div>
     </div>
 
     <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
@@ -446,12 +500,95 @@
           <div class="text-[11px] text-sky-300">
             One-time enrollment token (valid until {enrollExpiry} — persisted locally in /data after first start):
           </div>
+          {#if enrollRawToken}
+            <div class="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs">
+              <code class="font-mono text-emerald-300 truncate select-all">{enrollRawToken}</code>
+              <button
+                type="button"
+                onclick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(enrollRawToken);
+                    copiedToken = true;
+                    setTimeout(() => (copiedToken = false), 2000);
+                  } catch {
+                    error = 'Failed to write to clipboard';
+                  }
+                }}
+                class="shrink-0 rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2 py-0.5 text-[11px] text-slate-200"
+              >
+                {copiedToken ? 'Copied!' : 'Copy Token'}
+              </button>
+            </div>
+          {/if}
           <pre class="text-xs text-slate-100 overflow-x-auto select-all">{activeEnrollText}</pre>
           {#if enrollMode === 'via_proxy'}
             <div class="text-[11px] text-amber-300/90">
               Note for Docker without a valid TLS certificate on the proxy: add <code>"insecure-registries": ["&lt;proxy-host&gt;:8443"]</code> once in <code>/etc/docker/daemon.json</code> and reload Docker.
             </div>
           {/if}
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+{#if showMigrationTokenModal}
+  <div role="dialog" aria-modal="true" aria-label="Migration Token" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+    <div class="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold text-white">Create Migration Token</h2>
+          <p class="text-xs text-slate-400">
+            Generate a single-use enrollment token to migrate an existing Agent from another Hub onto this Hub.
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick={() => (showMigrationTokenModal = false)}
+          aria-label="Close modal"
+          class="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800"
+        >
+          <Icon name="x" size={16} />
+        </button>
+      </div>
+
+      <div class="flex items-end gap-2 text-xs">
+        <div class="flex-1 space-y-1">
+          <label for="mig-agent-name" class="block text-[11px] font-medium text-slate-400">
+            Agent Name (optional)
+          </label>
+          <input
+            id="mig-agent-name"
+            bind:value={migrationTokenName}
+            placeholder="e.g. migrated-node"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+          />
+        </div>
+        <button
+          type="button"
+          onclick={generateMigrationToken}
+          disabled={generatingMigrationToken}
+          class="rounded-lg bg-violet-500 hover:bg-violet-400 disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-slate-950"
+        >
+          {generatingMigrationToken ? 'Generating...' : 'Regenerate'}
+        </button>
+      </div>
+
+      {#if migrationToken}
+        <div class="space-y-2 rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs">
+          <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span>Valid until: {migrationTokenExpiry}</span>
+            <button
+              type="button"
+              onclick={copyMigrationToken}
+              class="rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-slate-200"
+            >
+              {copiedMigrationToken ? 'Copied!' : 'Copy Token'}
+            </button>
+          </div>
+          <div class="rounded-lg bg-slate-900 px-3 py-2 font-mono text-xs text-emerald-300 break-all select-all">
+            {migrationToken}
+          </div>
         </div>
       {/if}
     </div>

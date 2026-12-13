@@ -139,7 +139,9 @@ Every request carries `id`; the reply sets `correlation_id = request.id`. Errors
 | `volume.files.list` / `volume.file.read` / `volume.file.write` / `volume.file.mkdir` / `volume.file.delete` | Hub → Agent | Browse, read, edit, create directories, and delete files inside a volume |
 | `volume.file.download.*` / `volume.file.upload.*` | Hub → Agent | Chunked file/folder (`.tar.gz`) download and multipart upload into a volume |
 | `agent.self_update` | Hub → Agent | Trigger Agent/Proxy self-update (Variant A one-shot helper or signed binary update) |
-| `agent.reconfigure_upstream` | Hub → Agent/Proxy | Reconfigure upstream Hub or Proxy WebSocket URL (`target_url`, optional `token`, `fallback_timeout_sec` defaulting to `120`). If the new target is unreachable within the timeout, the Agent/Proxy automatically rolls back to the previous upstream URL and reports `upstream_fallback_error` on reconnect |
+| `agent.reconfigure_upstream` | Hub → Agent/Proxy | Reconfigure upstream Hub or Proxy WebSocket URL (`target_url`, optional `token`, `fallback_timeout_sec` defaulting to `120`, `remove_from_old_hub`, `stacks`). When `remove_from_old_hub` is true, the Agent/Proxy probes the target Hub while keeping the old Hub connection open, imports `stacks`, notifies the old Hub via `agent.upstream_switched`, and switches over; otherwise it switches directly and rolls back after timeout if unreachable |
+| `agent.import_stacks` | Agent → Hub | Import managed Compose stacks (`stacks[]` with `name`, `compose_yaml`, `env_plaintext`, `state`) onto a new Hub during Hub-to-Hub migration |
+| `agent.upstream_switched` | Agent/Proxy → Hub | Notify the old Hub that the Agent/Proxy has successfully registered on the target Hub (`target_url`, `remove_from_old_hub`) so the old Hub can deregister it |
 
 ### 3.3 Streaming (`stream_id` Multiplexing)
 | Type | Direction | Description |

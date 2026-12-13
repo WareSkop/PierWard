@@ -145,3 +145,85 @@ func TestHubUpstreamReconfigureAndErrorDismiss(t *testing.T) {
 		t.Fatalf("expected upstream_error to be dismissed, got %+v", agAfter.Capabilities)
 	}
 }
+
+func TestHubImportStacksAndMigrationDelete(t *testing.T) {
+	store, err := OpenStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenStore failed: %v", err)
+	}
+	defer store.Close()
+
+	mgr := NewAgentManager(store)
+	ui := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
+	_ = NewServer(ServerConfig{}, store, mgr, ui)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hubSide, agentSide := protocol.NewPipePair(16)
+	defer hubSide.Close()
+	defer agentSide.Close()
+
+	go func() {
+		_ = mgr.AttachTransport(ctx, "ag-mig-1", "ag-mig-1", "", hubSide)
+	}()
+
+	agentDisp := protocol.NewDispatcher("ag-mig-1", agentSide)
+	go func() { _ = agentDisp.Run(ctx) }()
+
+	var welcome protocol.AgentWelcomePayload
+	if err := agentDisp.CallRPC(ctx, "hub", protocol.TypeAgentHello, protocol.AgentHelloPayload{
+		AgentName: "ag-mig-1",
+		HubURL:    "ws://old-hub:8090/api/v1/agent/ws",
+		OS:        "linux",
+		Arch:      "amd64",
+		Runtime:   "docker",
+	}, &welcome); err != nil {
+		t.Fatalf("agent.hello failed: %v", err)
+	}
+
+	var impRes protocol.AgentImportStacksResult
+	if err := agentDisp.CallRPC(ctx, "hub", protocol.TypeAgentImportStacks, protocol.AgentImportStacksPayload{
+		Stacks: []protocol.MigratedStackPayload{
+			{
+				Name:         "web-app",
+				ComposeYAML:  "services:\n  web:\n    image: nginx:alpine\n",
+				EnvPlaintext: "FOO=bar\n",
+				State:        "running",
+			},
+		},
+	}, &impRes); err != nil {
+		t.Fatalf("agent.import_stacks failed: %v", err)
+	}
+	if len(impRes.Imported) != 1 || impRes.Imported[0] != "web-app" {
+		t.Fatalf("unexpected import result: %+v", impRes)
+	}
+
+	stacks, err := store.ListStacks(ctx)
+	if err != nil {
+		t.Fatalf("ListStacks failed: %v", err)
+	}
+	if len(stacks) != 1 || stacks[0].Name != "web-app" || stacks[0].AgentID != "ag-mig-1" || stacks[0].State != "running" {
+		t.Fatalf("unexpected imported stacks: %+v", stacks)
+	}
+
+	// Simulate agent notifying old Hub that it switched away.
+	var swOut map[string]any
+	if err := agentDisp.CallRPC(ctx, "hub", protocol.TypeAgentUpstreamSwitched, protocol.AgentUpstreamSwitchedPayload{
+		TargetURL:        "ws://new-hub:8090/api/v1/agent/ws",
+		RemoveFromOldHub: true,
+	}, &swOut); err != nil {
+		t.Fatalf("agent.upstream_switched failed: %v", err)
+	}
+	if swOut["removed"] != true {
+		t.Fatalf("expected removed=true, got %+v", swOut)
+	}
+
+	if _, err := store.GetAgent(ctx, "ag-mig-1"); err == nil {
+		t.Fatal("expected ag-mig-1 to be deleted after migration")
+	}
+	stacksAfter, _ := store.ListStacks(ctx)
+	if len(stacksAfter) != 0 {
+		t.Fatalf("expected migrated stack web-app to be deleted from old Hub, got %+v", stacksAfter)
+	}
+}

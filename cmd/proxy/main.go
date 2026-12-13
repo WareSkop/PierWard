@@ -98,7 +98,9 @@ func main() {
 		finalHubURL = st.HubURL
 	}
 	finalProxyID := strings.TrimSpace(*proxyID)
-	if finalProxyID == "" {
+	if st.HubURLConfigured && strings.TrimSpace(st.ProxyID) != "" {
+		finalProxyID = strings.TrimSpace(st.ProxyID)
+	} else if finalProxyID == "" {
 		finalProxyID = st.ProxyID
 	}
 	finalProxyName := strings.TrimSpace(*proxyName)

@@ -26,6 +26,7 @@ export interface ReconfigureUpstreamRequest {
   token?: string;
   use_tls?: boolean;
   fallback_timeout_sec?: number;
+  remove_from_old_hub?: boolean;
 }
 
 export interface ReconfigureUpstreamResponse {
