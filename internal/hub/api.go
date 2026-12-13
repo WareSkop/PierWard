@@ -165,6 +165,9 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 			CheckOrigin: func(_ *http.Request) bool { return true },
 		},
 	}
+	if store != nil {
+		_ = store.ResetAllAgentsOffline(context.Background())
+	}
 	if agents != nil {
 		agents.SetTelemetryHandlers(s.handleIncomingLogsBatch, s.handleIncomingMetricsBatch)
 		agents.SetStackImportHandler(s.handleImportMigratedStacks)
@@ -509,6 +512,10 @@ func (s *Server) authenticateAgentCredential(ctx context.Context, headerID, rawT
 	if gErr == nil && existing.TokenHash == tokenHash {
 		return headerID, existing.Name, "", nil
 	}
+	// Fallback for agents migrated prior to v0.7.2 that kept sending their old headerID alongside the new Hub token.
+	if byTok, tErr := s.store.GetAgentByTokenHash(ctx, tokenHash); tErr == nil && byTok.ID != "" {
+		return byTok.ID, byTok.Name, "", nil
+	}
 
 	enrolledID, enrolledName, eErr := s.store.ConsumeEnrollmentToken(ctx, tokenHash)
 	if eErr != nil {
@@ -617,6 +624,15 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
 		return
+	}
+	if s.agents != nil {
+		for i := range agents {
+			if _, ok := s.agents.GetConnected(agents[i].ID); ok {
+				agents[i].Status = "online"
+			} else {
+				agents[i].Status = "offline"
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
 }
@@ -785,10 +801,15 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ports []runtime.HostPortBinding
-	if _, ok := s.agents.GetConnected(id); ok {
-		callCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		_ = s.agents.CallAgent(callCtx, id, protocol.TypeHostPorts, nil, &ports)
+	if s.agents != nil {
+		if _, ok := s.agents.GetConnected(id); ok {
+			ag.Status = "online"
+			callCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			_ = s.agents.CallAgent(callCtx, id, protocol.TypeHostPorts, nil, &ports)
+		} else {
+			ag.Status = "offline"
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"agent": ag, "ports": ports})
 }

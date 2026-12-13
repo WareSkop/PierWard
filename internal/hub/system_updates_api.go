@@ -1012,7 +1012,7 @@ func (s *Server) runDownstreamComponentStep(ctx context.Context, job *SystemUpda
 	}
 	if _, online := s.agents.GetConnected(step.ID); !online {
 		step.Status = "failed"
-		step.Message = "Komponente ist derzeit offline"
+		step.Message = "Component is currently offline"
 		step.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		_, _ = s.store.UpdateSystemUpdateJob(ctx, *job)
 		s.agents.Broadcast("system.updates.job", *job)

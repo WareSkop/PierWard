@@ -227,3 +227,48 @@ func TestHubImportStacksAndMigrationDelete(t *testing.T) {
 		t.Fatalf("expected migrated stack web-app to be deleted from old Hub, got %+v", stacksAfter)
 	}
 }
+
+func TestHubTokenFallbackAndOfflineReconciliation(t *testing.T) {
+	store, err := OpenStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenStore failed: %v", err)
+	}
+	defer store.Close()
+
+	// Seed an agent marked online in DB from a previous Hub run.
+	if err := store.UpsertAgent(context.Background(), AgentRecord{
+		ID:          "agent-new-id",
+		Name:        "remote-node",
+		Status:      "online",
+		RuntimeType: "docker",
+		TokenHash:   HashToken("persistent-tok-123"),
+		LastSeenAt:  time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("UpsertAgent failed: %v", err)
+	}
+
+	mgr := NewAgentManager(store)
+	ui := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
+	s := NewServer(ServerConfig{}, store, mgr, ui)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	// NewServer should have reset stale online status to offline.
+	ag, err := store.GetAgent(context.Background(), "agent-new-id")
+	if err != nil {
+		t.Fatalf("GetAgent failed: %v", err)
+	}
+	if ag.Status != "offline" {
+		t.Fatalf("expected stale online agent to be reset to offline on startup, got %q", ag.Status)
+	}
+
+	// Token-hash fallback should resolve old headerID to agent-new-id.
+	authSrv := &Server{store: store, agents: mgr}
+	resolvedID, resolvedName, issuedTok, err := authSrv.authenticateAgentCredential(context.Background(), "agent-old-id", "persistent-tok-123", "")
+	if err != nil {
+		t.Fatalf("authenticateAgentCredential fallback failed: %v", err)
+	}
+	if resolvedID != "agent-new-id" || resolvedName != "remote-node" || issuedTok != "" {
+		t.Fatalf("unexpected fallback result: id=%q name=%q tok=%q", resolvedID, resolvedName, issuedTok)
+	}
+}

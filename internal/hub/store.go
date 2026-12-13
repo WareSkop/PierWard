@@ -308,6 +308,33 @@ func (s *Store) GetAgent(ctx context.Context, id string) (AgentRecord, error) {
 	return a, nil
 }
 
+func (s *Store) GetAgentByTokenHash(ctx context.Context, tokenHash string) (AgentRecord, error) {
+	var a AgentRecord
+	if strings.TrimSpace(tokenHash) == "" {
+		return a, ErrNotFound
+	}
+	var rootlessInt int
+	var capsStr string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, name, description, hostname, ip_address, status, os, arch, runtime_type, rootless, proxy_agent_id, token_hash, last_seen_at, capabilities_json
+		 FROM agents WHERE token_hash = ?`, tokenHash).
+		Scan(&a.ID, &a.Name, &a.Description, &a.Hostname, &a.IPAddress, &a.Status, &a.OS, &a.Arch, &a.RuntimeType, &rootlessInt, &a.ProxyAgentID, &a.TokenHash, &a.LastSeenAt, &capsStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, ErrNotFound
+	}
+	if err != nil {
+		return a, err
+	}
+	a.Rootless = rootlessInt != 0
+	_ = json.Unmarshal([]byte(capsStr), &a.Capabilities)
+	return a, nil
+}
+
+func (s *Store) ResetAllAgentsOffline(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE agents SET status = 'offline' WHERE status != 'offline'`)
+	return err
+}
+
 func (s *Store) ListAgents(ctx context.Context) ([]AgentRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, name, description, hostname, ip_address, status, os, arch, runtime_type, rootless, proxy_agent_id, last_seen_at, capabilities_json
