@@ -53,11 +53,20 @@
   function defaultProxyUrlFor(proxyId: string): string {
     const px = proxies.find((p) => p.id === proxyId);
     if (!px) return '';
-    const ip = (px.ip_address || px.hostname || '').trim();
-    if (!ip) return '';
     const listenAddr = String(px.capabilities?.listen_addr || ':8443').trim();
     const portMatch = listenAddr.match(/:(\d+)$/);
     const pPort = portMatch ? portMatch[1] : '8443';
+    let ip = '';
+    if (listenAddr && !listenAddr.startsWith(':')) {
+      const hostPart = listenAddr.replace(/:(\d+)$/, '').replace(/^\[|\]$/g, '').trim();
+      if (hostPart && hostPart !== '0.0.0.0' && hostPart !== '::' && !isLoopbackHost(hostPart)) {
+        ip = hostPart;
+      }
+    }
+    if (!ip) {
+      ip = (px.ip_address || px.hostname || '').trim();
+    }
+    if (!ip) return '';
     const scheme = px.capabilities?.tls_enabled ? 'wss' : 'ws';
     return `${scheme}://${ip}:${pPort}/api/v1/agent/ws`;
   }

@@ -34,6 +34,8 @@ This document defines the HTTP and WebSocket interfaces between the embedded Sve
 | Method | Path | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/v1/health` | Liveness/readiness (no auth; returns version & `setup_required`) |
+| `GET` | `/api/v1/install/proxy.sh` | Interactive Linux Proxy-Agent installer & upgrader bash script (dual-NIC agent interface selection, optional TLS, systemd setup, direct Hub binary download) |
+| `GET` | `/api/v1/install/proxy-binary` | Download & disk-cache the platform-matched `pierward-proxy-linux-<arch>` binary (`?arch=amd64\|arm64`) for Linux proxy installation & upgrades |
 | `POST` | `/api/v1/auth/setup` | Initial admin account creation (only when `users` table is empty) |
 | `POST` | `/api/v1/auth/login` | Login with username & password; sets session cookie |
 | `POST` | `/api/v1/auth/logout` | Invalidates session |

@@ -696,6 +696,7 @@ export const api = {
       compose_yaml?: string;
       binary_command?: string;
       proxy_command?: string;
+      proxy_install_command?: string;
     }>('/api/v1/agents/enroll-token', { method: 'POST', body: JSON.stringify({ agent_name, proxy_url, platform }) }),
   selfUpdateAgent: (agentId: string, payload: { target_version?: string; image_ref?: string } = {}) =>
     req<{ result: { agent_id: string; deploy_mode: string; status: string; message?: string } }>(

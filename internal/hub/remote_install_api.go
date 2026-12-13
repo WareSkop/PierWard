@@ -311,21 +311,27 @@ func deriveProxyAgentWSURL(proxy AgentRecord, overrideURL string) (string, error
 	if strings.TrimSpace(overrideURL) != "" {
 		return protocol.NormalizeUpstreamWSURL(overrideURL, "agent", "ws", "8443")
 	}
-	host := strings.TrimSpace(proxy.IPAddress)
-	if host == "" {
-		host = strings.TrimSpace(proxy.Hostname)
-	}
-	if host == "" {
-		return "", errors.New("proxy has no known IP address or hostname; please enter the Proxy URL manually")
-	}
 	port := "8443"
+	host := ""
 	if la, ok := proxy.Capabilities["listen_addr"].(string); ok {
 		la = strings.TrimSpace(la)
+		if explicitIP := extractExplicitListenIP(la); explicitIP != "" {
+			host = explicitIP
+		}
 		if _, p, err := net.SplitHostPort(la); err == nil && p != "" {
 			port = p
 		} else if strings.HasPrefix(la, ":") && len(la) > 1 {
 			port = la[1:]
 		}
+	}
+	if host == "" {
+		host = strings.TrimSpace(proxy.IPAddress)
+	}
+	if host == "" {
+		host = strings.TrimSpace(proxy.Hostname)
+	}
+	if host == "" {
+		return "", errors.New("proxy has no known IP address or hostname; please enter the Proxy URL manually")
 	}
 	scheme := "ws"
 	if tlsOn, ok := proxy.Capabilities["tls_enabled"].(bool); ok && tlsOn {

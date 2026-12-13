@@ -189,6 +189,8 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	mux := http.NewServeMux()
 	// Public / Health / Auth
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/install/proxy.sh", s.handleInstallProxyScript)
+	mux.HandleFunc("GET /api/v1/install/proxy-binary", s.handleDownloadProxyBinary)
 	mux.HandleFunc("POST /api/v1/auth/setup", s.handleAuthSetup)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleAuthLogout)
@@ -779,19 +781,25 @@ volumes:
 	binaryCmd := fmt.Sprintf(`pierward-agent --hub-url %s --agent-id %s --agent-name %q --token %s`, hubWS, agentID, agentName, rawTok)
 	proxyWS := strings.TrimSuffix(hubWS, "/api/v1/agent/ws") + "/api/v1/proxy/ws"
 	proxyCmd := fmt.Sprintf(`pierward-proxy --hub-url %s --proxy-id %s --proxy-name %q --token %s --listen :8443`, proxyWS, agentID, agentName, rawTok)
+	hubHTTPBase := hubHTTPBaseFromRequest(s.cfg.PublicHubURL, r)
+	proxyInstallCmd := fmt.Sprintf(
+		`curl -fsSL %s | sudo PIERWARD_HUB_URL=%q PIERWARD_PROXY_ID=%q PIERWARD_PROXY_NAME=%q PIERWARD_TOKEN=%q bash`,
+		hubHTTPBase+"/api/v1/install/proxy.sh", proxyWS, agentID, agentName, rawTok,
+	)
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"agent_id":             agentID,
-		"agent_name":           agentName,
-		"platform":             platform,
-		"token":                rawTok,
-		"expires_at":           expires.Format(time.RFC3339),
-		"command":              dockerCmd,
-		"docker_command":       dockerCmd,
-		"proxy_docker_command": proxyDockerCmd,
-		"compose_yaml":         composeYAML,
-		"binary_command":       binaryCmd,
-		"proxy_command":        proxyCmd,
+		"agent_id":              agentID,
+		"agent_name":            agentName,
+		"platform":              platform,
+		"token":                 rawTok,
+		"expires_at":            expires.Format(time.RFC3339),
+		"command":               dockerCmd,
+		"docker_command":        dockerCmd,
+		"proxy_docker_command":  proxyDockerCmd,
+		"compose_yaml":          composeYAML,
+		"binary_command":        binaryCmd,
+		"proxy_command":         proxyCmd,
+		"proxy_install_command": proxyInstallCmd,
 	})
 }
 

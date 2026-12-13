@@ -155,7 +155,7 @@
       enrollViaProxy = res.proxy_docker_command || '';
       enrollCompose = res.compose_yaml || '';
       enrollBinary = res.binary_command || res.command;
-      enrollProxy = res.proxy_command || '';
+      enrollProxy = res.proxy_install_command || res.proxy_command || '';
       enrollRawToken = res.token || '';
       enrollExpiry = res.expires_at;
       newAgentName = '';

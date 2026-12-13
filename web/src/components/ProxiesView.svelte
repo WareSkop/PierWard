@@ -29,12 +29,18 @@
   let generatingMigrationToken = $state(false);
 
   let newProxyName = $state('');
+  let enrollTab = $state<'linux_script' | 'manual_cli'>('linux_script');
+  let enrollInstallCommand = $state('');
   let enrollCommand = $state('');
   let enrollRawToken = $state('');
   let enrollExpiry = $state('');
   let copied = $state(false);
   let copiedToken = $state(false);
   let error = $state('');
+
+  let activeEnrollText = $derived(
+    enrollTab === 'linux_script' ? enrollInstallCommand || enrollCommand : enrollCommand,
+  );
 
   let search = $state('');
   let statusFilter = $state<'all' | 'online' | 'offline'>('all');
@@ -139,9 +145,11 @@
     copiedToken = false;
     try {
       const res = await api.createEnrollToken(newProxyName.trim() || 'proxy-relay', '', '');
+      enrollInstallCommand = res.proxy_install_command || '';
       enrollCommand = res.proxy_command || '';
       enrollRawToken = res.token || '';
       enrollExpiry = res.expires_at;
+      enrollTab = 'linux_script';
       newProxyName = '';
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to generate proxy token';
@@ -177,9 +185,9 @@
   }
 
   async function copyCommand() {
-    if (!enrollCommand) return;
+    if (!activeEnrollText) return;
     try {
-      await navigator.clipboard.writeText(enrollCommand);
+      await navigator.clipboard.writeText(activeEnrollText);
       copied = true;
       setTimeout(() => {
         copied = false;
@@ -383,18 +391,51 @@
         </button>
       </div>
 
-      {#if enrollCommand}
-        <div class="space-y-2 rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-slate-400">Valid until: {enrollExpiry}</span>
-            <button
-              type="button"
-              onclick={copyCommand}
-              class="rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-[11px] text-slate-200"
-            >
-              {copied ? 'Copied!' : 'Copy Command'}
-            </button>
+      {#if enrollCommand || enrollInstallCommand}
+        <div class="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onclick={() => {
+                  enrollTab = 'linux_script';
+                  copied = false;
+                }}
+                class="rounded-md px-2.5 py-1 transition {enrollTab === 'linux_script'
+                  ? 'bg-sky-500 text-slate-950 font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'}"
+              >
+                Linux Installer (curl)
+              </button>
+              <button
+                type="button"
+                onclick={() => {
+                  enrollTab = 'manual_cli';
+                  copied = false;
+                }}
+                class="rounded-md px-2.5 py-1 transition {enrollTab === 'manual_cli'
+                  ? 'bg-sky-500 text-slate-950 font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'}"
+              >
+                Manual Binary CLI
+              </button>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="text-[11px] text-slate-400">Valid until: {enrollExpiry}</span>
+              <button
+                type="button"
+                onclick={copyCommand}
+                class="rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-[11px] text-slate-200"
+              >
+                {copied ? 'Copied!' : 'Copy Command'}
+              </button>
+            </div>
           </div>
+          {#if enrollTab === 'linux_script'}
+            <p class="text-[11px] text-slate-400">
+              Interactive Linux wizard: downloads <code class="font-mono">pierward-proxy</code> directly from this Hub, lets you select the agent-facing network interface (for dual-NIC hosts), configures systemd, and supports in-place upgrades.
+            </p>
+          {/if}
           {#if enrollRawToken}
             <div class="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs">
               <code class="font-mono text-emerald-300 truncate select-all">{enrollRawToken}</code>
@@ -415,7 +456,7 @@
               </button>
             </div>
           {/if}
-          <pre class="overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-[11px] text-sky-300">{enrollCommand}</pre>
+          <pre class="overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-[11px] text-sky-300 whitespace-pre-wrap break-all">{activeEnrollText}</pre>
         </div>
       {/if}
     </div>
