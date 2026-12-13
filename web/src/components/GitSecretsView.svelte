@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type GitCommit, type GitConfig, type KeyStatus } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
+  import { copyToClipboard } from '../lib/clipboard';
 
   interface Props {
     onRecovered: () => Promise<void> | void;
@@ -96,11 +97,15 @@
 
   async function copyPrivateKey() {
     if (!generatedPrivateKey) return;
-    await navigator.clipboard.writeText(generatedPrivateKey);
-    copiedKey = true;
-    setTimeout(() => {
-      copiedKey = false;
-    }, 2000);
+    try {
+      await copyToClipboard(generatedPrivateKey);
+      copiedKey = true;
+      setTimeout(() => {
+        copiedKey = false;
+      }, 2000);
+    } catch {
+      error = 'Failed to write to clipboard';
+    }
   }
 
   async function handleImportKey() {

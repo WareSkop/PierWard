@@ -6,6 +6,7 @@
     type SystemUpdatesStatus,
   } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
+  import { copyToClipboard } from '../lib/clipboard';
   import AgentDetailCard from './AgentDetailCard.svelte';
   import RemoteInstallModal from './RemoteInstallModal.svelte';
   import Icon from './Icon.svelte';
@@ -182,7 +183,7 @@
   async function copyMigrationToken() {
     if (!migrationToken) return;
     try {
-      await navigator.clipboard.writeText(migrationToken);
+      await copyToClipboard(migrationToken);
       copiedMigrationToken = true;
       setTimeout(() => {
         copiedMigrationToken = false;
@@ -195,7 +196,7 @@
   async function copyActiveSnippet() {
     if (!activeEnrollText) return;
     try {
-      await navigator.clipboard.writeText(activeEnrollText);
+      await copyToClipboard(activeEnrollText);
       copied = true;
       setTimeout(() => {
         copied = false;
@@ -517,7 +518,7 @@
                 type="button"
                 onclick={async () => {
                   try {
-                    await navigator.clipboard.writeText(enrollRawToken);
+                    await copyToClipboard(enrollRawToken);
                     copiedToken = true;
                     setTimeout(() => (copiedToken = false), 2000);
                   } catch {
