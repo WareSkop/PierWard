@@ -202,10 +202,10 @@
   }
 
   async function removeAgent() {
-    if (!confirm('Really remove this agent?')) return;
+    if (!confirm('Really remove this agent and its stack records from this Hub?')) return;
     error = '';
     try {
-      await api.deleteAgent(agent.id);
+      await api.deleteAgent(agent.id, true);
       await onDeleted?.(agent.id);
       await onChanged?.();
     } catch (err) {

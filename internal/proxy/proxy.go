@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -18,6 +20,7 @@ import (
 
 	"pierward/internal/logging"
 	"pierward/internal/protocol"
+	"pierward/internal/remoteinstall"
 	"pierward/internal/updater"
 	"pierward/internal/version"
 
@@ -94,6 +97,9 @@ type Proxy struct {
 	hubLocalIP       string
 	upstreamMu       sync.Mutex
 	proxyID          string
+	proxyName        string
+	proxyDescription string
+	preserveName     bool
 	hubURL           string
 	hubURLConfigured bool
 	token            string
@@ -131,6 +137,8 @@ func New(cfg Config) (*Proxy, error) {
 		cfg:              cfg,
 		logger:           logger,
 		proxyID:          strings.TrimSpace(cfg.ProxyID),
+		proxyName:        strings.TrimSpace(cfg.Name),
+		preserveName:     cfg.HubURLConfigured,
 		hubURL:           strings.TrimSpace(cfg.HubURL),
 		hubURLConfigured: cfg.HubURLConfigured,
 		token:            strings.TrimSpace(cfg.Token),
@@ -149,6 +157,27 @@ func (p *Proxy) currentProxyID() string {
 		return p.proxyID
 	}
 	return p.cfg.ProxyID
+}
+
+func (p *Proxy) currentProxyName() string {
+	p.upstreamMu.Lock()
+	defer p.upstreamMu.Unlock()
+	if p.proxyName != "" {
+		return p.proxyName
+	}
+	return p.cfg.Name
+}
+
+func (p *Proxy) currentProxyDescription() string {
+	p.upstreamMu.Lock()
+	defer p.upstreamMu.Unlock()
+	return p.proxyDescription
+}
+
+func (p *Proxy) shouldPreserveName() bool {
+	p.upstreamMu.Lock()
+	defer p.upstreamMu.Unlock()
+	return p.preserveName
 }
 
 func formatDialError(resp *http.Response, err error) string {
@@ -211,7 +240,7 @@ func (p *Proxy) persistState(hubURL string, configured bool, tok string) {
 	}
 	_ = SaveState(p.cfg.DataDir, State{
 		ProxyID:          p.currentProxyID(),
-		ProxyName:        p.cfg.Name,
+		ProxyName:        p.currentProxyName(),
 		HubURL:           hubURL,
 		HubURLConfigured: configured,
 		ProxyToken:       tok,
@@ -507,9 +536,11 @@ func (p *Proxy) RunWithHubTransport(ctx context.Context, hubTr protocol.Transpor
 
 	proxyID := p.currentProxyID()
 	regPayload := protocol.ProxyRegisterPayload{
-		ProxyID:    proxyID,
-		Name:       p.cfg.Name,
-		Version:    ProxyVersion,
+		ProxyID:           proxyID,
+		Name:              p.currentProxyName(),
+		Description:       p.currentProxyDescription(),
+		PreserveProxyName: p.shouldPreserveName(),
+		Version:           ProxyVersion,
 		Hostname:   strings.TrimSpace(hostname),
 		IPAddress:  localIP,
 		OS:         runtime.GOOS,
@@ -575,6 +606,16 @@ func (p *Proxy) RunWithHubTransport(ctx context.Context, hubTr protocol.Transpor
 				reqEnv := env
 				logging.SafeGo(p.logger, "proxy-reconfigure-upstream", func() {
 					p.handleReconfigureUpstream(ctx, reqEnv)
+				})
+			case protocol.TypeAgentUpdateMetadata:
+				reqEnv := env
+				logging.SafeGo(p.logger, "proxy-update-metadata", func() {
+					p.handleUpdateMetadata(ctx, reqEnv)
+				})
+			case protocol.TypeProxyRemoteInstallAgent:
+				reqEnv := env
+				logging.SafeGo(p.logger, "proxy-remote-install-agent", func() {
+					p.handleRemoteInstallAgent(ctx, reqEnv)
 				})
 			}
 			continue
@@ -1041,6 +1082,16 @@ func (p *Proxy) handleReconfigureUpstream(ctx context.Context, req protocol.Enve
 		if timeoutSec > 600 {
 			timeoutSec = 600
 		}
+		p.upstreamMu.Lock()
+		if name := strings.TrimSpace(payload.AgentName); name != "" {
+			p.proxyName = name
+			p.preserveName = true
+		}
+		if payload.AgentDescription != "" {
+			p.proxyDescription = strings.TrimSpace(payload.AgentDescription)
+		}
+		p.upstreamMu.Unlock()
+
 		prevURL := p.currentHubURL()
 		prevTok := p.currentToken()
 		nextTok := strings.TrimSpace(payload.Token)
@@ -1170,9 +1221,11 @@ func (p *Proxy) runMigrationProbe(ctx context.Context, targetURL, targetToken st
 		curID := p.currentProxyID()
 
 		regEnv, rErr := protocol.NewEnvelope(curID, "hub", protocol.TypeProxyRegister, protocol.ProxyRegisterPayload{
-			ProxyID:    curID,
-			Name:       p.cfg.Name,
-			Version:    ProxyVersion,
+			ProxyID:           curID,
+			Name:              p.currentProxyName(),
+			Description:       p.currentProxyDescription(),
+			PreserveProxyName: true,
+			Version:           ProxyVersion,
 			Hostname:   strings.TrimSpace(hostname),
 			IPAddress:  localIP,
 			OS:         runtime.GOOS,
@@ -1260,5 +1313,219 @@ func (p *Proxy) runMigrationProbe(ctx context.Context, targetURL, targetToken st
 		FailedAt:  time.Now().UTC().Format(time.RFC3339),
 	}); err == nil {
 		_ = p.sendToHub(ctx, env)
+	}
+}
+
+func (p *Proxy) handleUpdateMetadata(ctx context.Context, req protocol.Envelope) {
+	var payload protocol.AgentUpdateMetadataPayload
+	var rpcRes protocol.RPCResult
+	if err := protocol.DecodePayload(req, &payload); err != nil {
+		rpcRes = protocol.RPCResult{
+			Success: false,
+			Error:   &protocol.ErrorInfo{Code: "INVALID_PAYLOAD", Message: err.Error()},
+		}
+	} else {
+		p.upstreamMu.Lock()
+		if name := strings.TrimSpace(payload.Name); name != "" {
+			p.proxyName = name
+			p.preserveName = true
+		}
+		p.proxyDescription = strings.TrimSpace(payload.Description)
+		curURL := p.hubURL
+		configured := p.hubURLConfigured
+		curTok := p.token
+		p.upstreamMu.Unlock()
+		p.persistState(curURL, configured, curTok)
+		raw, _ := json.Marshal(map[string]any{"ok": true})
+		rpcRes = protocol.RPCResult{Success: true, Data: raw}
+	}
+	if reply, rErr := protocol.NewReply(req, p.currentProxyID(), protocol.ResultType(req.Type), rpcRes); rErr == nil {
+		_ = p.sendToHub(ctx, reply)
+	}
+}
+
+func (p *Proxy) fetchHubHTTPStream(ctx context.Context, path, rawQuery string) (io.ReadCloser, error) {
+	if !p.hasHubConnection() {
+		return nil, errors.New("upstream hub connection unavailable")
+	}
+	streamID := uuid.NewString()
+	slot := p.registerHTTPStream(streamID)
+
+	reqEnv, err := protocol.NewEnvelope(p.currentProxyID(), "hub", protocol.TypeProxyHTTPRequest, protocol.ProxyHTTPRequestPayload{
+		Method:        http.MethodGet,
+		Path:          path,
+		RawQuery:      rawQuery,
+		Authorization: "Bearer " + p.currentToken(),
+		AgentID:       p.currentProxyID(),
+	})
+	if err != nil {
+		p.unregisterHTTPStream(streamID)
+		return nil, err
+	}
+	reqEnv.StreamID = streamID
+	if err := p.sendToHub(ctx, reqEnv); err != nil {
+		p.unregisterHTTPStream(streamID)
+		return nil, fmt.Errorf("request %s from hub: %w", path, err)
+	}
+
+	// Wait for HTTP head first so non-200 errors fail fast before starting remote docker load.
+	var head protocol.ProxyHTTPHeadPayload
+	headReceived := false
+	pr, pw := io.Pipe()
+
+	for !headReceived {
+		select {
+		case <-ctx.Done():
+			p.unregisterHTTPStream(streamID)
+			_ = pr.Close()
+			return nil, ctx.Err()
+		case <-slot.closed:
+			p.unregisterHTTPStream(streamID)
+			_ = pr.Close()
+			return nil, errors.New("upstream hub tunnel closed before response head")
+		case env := <-slot.ch:
+			switch env.Type {
+			case protocol.TypeProxyHTTPHead:
+				if dErr := protocol.DecodePayload(env, &head); dErr != nil {
+					p.unregisterHTTPStream(streamID)
+					_ = pr.Close()
+					return nil, errors.New("invalid tunneled HTTP head from hub")
+				}
+				headReceived = true
+				if head.StatusCode >= 400 {
+					p.unregisterHTTPStream(streamID)
+					_ = pr.Close()
+					return nil, fmt.Errorf("hub returned HTTP %d for %s", head.StatusCode, path)
+				}
+			case protocol.TypeProxyHTTPEnd:
+				var end protocol.ProxyHTTPEndPayload
+				_ = protocol.DecodePayload(env, &end)
+				p.unregisterHTTPStream(streamID)
+				_ = pr.Close()
+				if end.Error != "" {
+					return nil, errors.New(end.Error)
+				}
+				return nil, errors.New("hub ended stream without sending response body")
+			}
+		}
+	}
+
+	logging.SafeGo(p.logger, "proxy-hub-http-stream-"+streamID, func() {
+		endedCleanly := false
+		defer func() {
+			p.unregisterHTTPStream(streamID)
+			if !endedCleanly && p.hasHubConnection() {
+				if abEnv, aErr := protocol.NewEnvelope(p.currentProxyID(), "hub", protocol.TypeProxyHTTPAbort, protocol.ProxyHTTPAbortPayload{
+					Reason: "proxy consumer closed",
+				}); aErr == nil {
+					abEnv.StreamID = streamID
+					_ = p.sendToHub(context.Background(), abEnv)
+				}
+			}
+		}()
+		for {
+			select {
+			case <-ctx.Done():
+				_ = pw.CloseWithError(ctx.Err())
+				return
+			case <-slot.closed:
+				_ = pw.CloseWithError(errors.New("hub tunnel closed mid-stream"))
+				return
+			case env := <-slot.ch:
+				switch env.Type {
+				case protocol.TypeProxyHTTPChunk:
+					var chunk protocol.ProxyHTTPChunkPayload
+					if dErr := protocol.DecodePayload(env, &chunk); dErr != nil {
+						_ = pw.CloseWithError(dErr)
+						return
+					}
+					if len(chunk.Data) > 0 {
+						if _, wErr := pw.Write(chunk.Data); wErr != nil {
+							return
+						}
+					}
+				case protocol.TypeProxyHTTPEnd:
+					var end protocol.ProxyHTTPEndPayload
+					_ = protocol.DecodePayload(env, &end)
+					endedCleanly = true
+					if end.Error != "" {
+						_ = pw.CloseWithError(errors.New(end.Error))
+					} else {
+						_ = pw.Close()
+					}
+					return
+				}
+			}
+		}
+	})
+
+	return pr, nil
+}
+
+func (p *Proxy) handleRemoteInstallAgent(ctx context.Context, req protocol.Envelope) {
+	var payload protocol.ProxyRemoteInstallPayload
+	var rpcRes protocol.RPCResult
+
+	if err := protocol.DecodePayload(req, &payload); err != nil {
+		rpcRes = protocol.RPCResult{
+			Success: false,
+			Error:   &protocol.ErrorInfo{Code: "INVALID_PAYLOAD", Message: err.Error()},
+		}
+	} else {
+		tarPath := strings.TrimSpace(payload.ImageTarPath)
+		if tarPath == "" {
+			tarPath = "/api/v1/system/agent-image-tar"
+		}
+		res, err := remoteinstall.InstallOverSSH(ctx, remoteinstall.Request{
+			Host:                 payload.Host,
+			Port:                 payload.Port,
+			Username:             payload.Username,
+			AuthMethod:           payload.AuthMethod,
+			Password:             payload.Password,
+			PrivateKey:           payload.PrivateKey,
+			PrivateKeyPassphrase: payload.PrivateKeyPassphrase,
+			UseSudo:              payload.UseSudo,
+			AgentID:              payload.AgentID,
+			AgentName:            payload.AgentName,
+			StacksDir:            payload.StacksDir,
+			ReplaceExisting:      payload.ReplaceExisting,
+			HubURL:               payload.HubURL,
+			EnrollToken:          payload.EnrollToken,
+			ImageRef:             payload.ImageRef,
+		}, func(tCtx context.Context, osName, arch string) (io.ReadCloser, error) {
+			q := url.Values{}
+			q.Set("os", osName)
+			q.Set("arch", arch)
+			return p.fetchHubHTTPStream(tCtx, tarPath, q.Encode())
+		})
+		if err != nil {
+			rpcRes = protocol.RPCResult{
+				Success: false,
+				Error:   &protocol.ErrorInfo{Code: "REMOTE_INSTALL_FAILED", Message: err.Error()},
+			}
+		} else {
+			out := protocol.ProxyRemoteInstallResult{
+				AgentID:       res.AgentID,
+				AgentName:     res.AgentName,
+				TargetHost:    res.TargetHost,
+				Arch:          res.Arch,
+				DockerVersion: res.DockerVersion,
+				ContainerID:   res.ContainerID,
+				Steps:         res.Steps,
+			}
+			raw, mErr := json.Marshal(out)
+			if mErr != nil {
+				rpcRes = protocol.RPCResult{
+					Success: false,
+					Error:   &protocol.ErrorInfo{Code: "MARSHAL_ERROR", Message: mErr.Error()},
+				}
+			} else {
+				rpcRes = protocol.RPCResult{Success: true, Data: raw}
+			}
+		}
+	}
+
+	if reply, rErr := protocol.NewReply(req, p.currentProxyID(), protocol.ResultType(req.Type), rpcRes); rErr == nil {
+		_ = p.sendToHub(ctx, reply)
 	}
 }

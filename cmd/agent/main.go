@@ -126,7 +126,9 @@ func main() {
 		finalAgentID = st.AgentID
 	}
 	finalAgentName := strings.TrimSpace(*agentName)
-	if finalAgentName == "" {
+	if st.HubURLConfigured && strings.TrimSpace(st.AgentName) != "" {
+		finalAgentName = strings.TrimSpace(st.AgentName)
+	} else if finalAgentName == "" {
 		finalAgentName = st.AgentName
 	}
 
@@ -172,13 +174,14 @@ func main() {
 	defer stop()
 
 	ag := agent.New(agent.Config{
-		AgentID:           finalAgentID,
-		AgentName:         finalAgentName,
-		DeployMode:        deployMode,
-		ContainerID:       containerID,
-		HubURL:            finalHubURL,
-		HubURLConfigured:  st.HubURLConfigured,
-		Token:             finalToken,
+		AgentID:          finalAgentID,
+		AgentName:        finalAgentName,
+		AgentDescription: st.AgentDescription,
+		DeployMode:       deployMode,
+		ContainerID:      containerID,
+		HubURL:           finalHubURL,
+		HubURLConfigured: st.HubURLConfigured,
+		Token:            finalToken,
 		StacksDir:         sDir,
 		DataDir:           dDir,
 		Adapter:           rAdapter,

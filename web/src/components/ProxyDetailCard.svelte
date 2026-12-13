@@ -10,6 +10,7 @@
     onChanged?: () => void | Promise<void>;
     onDeleted?: (proxyId: string) => void | Promise<void>;
     onSystemUpdateTriggered?: () => void | Promise<void>;
+    onRemoteInstall?: (proxyId: string) => void;
   }
 
   let {
@@ -20,6 +21,7 @@
     onChanged,
     onDeleted,
     onSystemUpdateTriggered,
+    onRemoteInstall,
   }: Props = $props();
 
   let editing = $state(false);
@@ -171,7 +173,7 @@
     if (!confirm('Really remove this proxy?')) return;
     error = '';
     try {
-      await api.deleteAgent(proxy.id);
+      await api.deleteAgent(proxy.id, true);
       await onDeleted?.(proxy.id);
       await onChanged?.();
     } catch (err) {
@@ -388,6 +390,15 @@
       {editing ? 'Close Edit' : 'Edit'}
     </button>
     {#if proxy.status === 'online'}
+      {#if onRemoteInstall}
+        <button
+          type="button"
+          onclick={() => onRemoteInstall(proxy.id)}
+          class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 px-3 py-1.5 text-xs text-emerald-300"
+        >
+          Remote Install Agent
+        </button>
+      {/if}
       <button
         type="button"
         onclick={() => (showUpstreamForm ? (showUpstreamForm = false) : openUpstreamForm())}

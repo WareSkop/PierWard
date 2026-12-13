@@ -44,12 +44,14 @@ This document defines the HTTP and WebSocket interfaces between the embedded Sve
 | :--- | :--- | :--- |
 | `GET` | `/api/v1/agents` | List all agents (status, `description`, `hostname`, `ip_address`, runtime, arch, `proxy_agent_id`, capabilities) |
 | `POST` | `/api/v1/agents/enroll-token` | Generate time-limited enrollment token + snippets (`agent_name`, optional `proxy_url`, optional `platform`: `""`\|`"auto"`\|`"linux/amd64"`\|`"linux/arm64"`\|`"linux/arm/v7"`; returns `docker_command`, `compose_yaml`, `binary_command`, `proxy_command`, optional `proxy_docker_command` when `proxy_url` is set) |
+| `POST` | `/api/v1/agents/remote-install` | Remotely install `pierward-agent` onto a Docker host over SSH (directly from Hub or via an online Proxy), streaming the platform-matched Docker image tar from the Hub (`host`, `port`, `username`, `auth_method`, `password`/`private_key`, `use_sudo`, optional `agent_name`, `stacks_dir`, `replace_existing`, `proxy_id`, `proxy_url`) |
+| `GET` | `/api/v1/system/agent-image-tar` | Stream a cached/pulled Docker-loadable `pierward-agent` image `.tar` for `?os=linux&arch=<arch>` (used by Hub & Proxy SSH remote installer) |
 | `GET` | `/api/v1/agents/{id}` | Agent details incl. `description`, `hostname`, `ip_address`, capabilities & used host ports |
-| `PATCH` | `/api/v1/agents/{id}` | Update agent `name` and/or `description` |
+| `PATCH` | `/api/v1/agents/{id}` | Update agent `name` and/or `description` (also synced to online agents) |
 | `POST` | `/api/v1/agents/{id}/upstream` | Reconfigure an online Agent or Proxy to connect to a different Hub or Proxy (`target`, `target_type`, optional `token`, `use_tls`, `fallback_timeout_sec`, `remove_from_old_hub`); migrates managed stacks to the new Hub, optionally removes the Agent/Proxy from the old Hub on success, and reports errors/rolls back after 2 minutes if unreachable |
 | `DELETE` | `/api/v1/agents/{id}/upstream-error` | Dismiss a reported upstream switch/rollback error banner on an Agent or Proxy |
 | `POST` | `/api/v1/agents/{id}/self-update` | Trigger Agent or Proxy self-update ([Deployment & Self-Update](../deployment.md)) |
-| `DELETE` | `/api/v1/agents/{id}` | Deregister agent |
+| `DELETE` | `/api/v1/agents/{id}` | Deregister agent (optional `?force=true` also removes stack records associated with the agent from this Hub) |
 | `GET` | `/api/v1/agents/{id}/volumes` | List named volumes on agent (optional `?stack=`) |
 | `POST` | `/api/v1/agents/{id}/volumes` | Create a named volume (`name`, `driver`, `driver_opts`, `labels`) |
 | `DELETE` | `/api/v1/agents/{id}/volumes/{name}` | Delete named volume (optional `?force=true`) |

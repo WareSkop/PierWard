@@ -8,6 +8,7 @@
   import { toast } from '../lib/toast.svelte';
   import Icon from './Icon.svelte';
   import ProxyDetailCard from './ProxyDetailCard.svelte';
+  import RemoteInstallModal from './RemoteInstallModal.svelte';
 
   interface Props {
     agents: Agent[];
@@ -19,6 +20,7 @@
   let { agents, initialProxyId = null, onInitialProxyConsumed, onChanged }: Props = $props();
 
   let showEnrollModal = $state(false);
+  let remoteInstallProxyId = $state<string | null>(null);
   let showMigrationTokenModal = $state(false);
   let migrationTokenName = $state('');
   let migrationToken = $state('');
@@ -328,6 +330,7 @@
                   hasGithubRepo={Boolean(sysStatus?.config?.github_repo)}
                   {onChanged}
                   onSystemUpdateTriggered={loadSystemUpdateStatus}
+                  onRemoteInstall={(pid) => (remoteInstallProxyId = pid)}
                 />
               </div>
             {/if}
@@ -480,4 +483,13 @@
       {/if}
     </div>
   </div>
+{/if}
+
+{#if remoteInstallProxyId !== null}
+  <RemoteInstallModal
+    {proxies}
+    initialProxyId={remoteInstallProxyId}
+    onClose={() => (remoteInstallProxyId = null)}
+    onInstalled={onChanged}
+  />
 {/if}

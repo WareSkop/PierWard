@@ -84,8 +84,10 @@ const (
 	TypeAgentSelfUpdate          = "agent.self_update"
 	TypeAgentReconfigureUpstream = "agent.reconfigure_upstream"
 	TypeAgentImportStacks        = "agent.import_stacks"
+	TypeAgentUpdateMetadata      = "agent.update_metadata"
 	TypeAgentUpstreamSwitched    = "agent.upstream_switched"
 	TypeAgentUpstreamError       = "agent.upstream_error"
+	TypeProxyRemoteInstallAgent  = "proxy.remote_install_agent"
 	TypeAgentHTTPRequest         = "agent.http.request"
 	TypeAgentHTTPHead            = "agent.http.head"
 	TypeAgentHTTPChunk           = "agent.http.chunk"
@@ -99,8 +101,10 @@ func ResultType(reqType string) string {
 }
 
 type AgentHelloPayload struct {
-	AgentName       string `json:"agent_name"`
-	AgentVersion    string `json:"agent_version"`
+	AgentName              string `json:"agent_name"`
+	AgentDescription       string `json:"agent_description,omitempty"`
+	PreserveAgentName      bool   `json:"preserve_agent_name,omitempty"`
+	AgentVersion           string `json:"agent_version"`
 	DeployMode      string `json:"deploy_mode,omitempty"`  // "container" | "binary"
 	ContainerID     string `json:"container_id,omitempty"` // Container ID when deploy_mode == "container"
 	Hostname        string `json:"hostname,omitempty"`
@@ -484,6 +488,8 @@ type MetricsBatchPayload struct {
 type ProxyRegisterPayload struct {
 	ProxyID                string `json:"proxy_id"`
 	Name                   string `json:"name"`
+	Description            string `json:"description,omitempty"`
+	PreserveProxyName      bool   `json:"preserve_proxy_name,omitempty"`
 	Version                string `json:"version"`
 	Hostname               string `json:"hostname,omitempty"`
 	IPAddress              string `json:"ip_address,omitempty"`
@@ -535,12 +541,51 @@ type AgentUpstreamErrorPayload struct {
 	FailedAt  string `json:"failed_at"`
 }
 
+// AgentUpdateMetadataPayload syncs display name and description from Hub to Agent/Proxy.
+type AgentUpdateMetadataPayload struct {
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// ProxyRemoteInstallPayload instructs a Proxy-Agent to remotely install pierward-agent over SSH.
+type ProxyRemoteInstallPayload struct {
+	Host                 string `json:"host"`
+	Port                 int    `json:"port,omitempty"`
+	Username             string `json:"username"`
+	AuthMethod           string `json:"auth_method"` // "password" | "key"
+	Password             string `json:"password,omitempty"`
+	PrivateKey           string `json:"private_key,omitempty"`
+	PrivateKeyPassphrase string `json:"private_key_passphrase,omitempty"`
+	UseSudo              bool   `json:"use_sudo,omitempty"`
+	AgentID              string `json:"agent_id"`
+	AgentName            string `json:"agent_name,omitempty"`
+	StacksDir            string `json:"stacks_dir,omitempty"`
+	ReplaceExisting      bool   `json:"replace_existing,omitempty"`
+	HubURL               string `json:"hub_url"`
+	EnrollToken          string `json:"enroll_token"`
+	ImageRef             string `json:"image_ref,omitempty"`
+	ImageTarPath         string `json:"image_tar_path"`
+}
+
+// ProxyRemoteInstallResult reports the outcome of a remote SSH installation.
+type ProxyRemoteInstallResult struct {
+	AgentID       string   `json:"agent_id"`
+	AgentName     string   `json:"agent_name"`
+	TargetHost    string   `json:"target_host"`
+	Arch          string   `json:"arch"`
+	DockerVersion string   `json:"docker_version,omitempty"`
+	ContainerID   string   `json:"container_id,omitempty"`
+	Steps         []string `json:"steps"`
+}
+
 // ReconfigureUpstreamPayload instructs an Agent or Proxy to switch its upstream Hub or Proxy URL.
 type ReconfigureUpstreamPayload struct {
 	TargetURL          string                 `json:"target_url"`
 	Token              string                 `json:"token,omitempty"`
 	FallbackTimeoutSec int                    `json:"fallback_timeout_sec,omitempty"`
 	RemoveFromOldHub   bool                   `json:"remove_from_old_hub,omitempty"`
+	AgentName          string                 `json:"agent_name,omitempty"`
+	AgentDescription   string                 `json:"agent_description,omitempty"`
 	Stacks             []MigratedStackPayload `json:"stacks,omitempty"`
 }
 

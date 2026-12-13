@@ -119,13 +119,25 @@ func TestHubBackupDirectAndViaProxy(t *testing.T) {
 
 	waitAgentOnline(t, doJSON, directAgentID)
 
-	stDirect, err := store.UpsertStack(context.Background(), StackRecord{
-		Name:        "app-direct",
-		AgentID:     directAgentID,
-		ComposeYAML: "services:\n  web:\n    image: nginx\n",
-	})
-	if err != nil {
-		t.Fatalf("CreateStack direct: %v", err)
+	var stDirect StackRecord
+	if existing, lErr := store.ListStacks(context.Background()); lErr == nil {
+		for _, ex := range existing {
+			if ex.Name == "app-direct" {
+				stDirect = ex
+				break
+			}
+		}
+	}
+	if stDirect.ID == "" {
+		var uErr error
+		stDirect, uErr = store.UpsertStack(context.Background(), StackRecord{
+			Name:        "app-direct",
+			AgentID:     directAgentID,
+			ComposeYAML: "services:\n  web:\n    image: nginx\n",
+		})
+		if uErr != nil {
+			t.Fatalf("CreateStack direct: %v", uErr)
+		}
 	}
 
 	// Run Hub backup directly

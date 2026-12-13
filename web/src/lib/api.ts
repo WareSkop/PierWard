@@ -40,6 +40,35 @@ export interface ReconfigureUpstreamResponse {
   };
 }
 
+export interface RemoteInstallRequest {
+  host: string;
+  port?: number;
+  username: string;
+  auth_method: 'password' | 'key';
+  password?: string;
+  private_key?: string;
+  private_key_passphrase?: string;
+  use_sudo?: boolean;
+  agent_name?: string;
+  stacks_dir?: string;
+  replace_existing?: boolean;
+  proxy_id?: string;
+  proxy_url?: string;
+}
+
+export interface RemoteInstallResponse {
+  hub_url: string;
+  result: {
+    agent_id: string;
+    agent_name: string;
+    target_host: string;
+    arch: string;
+    docker_version?: string;
+    container_id?: string;
+    steps: string[];
+  };
+}
+
 export interface HostInterface {
   name: string;
   mac?: string;
@@ -638,6 +667,16 @@ export const api = {
   updateAgent: (agentId: string, payload: { name?: string; description?: string }) =>
     req<{ agent: Agent }>(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
       method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteAgent: (agentId: string, force = true) =>
+    req<{ deleted: boolean }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}${force ? '?force=true' : ''}`,
+      { method: 'DELETE' },
+    ),
+  remoteInstallAgent: (payload: RemoteInstallRequest) =>
+    req<RemoteInstallResponse>('/api/v1/agents/remote-install', {
+      method: 'POST',
       body: JSON.stringify(payload),
     }),
   createEnrollToken: (agent_name: string, proxy_url = '', platform = '') =>

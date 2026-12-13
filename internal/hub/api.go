@@ -177,6 +177,10 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 				s.handleDownloadReleaseAsset(w, r)
 				return
 			}
+			if strings.HasPrefix(r.URL.Path, "/api/v1/system/agent-image-tar") {
+				s.handleDownloadAgentImageTar(w, r)
+				return
+			}
 			s.handleRegistryV2(w, r)
 		}))
 	}
@@ -197,6 +201,8 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	// Agents
 	mux.HandleFunc("GET /api/v1/agents", s.requireAuth(s.handleListAgents))
 	mux.HandleFunc("POST /api/v1/agents/enroll-token", s.requireAuth(s.handleCreateEnrollToken))
+	mux.HandleFunc("POST /api/v1/agents/remote-install", s.requireAuth(s.handleRemoteInstallAgent))
+	mux.HandleFunc("GET /api/v1/system/agent-image-tar", s.handleDownloadAgentImageTar)
 	mux.HandleFunc("GET /api/v1/agents/{id}", s.requireAuth(s.handleGetAgent))
 	mux.HandleFunc("PATCH /api/v1/agents/{id}", s.requireAuth(s.handlePatchAgent))
 	mux.HandleFunc("POST /api/v1/agents/{id}/upstream", s.requireAuth(s.handleReconfigureAgentUpstream))
@@ -849,6 +855,17 @@ func (s *Server) handlePatchAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ag, _ := s.store.GetAgent(r.Context(), id)
+	if _, online := s.agents.GetConnected(id); online {
+		metaPayload := protocol.AgentUpdateMetadataPayload{
+			Name:        ag.Name,
+			Description: ag.Description,
+		}
+		logging.SafeGo(s.logger, "sync-agent-metadata-"+id, func() {
+			mCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = s.agents.CallAgent(mCtx, id, protocol.TypeAgentUpdateMetadata, metaPayload, nil)
+		})
+	}
 	s.agents.Broadcast("agent.updated", map[string]any{"agent": ag})
 	writeJSON(w, http.StatusOK, map[string]any{"agent": ag})
 }
@@ -917,6 +934,10 @@ func (s *Server) handleReconfigureAgentUpstream(w http.ResponseWriter, r *http.R
 	removeFromOldHub := false
 	if req.RemoveFromOldHub != nil {
 		removeFromOldHub = *req.RemoveFromOldHub
+	} else if !strings.EqualFold(strings.TrimSpace(req.TargetType), "proxy") {
+		if parsedTarget, pErr := url.Parse(targetURL); pErr == nil && !strings.EqualFold(parsedTarget.Host, strings.TrimSpace(r.Host)) {
+			removeFromOldHub = true
+		}
 	}
 
 	var migratedStacks []protocol.MigratedStackPayload
@@ -946,6 +967,8 @@ func (s *Server) handleReconfigureAgentUpstream(w http.ResponseWriter, r *http.R
 		Token:              strings.TrimSpace(req.Token),
 		FallbackTimeoutSec: timeoutSec,
 		RemoveFromOldHub:   removeFromOldHub,
+		AgentName:          ag.Name,
+		AgentDescription:   ag.Description,
 		Stacks:             migratedStacks,
 	}, &out)
 	if err != nil {
@@ -994,10 +1017,10 @@ func (s *Server) handleDismissAgentUpstreamError(w http.ResponseWriter, r *http.
 
 func (s *Server) handleImportMigratedStacks(ctx context.Context, agentID string, payload protocol.AgentImportStacksPayload) (protocol.AgentImportStacksResult, error) {
 	var res protocol.AgentImportStacksResult
-	existingByName := make(map[string]bool)
+	existingByName := make(map[string]StackRecord)
 	if existing, err := s.store.ListStacks(ctx); err == nil {
 		for _, ex := range existing {
-			existingByName[ex.Name] = true
+			existingByName[ex.Name] = ex
 		}
 	}
 	for _, st := range payload.Stacks {
@@ -1005,9 +1028,17 @@ func (s *Server) handleImportMigratedStacks(ctx context.Context, agentID string,
 		if name == "" || strings.TrimSpace(st.ComposeYAML) == "" {
 			continue
 		}
-		if existingByName[name] {
-			res.Skipped = append(res.Skipped, name)
-			continue
+		stackID := ""
+		if ex, exists := existingByName[name]; exists {
+			// Skip only if currently owned by a DIFFERENT online agent.
+			// If owned by the same agent or an offline/stale agent (e.g. migrating back to an earlier Hub), reassign it!
+			if ex.AgentID != agentID {
+				if _, otherOnline := s.agents.GetConnected(ex.AgentID); otherOnline {
+					res.Skipped = append(res.Skipped, name)
+					continue
+				}
+			}
+			stackID = ex.ID
 		}
 		warnings := runtime.LintCompose(st.ComposeYAML)
 		envPlain, envAge, encErr := s.encryptStackEnv(st.EnvPlaintext)
@@ -1019,6 +1050,7 @@ func (s *Server) handleImportMigratedStacks(ctx context.Context, agentID string,
 			state = "running"
 		}
 		saved, err := s.store.UpsertStack(ctx, StackRecord{
+			ID:                  stackID,
 			Name:                name,
 			AgentID:             agentID,
 			State:               state,
@@ -1078,13 +1110,24 @@ func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.store.DeleteAgent(r.Context(), id); err != nil {
+	force := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("force")), "true") || strings.TrimSpace(r.URL.Query().Get("force")) == "1"
+	var err error
+	if force {
+		err = s.store.DeleteAgentForMigration(r.Context(), id)
+	} else {
+		err = s.store.DeleteAgent(r.Context(), id)
+	}
+	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeError(w, http.StatusNotFound, "NOT_FOUND", "Agent not found", nil)
 			return
 		}
 		writeError(w, http.StatusConflict, "AGENT_IN_USE", err.Error(), nil)
 		return
+	}
+	s.agents.Broadcast("agent.deleted", map[string]any{"agent_id": id})
+	if force {
+		s.agents.Broadcast("stack.updated", map[string]any{"agent_id": id})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }

@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"pierward/internal/agent"
 	"pierward/internal/protocol"
+	"pierward/internal/runtime"
 )
 
 func TestHubUpstreamReconfigureAndErrorDismiss(t *testing.T) {
@@ -270,5 +274,215 @@ func TestHubTokenFallbackAndOfflineReconciliation(t *testing.T) {
 	}
 	if resolvedID != "agent-new-id" || resolvedName != "remote-node" || issuedTok != "" {
 		t.Fatalf("unexpected fallback result: id=%q name=%q tok=%q", resolvedID, resolvedName, issuedTok)
+	}
+}
+
+func TestEndToEndTwoHubAgentMigrationRoundTripAndForceDelete(t *testing.T) {
+	setupHub := func(t *testing.T) (*Store, *AgentManager, *httptest.Server, []*http.Cookie) {
+		t.Helper()
+		st, err := OpenStore(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		mgr := NewAgentManager(st)
+		ui := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
+		srv := httptest.NewServer(NewServer(ServerConfig{}, st, mgr, ui))
+		t.Cleanup(srv.Close)
+
+		c := &http.Client{}
+		r, err := c.Post(srv.URL+"/api/v1/auth/setup", "application/json", bytes.NewBufferString(`{"username":"admin","password":"supersecretpassword"}`))
+		if err != nil || r.StatusCode != http.StatusCreated {
+			t.Fatalf("hub setup failed: %v", err)
+		}
+		cookies := r.Cookies()
+		r.Body.Close()
+		return st, mgr, srv, cookies
+	}
+
+	doAuthJSON := func(t *testing.T, method, url string, cookies []*http.Cookie, body string) (int, map[string]any) {
+		t.Helper()
+		req, _ := http.NewRequest(method, url, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		for _, ck := range cookies {
+			req.AddCookie(ck)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, url, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	store1, mgr1, srv1, cookies1 := setupHub(t)
+	store2, mgr2, srv2, cookies2 := setupHub(t)
+
+	// Enroll agent on Hub 1
+	status, enroll1 := doAuthJSON(t, http.MethodPost, srv1.URL+"/api/v1/agents/enroll-token", cookies1, `{"agent_name":"odroid-prod"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("enroll hub1 failed: %d %+v", status, enroll1)
+	}
+	agID1 := enroll1["agent_id"].(string)
+	tok1 := enroll1["token"].(string)
+
+	dataDir := t.TempDir()
+	stacksDir := t.TempDir()
+	// Pre-create a stack directory on the agent's local disk
+	appADir := filepath.Join(stacksDir, "app-a")
+	_ = os.MkdirAll(appADir, 0o750)
+	_ = os.WriteFile(filepath.Join(appADir, "compose.yaml"), []byte("services:\n  web:\n    image: nginx:alpine\n"), 0o640)
+	_ = os.WriteFile(filepath.Join(appADir, ".env"), []byte("APP_ENV=prod\n"), 0o600)
+
+	hub1WS := "ws" + strings.TrimPrefix(srv1.URL, "http") + "/api/v1/agent/ws"
+	hub2WS := "ws" + strings.TrimPrefix(srv2.URL, "http") + "/api/v1/agent/ws"
+
+	ag := agent.New(agent.Config{
+		AgentID:   agID1,
+		AgentName: "odroid-prod",
+		HubURL:    hub1WS,
+		Token:     tok1,
+		DataDir:   dataDir,
+		StacksDir: stacksDir,
+		Adapter:   runtime.NewMockAdapter(),
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = ag.Run(ctx) }()
+
+	waitOnline := func(mgr *AgentManager, store *Store, wantName string) string {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			list, _ := store.ListAgents(ctx)
+			for _, a := range list {
+				if _, ok := mgr.GetConnected(a.ID); ok && (wantName == "" || a.Name == wantName) {
+					return a.ID
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for agent %q to come online", wantName)
+		return ""
+	}
+
+	waitOnline(mgr1, store1, "odroid-prod")
+
+	// Rename agent on Hub 1 and verify Hub 1 syncs name + description to agent.
+	stCode, _ := doAuthJSON(t, http.MethodPatch, srv1.URL+"/api/v1/agents/"+agID1, cookies1, `{"name":"odroid-renamed","description":"ARM homelab node"}`)
+	if stCode != http.StatusOK {
+		t.Fatalf("PATCH agent failed: %d", stCode)
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	// Wait for local stack app-a to sync on Hub 1, plus create stack app-b on Hub 1.
+	_, _ = store1.UpsertStack(ctx, StackRecord{
+		Name:         "app-b",
+		AgentID:      agID1,
+		State:        "running",
+		ComposeYAML:  "services:\n  redis:\n    image: redis:7\n",
+		EnvPlaintext: "REDIS_PASS=secret\n",
+	})
+
+	// Create a Migration Token on Hub 2 (notice generic placeholder name "migrated-agent").
+	stCode, enroll2 := doAuthJSON(t, http.MethodPost, srv2.URL+"/api/v1/agents/enroll-token", cookies2, `{"agent_name":"migrated-agent"}`)
+	if stCode != http.StatusCreated {
+		t.Fatalf("enroll hub2 failed: %d", stCode)
+	}
+	migTok2 := enroll2["token"].(string)
+
+	// Migrate Agent from Hub 1 -> Hub 2
+	body12, _ := json.Marshal(map[string]any{
+		"target":              hub2WS,
+		"target_type":         "hub",
+		"token":               migTok2,
+		"remove_from_old_hub": true,
+		"fallback_timeout_sec": 10,
+	})
+	stCode, res12 := doAuthJSON(t, http.MethodPost, srv1.URL+"/api/v1/agents/"+agID1+"/upstream", cookies1, string(body12))
+	if stCode != http.StatusOK {
+		t.Fatalf("migrate 1->2 failed: %d %+v", stCode, res12)
+	}
+
+	// Verify agent arrives on Hub 2 with EXACT name "odroid-renamed", description, and BOTH stacks!
+	agID2 := waitOnline(mgr2, store2, "odroid-renamed")
+	agOn2, _ := store2.GetAgent(ctx, agID2)
+	if agOn2.Name != "odroid-renamed" || agOn2.Description != "ARM homelab node" {
+		t.Fatalf("agent metadata not preserved on Hub 2: %+v", agOn2)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		stacks2, _ := store2.ListStacks(ctx)
+		if len(stacks2) == 2 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	stacks2, _ := store2.ListStacks(ctx)
+	if len(stacks2) != 2 {
+		t.Fatalf("expected 2 migrated stacks on Hub 2, got %+v", stacks2)
+	}
+
+	// Verify Hub 1 deleted both the agent AND its stacks!
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		agents1, _ := store1.ListAgents(ctx)
+		stacks1, _ := store1.ListStacks(ctx)
+		if len(agents1) == 0 && len(stacks1) == 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if a1, _ := store1.ListAgents(ctx); len(a1) != 0 {
+		t.Fatalf("expected Hub 1 to have 0 agents after migration, got %+v", a1)
+	}
+	if s1, _ := store1.ListStacks(ctx); len(s1) != 0 {
+		t.Fatalf("expected Hub 1 to have 0 stacks after migration, got %+v", s1)
+	}
+
+	// Now migrate BACK from Hub 2 -> Hub 1!
+	stCode, enrollBack := doAuthJSON(t, http.MethodPost, srv1.URL+"/api/v1/agents/enroll-token", cookies1, `{"agent_name":"migrated-agent"}`)
+	if stCode != http.StatusCreated {
+		t.Fatalf("enroll back hub1 failed: %d", stCode)
+	}
+	body21, _ := json.Marshal(map[string]any{
+		"target":              hub1WS,
+		"target_type":         "hub",
+		"token":               enrollBack["token"].(string),
+		"remove_from_old_hub": true,
+		"fallback_timeout_sec": 10,
+	})
+	stCode, res21 := doAuthJSON(t, http.MethodPost, srv2.URL+"/api/v1/agents/"+agID2+"/upstream", cookies2, string(body21))
+	if stCode != http.StatusOK {
+		t.Fatalf("migrate 2->1 failed: %d %+v", stCode, res21)
+	}
+
+	agIDBack := waitOnline(mgr1, store1, "odroid-renamed")
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s1, _ := store1.ListStacks(ctx)
+		a2, _ := store2.ListAgents(ctx)
+		if len(s1) == 2 && len(a2) == 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if s1, _ := store1.ListStacks(ctx); len(s1) != 2 {
+		t.Fatalf("expected 2 stacks back on Hub 1, got %+v", s1)
+	}
+	if a2, _ := store2.ListAgents(ctx); len(a2) != 0 {
+		t.Fatalf("expected Hub 2 to have 0 agents after moving back, got %+v", a2)
+	}
+
+	// Test DELETE /api/v1/agents/{id}?force=true removes agent + its stacks cleanly.
+	cancel()
+	stCode, delOut := doAuthJSON(t, http.MethodDelete, srv1.URL+"/api/v1/agents/"+agIDBack+"?force=true", cookies1, "")
+	if stCode != http.StatusOK || delOut["deleted"] != true {
+		t.Fatalf("force DELETE agent failed: %d %+v", stCode, delOut)
+	}
+	if a1, _ := store1.ListAgents(ctx); len(a1) != 0 {
+		t.Fatalf("expected 0 agents after force delete, got %+v", a1)
 	}
 }

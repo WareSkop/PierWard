@@ -140,8 +140,10 @@ Every request carries `id`; the reply sets `correlation_id = request.id`. Errors
 | `volume.file.download.*` / `volume.file.upload.*` | Hub → Agent | Chunked file/folder (`.tar.gz`) download and multipart upload into a volume |
 | `agent.self_update` | Hub → Agent | Trigger Agent/Proxy self-update (Variant A one-shot helper or signed binary update) |
 | `agent.reconfigure_upstream` | Hub → Agent/Proxy | Reconfigure upstream Hub or Proxy WebSocket URL (`target_url`, optional `token`, `fallback_timeout_sec` defaulting to `120`, `remove_from_old_hub`, `stacks`). When `remove_from_old_hub` is true, the Agent/Proxy probes the target Hub while keeping the old Hub connection open, imports `stacks`, notifies the old Hub via `agent.upstream_switched`, and switches over; otherwise it switches directly and rolls back after timeout if unreachable |
-| `agent.import_stacks` | Agent → Hub | Import managed Compose stacks (`stacks[]` with `name`, `compose_yaml`, `env_plaintext`, `state`) onto a new Hub during Hub-to-Hub migration |
+| `agent.import_stacks` | Agent → Hub | Import/sync managed Compose stacks (`stacks[]` with `name`, `compose_yaml`, `env_plaintext`, `state`) from the Agent's local `StacksDir` onto the connected Hub on connect or Hub-to-Hub migration |
+| `agent.update_metadata` | Hub → Agent | Sync display `name` and `description` changes to the Agent so they persist in `agent-state.json` and survive Hub-to-Hub migrations |
 | `agent.upstream_switched` | Agent/Proxy → Hub | Notify the old Hub that the Agent/Proxy has successfully registered on the target Hub (`target_url`, `remove_from_old_hub`) so the old Hub can deregister it |
+| `proxy.remote_install_agent` | Hub → Proxy | Instruct a Proxy-Agent to install `pierward-agent` onto a remote Docker host over SSH, streaming the platform-matched image tarball from the Hub over the existing WSS HTTP tunnel (`proxy.http.*`) |
 
 ### 3.3 Streaming (`stream_id` Multiplexing)
 | Type | Direction | Description |
@@ -213,5 +215,5 @@ To load Docker/Podman images onto target agents without direct internet or regis
 For bootstrapping containerized agents on isolated Docker hosts (with no Docker daemon or internet access on the Proxy-Agent), the Proxy-Agent tunnels read-only `GET`/`HEAD` requests on `/v2/...` over its existing outbound WSS connection to the Hub:
 
 1. Proxy sends `proxy.http.request` (`method`, `path`, `raw_query`, `accept`, `authorization`) with a fresh `stream_id` to `"hub"`.
-2. Hub enforces that only `GET`/`HEAD` on `/v2/...` are permitted, applies the configured policy (`agent-only` | `auth` | `open` | `off`), and streams the upstream manifest or blob back via `proxy.http.head` + ordered `256 KiB` `proxy.http.chunk` frames + `proxy.http.end`.
+2. Hub enforces that only `GET`/`HEAD` on `/v2/...`, `/api/v1/system/release-assets/...`, or `/api/v1/system/agent-image-tar` are permitted, applies the configured policy (`agent-only` | `auth` | `open` | `off`), and streams the upstream manifest, release asset, or agent image tarball back via `proxy.http.head` + ordered `256 KiB` `proxy.http.chunk` frames + `proxy.http.end`.
 3. If Docker closes the HTTP connection early, the Proxy sends `proxy.http.abort` so the Hub cancels the upstream request immediately.

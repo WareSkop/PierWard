@@ -18,6 +18,7 @@ const stateFileName = "agent-state.json"
 type State struct {
 	AgentID          string `json:"agent_id"`
 	AgentName        string `json:"agent_name,omitempty"`
+	AgentDescription string `json:"agent_description,omitempty"`
 	HubURL           string `json:"hub_url"`
 	HubURLConfigured bool   `json:"hub_url_configured,omitempty"`
 	AgentToken       string `json:"agent_token"`

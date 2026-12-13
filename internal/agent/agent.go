@@ -36,6 +36,7 @@ var AgentVersion = version.Version
 type Config struct {
 	AgentID            string
 	AgentName          string
+	AgentDescription   string
 	DeployMode         string
 	ContainerID        string
 	HubURL             string
@@ -96,6 +97,9 @@ type Agent struct {
 	tokenMu          sync.RWMutex
 	upstreamMu       sync.Mutex
 	agentID          string
+	agentName        string
+	agentDescription string
+	preserveName     bool
 	hubURL           string
 	hubURLConfigured bool
 	sessionCancel    context.CancelFunc
@@ -130,6 +134,9 @@ func New(cfg Config) *Agent {
 		streams:          make(map[string]context.CancelFunc),
 		token:            cfg.Token,
 		agentID:          strings.TrimSpace(cfg.AgentID),
+		agentName:        strings.TrimSpace(cfg.AgentName),
+		agentDescription: strings.TrimSpace(cfg.AgentDescription),
+		preserveName:     cfg.HubURLConfigured,
 		hubURL:           strings.TrimSpace(cfg.HubURL),
 		hubURLConfigured: cfg.HubURLConfigured,
 	}
@@ -142,6 +149,27 @@ func (a *Agent) currentAgentID() string {
 		return a.agentID
 	}
 	return a.cfg.AgentID
+}
+
+func (a *Agent) currentAgentName() string {
+	a.upstreamMu.Lock()
+	defer a.upstreamMu.Unlock()
+	if a.agentName != "" {
+		return a.agentName
+	}
+	return a.cfg.AgentName
+}
+
+func (a *Agent) currentAgentDescription() string {
+	a.upstreamMu.Lock()
+	defer a.upstreamMu.Unlock()
+	return a.agentDescription
+}
+
+func (a *Agent) shouldPreserveName() bool {
+	a.upstreamMu.Lock()
+	defer a.upstreamMu.Unlock()
+	return a.preserveName
 }
 
 func (a *Agent) currentHubURL() string {
@@ -208,7 +236,8 @@ func (a *Agent) persistState(hubURL string, configured bool, tok string) {
 	}
 	_ = SaveState(a.cfg.DataDir, State{
 		AgentID:          a.currentAgentID(),
-		AgentName:        a.cfg.AgentName,
+		AgentName:        a.currentAgentName(),
+		AgentDescription: a.currentAgentDescription(),
 		HubURL:           hubURL,
 		HubURLConfigured: configured,
 		AgentToken:       tok,
@@ -513,8 +542,10 @@ func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) err
 	a.upstreamMu.Unlock()
 
 	helloPayload := protocol.AgentHelloPayload{
-		AgentName:       a.cfg.AgentName,
-		AgentVersion:    AgentVersion,
+		AgentName:         a.currentAgentName(),
+		AgentDescription:  a.currentAgentDescription(),
+		PreserveAgentName: a.shouldPreserveName(),
+		AgentVersion:      AgentVersion,
 		DeployMode:      a.cfg.DeployMode,
 		ContainerID:     a.cfg.ContainerID,
 		Hostname:        hostname,
@@ -591,13 +622,17 @@ func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) err
 	} else if idChanged {
 		a.persistState(curURL, configured, a.currentToken())
 	}
-	if len(stacksToImport) > 0 {
-		allStacks := a.collectStacksForMigration(stacksToImport)
-		if len(allStacks) > 0 {
-			impCtx, impCancel := context.WithTimeout(runCtx, 15*time.Second)
-			_ = disp.CallRPC(impCtx, "hub", protocol.TypeAgentImportStacks, protocol.AgentImportStacksPayload{Stacks: allStacks}, nil)
-			impCancel()
-		}
+	// Automatically synchronize PierWard-managed stacks stored on the Agent's disk (plus any explicit migration stacks) to the Hub.
+	allStacks := a.collectStacksForSync(stacksToImport, len(stacksToImport) > 0 || configured)
+	if len(allStacks) > 0 {
+		syncStacks := allStacks
+		logging.SafeGo(slog.Default(), "agent-sync-local-stacks", func() {
+			impCtx, impCancel := context.WithTimeout(runCtx, 20*time.Second)
+			defer impCancel()
+			if impErr := disp.CallRPC(impCtx, "hub", protocol.TypeAgentImportStacks, protocol.AgentImportStacksPayload{Stacks: syncStacks}, nil); impErr != nil {
+				slog.Debug("local stack sync skipped or failed", "error", impErr)
+			}
+		})
 	}
 	if a.cfg.DataDir != "" {
 		_ = updater.WriteReadyMarker(a.cfg.DataDir, AgentVersion)
@@ -704,6 +739,7 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 			res, err = a.cfg.Adapter.DeployStack(ctx, deployReq)
 		}
 		if err == nil {
+			a.markManagedStackOnDisk(p.StackName)
 			logging.SafeGo(slog.Default(), "post-deploy-metrics", func() {
 				mCtx, cancel := context.WithTimeout(rootCtx, 15*time.Second)
 				defer cancel()
@@ -1325,6 +1361,25 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		return a.performSelfUpdate(ctx, p)
 	})
 
+	disp.Handle(protocol.TypeAgentUpdateMetadata, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.AgentUpdateMetadataPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		a.upstreamMu.Lock()
+		if name := strings.TrimSpace(p.Name); name != "" {
+			a.agentName = name
+			a.preserveName = true
+		}
+		a.agentDescription = strings.TrimSpace(p.Description)
+		curURL := a.hubURL
+		configured := a.hubURLConfigured
+		a.upstreamMu.Unlock()
+
+		a.persistState(curURL, configured, a.currentToken())
+		return map[string]any{"ok": true}, nil
+	})
+
 	disp.Handle(protocol.TypeAgentReconfigureUpstream, func(_ context.Context, req protocol.Envelope) (any, error) {
 		var p protocol.ReconfigureUpstreamPayload
 		if err := protocol.DecodePayload(req, &p); err != nil {
@@ -1340,6 +1395,20 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		}
 		if timeoutSec > 600 {
 			timeoutSec = 600
+		}
+
+		a.upstreamMu.Lock()
+		if name := strings.TrimSpace(p.AgentName); name != "" {
+			a.agentName = name
+			a.preserveName = true
+		}
+		if p.AgentDescription != "" {
+			a.agentDescription = strings.TrimSpace(p.AgentDescription)
+		}
+		a.upstreamMu.Unlock()
+
+		if len(p.Stacks) > 0 {
+			a.persistMigratedStacksToDisk(p.Stacks)
 		}
 
 		prevURL := a.currentHubURL()
@@ -1886,7 +1955,55 @@ func (a *Agent) CollectAndSendMetrics(ctx context.Context) error {
 	})
 }
 
+const managedStackMarkerFile = ".pierward-stack.json"
+
+func (a *Agent) markManagedStackOnDisk(stackName string) {
+	stacksDir := strings.TrimSpace(a.cfg.StacksDir)
+	name := strings.TrimSpace(stackName)
+	if stacksDir == "" || name == "" || strings.Contains(name, "/") || strings.Contains(name, "..") {
+		return
+	}
+	dir := filepath.Join(stacksDir, name)
+	if _, err := os.Stat(dir); err != nil {
+		return
+	}
+	marker := fmt.Sprintf("{\"name\":%q,\"managed\":true,\"updated_at\":%q}\n", name, time.Now().UTC().Format(time.RFC3339))
+	_ = os.WriteFile(filepath.Join(dir, managedStackMarkerFile), []byte(marker), 0o600)
+}
+
+func (a *Agent) persistMigratedStacksToDisk(stacks []protocol.MigratedStackPayload) {
+	stacksDir := strings.TrimSpace(a.cfg.StacksDir)
+	if stacksDir == "" {
+		return
+	}
+	for _, st := range stacks {
+		name := strings.TrimSpace(st.Name)
+		if name == "" || strings.Contains(name, "/") || strings.Contains(name, "..") || strings.TrimSpace(st.ComposeYAML) == "" {
+			continue
+		}
+		dir := filepath.Join(stacksDir, name)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			continue
+		}
+		composePath := filepath.Join(dir, "compose.yaml")
+		if _, err := os.Stat(composePath); errors.Is(err, os.ErrNotExist) {
+			_ = os.WriteFile(composePath, []byte(st.ComposeYAML), 0o640)
+		}
+		if st.EnvPlaintext != "" {
+			envPath := filepath.Join(dir, ".env")
+			if _, err := os.Stat(envPath); errors.Is(err, os.ErrNotExist) {
+				_ = os.WriteFile(envPath, []byte(st.EnvPlaintext), 0o600)
+			}
+		}
+		a.markManagedStackOnDisk(name)
+	}
+}
+
 func (a *Agent) collectStacksForMigration(provided []protocol.MigratedStackPayload) []protocol.MigratedStackPayload {
+	return a.collectStacksForSync(provided, true)
+}
+
+func (a *Agent) collectStacksForSync(provided []protocol.MigratedStackPayload, includeUnmarked bool) []protocol.MigratedStackPayload {
 	out := make([]protocol.MigratedStackPayload, 0, len(provided))
 	seen := make(map[string]bool, len(provided))
 	for _, st := range provided {
@@ -1913,6 +2030,11 @@ func (a *Agent) collectStacksForMigration(provided []protocol.MigratedStackPaylo
 		name := strings.TrimSpace(entry.Name())
 		if name == "" || strings.HasPrefix(name, ".") || seen[name] {
 			continue
+		}
+		if !includeUnmarked {
+			if _, mErr := os.Stat(filepath.Join(stacksDir, name, managedStackMarkerFile)); mErr != nil {
+				continue
+			}
 		}
 		composePath := filepath.Join(stacksDir, name, "compose.yaml")
 		composeBytes, err := os.ReadFile(composePath)
@@ -2009,8 +2131,10 @@ func (a *Agent) runMigrationProbe(
 
 		var welcome protocol.AgentWelcomePayload
 		helloErr := probeDisp.CallRPC(probeCtx, "hub", protocol.TypeAgentHello, protocol.AgentHelloPayload{
-			AgentName:       a.cfg.AgentName,
-			AgentVersion:    AgentVersion,
+			AgentName:         a.currentAgentName(),
+			AgentDescription:  a.currentAgentDescription(),
+			PreserveAgentName: true,
+			AgentVersion:      AgentVersion,
 			DeployMode:      a.cfg.DeployMode,
 			ContainerID:     a.cfg.ContainerID,
 			Hostname:        hostname,
@@ -2067,6 +2191,7 @@ func (a *Agent) runMigrationProbe(
 		a.agentID = finalID
 		a.hubURL = targetURL
 		a.hubURLConfigured = true
+		a.preserveName = true
 		a.pendingSwitch = nil
 		a.fallbackReport = nil
 		a.upstreamMu.Unlock()
@@ -2080,12 +2205,19 @@ func (a *Agent) runMigrationProbe(
 			a.cfg.OnUpstreamUpdated(targetURL, finalTok)
 		}
 
-		notifyCtx, notifyCancel := context.WithTimeout(ctx, 5*time.Second)
-		_ = oldDisp.CallRPC(notifyCtx, "hub", protocol.TypeAgentUpstreamSwitched, protocol.AgentUpstreamSwitchedPayload{
-			TargetURL:        sanitizedTarget,
-			RemoveFromOldHub: true,
-		}, nil)
-		notifyCancel()
+		for attempt := 0; attempt < 2; attempt++ {
+			notifyCtx, notifyCancel := context.WithTimeout(ctx, 5*time.Second)
+			nErr := oldDisp.CallRPC(notifyCtx, "hub", protocol.TypeAgentUpstreamSwitched, protocol.AgentUpstreamSwitchedPayload{
+				TargetURL:        sanitizedTarget,
+				RemoveFromOldHub: true,
+			}, nil)
+			notifyCancel()
+			if nErr == nil {
+				break
+			}
+			slog.Warn("notify old hub of completed migration failed", "attempt", attempt+1, "error", nErr)
+			time.Sleep(200 * time.Millisecond)
+		}
 
 		a.cancelActiveSession()
 		return

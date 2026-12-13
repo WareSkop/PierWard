@@ -7,6 +7,7 @@
   } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
   import AgentDetailCard from './AgentDetailCard.svelte';
+  import RemoteInstallModal from './RemoteInstallModal.svelte';
   import Icon from './Icon.svelte';
 
   interface Props {
@@ -21,6 +22,7 @@
   let { agents, initialAgentId = null, onInitialAgentConsumed, onChanged }: Props = $props();
 
   let showEnrollModal = $state(false);
+  let showRemoteInstallModal = $state(false);
   let showMigrationTokenModal = $state(false);
   let migrationTokenName = $state('');
   let migrationToken = $state('');
@@ -214,6 +216,14 @@
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onclick={() => (showRemoteInstallModal = true)}
+          class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-300"
+        >
+          <Icon name="terminal" size={14} />
+          <span>Remote Install</span>
+        </button>
         <button
           type="button"
           onclick={() => {
@@ -593,4 +603,12 @@
       {/if}
     </div>
   </div>
+{/if}
+
+{#if showRemoteInstallModal}
+  <RemoteInstallModal
+    proxies={proxyAgents}
+    onClose={() => (showRemoteInstallModal = false)}
+    onInstalled={onChanged}
+  />
 {/if}

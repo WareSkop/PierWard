@@ -198,6 +198,7 @@ func (m *AgentManager) AttachTransportWithRemoteIP(ctx context.Context, agentID,
 		_ = m.store.UpsertAgent(hCtx, AgentRecord{
 			ID:           agentID,
 			Name:         name,
+			Description:  strings.TrimSpace(hello.AgentDescription),
 			Hostname:     strings.TrimSpace(hello.Hostname),
 			IPAddress:    selectCommunicationIP(remoteIP, hello.IPAddress),
 			Status:       "online",
@@ -208,6 +209,14 @@ func (m *AgentManager) AttachTransportWithRemoteIP(ctx context.Context, agentID,
 			LastSeenAt:   time.Now().UTC().Format(time.RFC3339),
 			Capabilities: caps,
 		})
+		if hello.PreserveAgentName && strings.TrimSpace(hello.AgentName) != "" {
+			preservedName := strings.TrimSpace(hello.AgentName)
+			var descPtr *string
+			if d := strings.TrimSpace(hello.AgentDescription); d != "" {
+				descPtr = &d
+			}
+			_ = m.store.UpdateAgentMetadata(hCtx, agentID, &preservedName, descPtr)
+		}
 		if hasNewErr {
 			m.Broadcast("agent.upstream_error", map[string]any{
 				"agent_id": agentID,
@@ -547,6 +556,7 @@ func (m *AgentManager) AttachProxyTransportWithTokenAndRemoteIP(ctx context.Cont
 				_ = m.store.UpsertAgent(ctx, AgentRecord{
 					ID:           proxyID,
 					Name:         name,
+					Description:  strings.TrimSpace(reg.Description),
 					Hostname:     strings.TrimSpace(reg.Hostname),
 					IPAddress:    selectCommunicationIP(remoteIP, reg.IPAddress),
 					Status:       "online",
@@ -556,6 +566,14 @@ func (m *AgentManager) AttachProxyTransportWithTokenAndRemoteIP(ctx context.Cont
 					LastSeenAt:   time.Now().UTC().Format(time.RFC3339),
 					Capabilities: caps,
 				})
+				if reg.PreserveProxyName && strings.TrimSpace(reg.Name) != "" {
+					preservedName := strings.TrimSpace(reg.Name)
+					var descPtr *string
+					if d := strings.TrimSpace(reg.Description); d != "" {
+						descPtr = &d
+					}
+					_ = m.store.UpdateAgentMetadata(ctx, proxyID, &preservedName, descPtr)
+				}
 				if hasNewErr {
 					m.Broadcast("agent.upstream_error", map[string]any{
 						"agent_id": proxyID,
@@ -682,9 +700,11 @@ func (m *AgentManager) AttachProxyTransportWithTokenAndRemoteIP(ctx context.Cont
 					endStream("hub http tunnel handler not configured")
 					return
 				}
-				allowedPath := strings.HasPrefix(req.Path, "/v2") || strings.HasPrefix(req.Path, "/api/v1/system/release-assets/")
+				allowedPath := strings.HasPrefix(req.Path, "/v2") ||
+					strings.HasPrefix(req.Path, "/api/v1/system/release-assets/") ||
+					strings.HasPrefix(req.Path, "/api/v1/system/agent-image-tar")
 				if (req.Method != http.MethodGet && req.Method != http.MethodHead) || !allowedPath {
-					endStream("only read-only GET/HEAD /v2/ or /api/v1/system/release-assets/ requests may be tunneled")
+					endStream("only read-only GET/HEAD /v2/, /api/v1/system/release-assets/, or /api/v1/system/agent-image-tar requests may be tunneled")
 					return
 				}
 
