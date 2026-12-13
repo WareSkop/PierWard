@@ -113,6 +113,31 @@ func selectCommunicationIP(remoteIP, reportedIP string) string {
 	return ""
 }
 
+func applyUpstreamCapabilities(existingCaps, newCaps map[string]any, reportedHubURL, fallbackErr, fallbackTarget, fallbackAt string) (hasNewError bool) {
+	if sanitized := protocol.SanitizeUpstreamURL(reportedHubURL); sanitized != "" {
+		newCaps["hub_url"] = sanitized
+	} else if prevURL, ok := existingCaps["hub_url"]; ok {
+		newCaps["hub_url"] = prevURL
+	}
+	if strings.TrimSpace(fallbackErr) != "" {
+		if strings.TrimSpace(fallbackAt) == "" {
+			fallbackAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		newCaps["upstream_error"] = map[string]any{
+			"target_url": protocol.SanitizeUpstreamURL(fallbackTarget),
+			"message":    strings.TrimSpace(fallbackErr),
+			"failed_at":  strings.TrimSpace(fallbackAt),
+		}
+		return true
+	}
+	if _, switching := existingCaps["upstream_switch"]; !switching {
+		if prevErr, ok := existingCaps["upstream_error"]; ok {
+			newCaps["upstream_error"] = prevErr
+		}
+	}
+	return false
+}
+
 // AttachTransport registers an Agent transport (WebSocket or in-memory PipeTransport) and runs its message loop.
 // If issuedToken is non-empty, it is delivered to the Agent in agent.welcome.
 func (m *AgentManager) AttachTransport(ctx context.Context, agentID, initialName, issuedToken string, tr protocol.Transport) error {
@@ -149,6 +174,11 @@ func (m *AgentManager) AttachTransportWithRemoteIP(ctx context.Context, agentID,
 			"restic_version":   hello.ResticVersion,
 			"stacks_dir":       hello.StacksDir,
 		}
+		var existingCaps map[string]any
+		if existing, gErr := m.store.GetAgent(hCtx, agentID); gErr == nil {
+			existingCaps = existing.Capabilities
+		}
+		hasNewErr := applyUpstreamCapabilities(existingCaps, caps, hello.HubURL, hello.UpstreamFallbackError, hello.UpstreamFallbackTarget, hello.UpstreamFallbackAt)
 		_ = m.store.UpsertAgent(hCtx, AgentRecord{
 			ID:           agentID,
 			Name:         name,
@@ -162,6 +192,12 @@ func (m *AgentManager) AttachTransportWithRemoteIP(ctx context.Context, agentID,
 			LastSeenAt:   time.Now().UTC().Format(time.RFC3339),
 			Capabilities: caps,
 		})
+		if hasNewErr {
+			m.Broadcast("agent.upstream_error", map[string]any{
+				"agent_id": agentID,
+				"error":    caps["upstream_error"],
+			})
+		}
 		m.Broadcast("agent.status", map[string]any{"agent_id": agentID, "status": "online"})
 		return protocol.AgentWelcomePayload{
 			AgentID:             agentID,
@@ -240,6 +276,11 @@ func (m *AgentManager) AttachProxyTransport(ctx context.Context, proxyID, proxyN
 
 // AttachProxyTransportWithRemoteIP manages a Proxy-Agent connection with the observed peer IP.
 func (m *AgentManager) AttachProxyTransportWithRemoteIP(ctx context.Context, proxyID, proxyName, remoteIP string, tr protocol.Transport, authFn ProxyAuthFunc) error {
+	return m.AttachProxyTransportWithTokenAndRemoteIP(ctx, proxyID, proxyName, "", remoteIP, tr, authFn)
+}
+
+// AttachProxyTransportWithTokenAndRemoteIP manages a Proxy-Agent connection with an optional issued enrollment token and observed peer IP.
+func (m *AgentManager) AttachProxyTransportWithTokenAndRemoteIP(ctx context.Context, proxyID, proxyName, issuedToken, remoteIP string, tr protocol.Transport, authFn ProxyAuthFunc) error {
 	if tr == nil {
 		return fmt.Errorf("proxy transport is nil")
 	}
@@ -339,6 +380,17 @@ func (m *AgentManager) AttachProxyTransportWithRemoteIP(ctx context.Context, pro
 		}
 	}
 
+	var existingProxyCaps map[string]any
+	if existing, gErr := m.store.GetAgent(ctx, proxyID); gErr == nil {
+		existingProxyCaps = existing.Capabilities
+	}
+	initCaps := map[string]any{"deploy_mode": "proxy", "role": "proxy"}
+	if prevURL, ok := existingProxyCaps["hub_url"]; ok {
+		initCaps["hub_url"] = prevURL
+	}
+	if prevErr, ok := existingProxyCaps["upstream_error"]; ok {
+		initCaps["upstream_error"] = prevErr
+	}
 	_ = m.store.UpsertAgent(ctx, AgentRecord{
 		ID:           proxyID,
 		Name:         proxyName,
@@ -346,7 +398,7 @@ func (m *AgentManager) AttachProxyTransportWithRemoteIP(ctx context.Context, pro
 		Status:       "online",
 		RuntimeType:  "proxy",
 		LastSeenAt:   time.Now().UTC().Format(time.RFC3339),
-		Capabilities: map[string]any{"deploy_mode": "proxy", "role": "proxy"},
+		Capabilities: initCaps,
 	})
 	m.Broadcast("agent.status", map[string]any{"agent_id": proxyID, "status": "online"})
 
@@ -364,23 +416,46 @@ func (m *AgentManager) AttachProxyTransportWithRemoteIP(ctx context.Context, pro
 				if name == "" {
 					name = proxyName
 				}
+				caps := map[string]any{
+					"agent_version": reg.Version,
+					"deploy_mode":   "proxy",
+					"role":          "proxy",
+					"listen_addr":   strings.TrimSpace(reg.ListenAddr),
+					"tls_enabled":   reg.TLSEnabled,
+				}
+				var curCaps map[string]any
+				if existing, gErr := m.store.GetAgent(ctx, proxyID); gErr == nil {
+					curCaps = existing.Capabilities
+				}
+				hasNewErr := applyUpstreamCapabilities(curCaps, caps, reg.HubURL, reg.UpstreamFallbackError, reg.UpstreamFallbackTarget, reg.UpstreamFallbackAt)
 				_ = m.store.UpsertAgent(ctx, AgentRecord{
-					ID:          proxyID,
-					Name:        name,
-					Hostname:    strings.TrimSpace(reg.Hostname),
-					IPAddress:   selectCommunicationIP(remoteIP, reg.IPAddress),
-					Status:      "online",
-					OS:          reg.OS,
-					Arch:        reg.Arch,
-					RuntimeType: "proxy",
-					LastSeenAt:  time.Now().UTC().Format(time.RFC3339),
-					Capabilities: map[string]any{
-						"agent_version": reg.Version,
-						"deploy_mode":   "proxy",
-						"role":          "proxy",
-					},
+					ID:           proxyID,
+					Name:         name,
+					Hostname:     strings.TrimSpace(reg.Hostname),
+					IPAddress:    selectCommunicationIP(remoteIP, reg.IPAddress),
+					Status:       "online",
+					OS:           reg.OS,
+					Arch:         reg.Arch,
+					RuntimeType:  "proxy",
+					LastSeenAt:   time.Now().UTC().Format(time.RFC3339),
+					Capabilities: caps,
 				})
+				if hasNewErr {
+					m.Broadcast("agent.upstream_error", map[string]any{
+						"agent_id": proxyID,
+						"error":    caps["upstream_error"],
+					})
+				}
 				m.Broadcast("agent.status", map[string]any{"agent_id": proxyID, "status": "online", "version": reg.Version})
+
+				welcomeEnv, wErr := protocol.NewEnvelope("hub", proxyID, protocol.TypeProxyWelcome, protocol.ProxyWelcomePayload{
+					ProxyID:    proxyID,
+					ProxyToken: issuedToken,
+				})
+				if wErr == nil {
+					_ = sendToProxy(ctx, welcomeEnv)
+					issuedToken = ""
+				}
 			}
 
 		case protocol.TypeProxyAgentStatus:

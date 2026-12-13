@@ -20,6 +20,25 @@ export interface Agent {
   capabilities?: Record<string, unknown>;
 }
 
+export interface ReconfigureUpstreamRequest {
+  target: string;
+  target_type?: 'hub' | 'proxy';
+  token?: string;
+  use_tls?: boolean;
+  fallback_timeout_sec?: number;
+}
+
+export interface ReconfigureUpstreamResponse {
+  target_url: string;
+  result: {
+    accepted: boolean;
+    previous_url: string;
+    target_url: string;
+    fallback_timeout_sec: number;
+    message?: string;
+  };
+}
+
 export interface HostInterface {
   name: string;
   mac?: string;
@@ -639,6 +658,15 @@ export const api = {
       `/api/v1/agents/${encodeURIComponent(agentId)}/self-update`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),
+  reconfigureAgentUpstream: (agentId: string, payload: ReconfigureUpstreamRequest) =>
+    req<ReconfigureUpstreamResponse>(`/api/v1/agents/${encodeURIComponent(agentId)}/upstream`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  dismissAgentUpstreamError: (agentId: string) =>
+    req<{ ok: boolean }>(`/api/v1/agents/${encodeURIComponent(agentId)}/upstream-error`, {
+      method: 'DELETE',
+    }),
   agentInterfaces: (agentId: string) =>
     req<{ interfaces: HostInterface[] }>(`/api/v1/agents/${encodeURIComponent(agentId)}/interfaces`),
   listAgentVolumes: (agentId: string, stackFilter = '') => {

@@ -113,3 +113,41 @@ func TestDispatcherParallelRPCAndStreams(t *testing.T) {
 		t.Fatal("timed out waiting for streamed envelope")
 	}
 }
+
+func TestNormalizeUpstreamWSURL(t *testing.T) {
+	cases := []struct {
+		input         string
+		kind          string
+		defaultScheme string
+		defaultPort   string
+		want          string
+		wantErr       bool
+	}{
+		{"192.168.10.5", "agent", "ws", "8090", "ws://192.168.10.5:8090/api/v1/agent/ws", false},
+		{"192.168.10.5:8443", "agent", "wss", "8090", "wss://192.168.10.5:8443/api/v1/agent/ws", false},
+		{"192.168.10.5", "proxy", "wss", "8090", "wss://192.168.10.5:8090/api/v1/proxy/ws", false},
+		{"https://hub.example.org", "agent", "ws", "8090", "wss://hub.example.org/api/v1/agent/ws", false},
+		{"http://hub.lan:9000/", "proxy", "wss", "8090", "ws://hub.lan:9000/api/v1/proxy/ws", false},
+		{"wss://user:pass@hub.example.org/custom/ws?foo=bar", "agent", "ws", "8090", "wss://hub.example.org/custom/ws", false},
+		{"[::1]", "agent", "ws", "8090", "ws://[::1]:8090/api/v1/agent/ws", false},
+		{"", "agent", "ws", "8090", "", true},
+		{"ftp://hub.lan", "agent", "ws", "8090", "", true},
+		{"bad host", "agent", "ws", "8090", "", true},
+	}
+
+	for _, tc := range cases {
+		got, err := NormalizeUpstreamWSURL(tc.input, tc.kind, tc.defaultScheme, tc.defaultPort)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("NormalizeUpstreamWSURL(%q) expected error, got %q", tc.input, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("NormalizeUpstreamWSURL(%q) unexpected error: %v", tc.input, err)
+		}
+		if got != tc.want {
+			t.Fatalf("NormalizeUpstreamWSURL(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}

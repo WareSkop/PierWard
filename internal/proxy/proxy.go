@@ -33,13 +33,32 @@ type Config struct {
 	ProxyID            string
 	Name               string
 	HubURL             string
+	HubURLConfigured   bool
 	Token              string
 	ListenAddr         string
 	TLSCertFile        string
 	TLSKeyFile         string
+	DataDir            string
 	Logger             *slog.Logger
+	OnUpstreamUpdated  func(newURL, newToken string)
 	SelfUpdateLauncher func(ctx context.Context, payload protocol.AgentSelfUpdatePayload) (protocol.AgentSelfUpdateResult, error)
 	OnRestartRequested func()
+}
+
+type pendingUpstreamSwitch struct {
+	previousURL   string
+	previousToken string
+	targetURL     string
+	targetToken   string
+	deadline      time.Time
+	timeoutSec    int
+	lastErr       string
+}
+
+type upstreamFallbackReport struct {
+	targetURL string
+	message   string
+	failedAt  string
 }
 
 type downstreamAgent struct {
@@ -69,10 +88,17 @@ type Proxy struct {
 	cfg    Config
 	logger *slog.Logger
 
-	hubMu      sync.RWMutex
-	hubTr      protocol.Transport
-	hubSend    sync.Mutex
-	hubLocalIP string
+	hubMu            sync.RWMutex
+	hubTr            protocol.Transport
+	hubSend          sync.Mutex
+	hubLocalIP       string
+	upstreamMu       sync.Mutex
+	hubURL           string
+	hubURLConfigured bool
+	token            string
+	hubSessionCancel context.CancelFunc
+	pendingSwitch    *pendingUpstreamSwitch
+	fallbackReport   *upstreamFallbackReport
 
 	agentsMu sync.RWMutex
 	agents   map[string]*downstreamAgent
@@ -101,14 +127,63 @@ func New(cfg Config) (*Proxy, error) {
 		logger = slog.Default()
 	}
 	return &Proxy{
-		cfg:         cfg,
-		logger:      logger,
-		agents:      make(map[string]*downstreamAgent),
-		httpStreams: make(map[string]*httpTunnelSlot),
+		cfg:              cfg,
+		logger:           logger,
+		hubURL:           strings.TrimSpace(cfg.HubURL),
+		hubURLConfigured: cfg.HubURLConfigured,
+		token:            strings.TrimSpace(cfg.Token),
+		agents:           make(map[string]*downstreamAgent),
+		httpStreams:      make(map[string]*httpTunnelSlot),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(_ *http.Request) bool { return true },
 		},
 	}, nil
+}
+
+func (p *Proxy) currentHubURL() string {
+	p.upstreamMu.Lock()
+	defer p.upstreamMu.Unlock()
+	return p.hubURL
+}
+
+func (p *Proxy) currentToken() string {
+	p.upstreamMu.Lock()
+	defer p.upstreamMu.Unlock()
+	return p.token
+}
+
+func (p *Proxy) setHubSessionCancel(cancel context.CancelFunc) {
+	p.upstreamMu.Lock()
+	p.hubSessionCancel = cancel
+	p.upstreamMu.Unlock()
+}
+
+func (p *Proxy) cancelHubSession() {
+	p.upstreamMu.Lock()
+	cancel := p.hubSessionCancel
+	p.upstreamMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	p.hubMu.RLock()
+	tr := p.hubTr
+	p.hubMu.RUnlock()
+	if tr != nil {
+		_ = tr.Close()
+	}
+}
+
+func (p *Proxy) persistState(hubURL string, configured bool, tok string) {
+	if strings.TrimSpace(p.cfg.DataDir) == "" {
+		return
+	}
+	_ = SaveState(p.cfg.DataDir, State{
+		ProxyID:          p.cfg.ProxyID,
+		ProxyName:        p.cfg.Name,
+		HubURL:           hubURL,
+		HubURLConfigured: configured,
+		ProxyToken:       tok,
+	})
 }
 
 // Handler returns the HTTP handler for local downstream agent WebSocket connections and health checks.
@@ -241,13 +316,64 @@ func (p *Proxy) Run(ctx context.Context) error {
 	backoff := 1 * time.Second
 	const maxBackoff = 60 * time.Second
 	for {
-		err := p.connectHubOnce(ctx)
+		p.upstreamMu.Lock()
+		pending := p.pendingSwitch
+		if pending != nil && !time.Now().Before(pending.deadline) {
+			reason := strings.TrimSpace(pending.lastErr)
+			if reason == "" {
+				reason = "connection timed out"
+			}
+			p.hubURL = pending.previousURL
+			p.token = pending.previousToken
+			p.fallbackReport = &upstreamFallbackReport{
+				targetURL: protocol.SanitizeUpstreamURL(pending.targetURL),
+				message:   fmt.Sprintf("Target Hub %s was unreachable within %ds; rolled back to previous Hub (%s)", protocol.SanitizeUpstreamURL(pending.targetURL), pending.timeoutSec, reason),
+				failedAt:  time.Now().UTC().Format(time.RFC3339),
+			}
+			p.pendingSwitch = nil
+			pending = nil
+			backoff = 1 * time.Second
+			p.logger.Warn("proxy upstream switch timed out; rolled back to previous hub", "hub_url", p.hubURL, "error", reason)
+		}
+		p.upstreamMu.Unlock()
+
+		sessCtx, sessCancel := context.WithCancel(ctx)
+		p.setHubSessionCancel(sessCancel)
+		err := p.connectHubOnce(sessCtx)
+		sessCancel()
+		p.setHubSessionCancel(nil)
+
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+
+		p.upstreamMu.Lock()
+		activePending := p.pendingSwitch
+		if activePending != nil && err != nil {
+			activePending.lastErr = err.Error()
+		}
+		p.upstreamMu.Unlock()
+
 		if err != nil {
+			if activePending != nil && (errors.Is(err, context.Canceled) || sessCtx.Err() != nil) {
+				backoff = 1 * time.Second
+				continue
+			}
 			p.logger.Warn("hub relay connection lost, reconnecting", "error", err, "backoff", backoff)
-			jitter := time.Duration(float64(backoff) * (0.8 + rand.Float64()*0.4))
+			waitBackoff := backoff
+			if activePending != nil && waitBackoff > 2*time.Second {
+				waitBackoff = 2 * time.Second
+			}
+			jitter := time.Duration(float64(waitBackoff) * (0.8 + rand.Float64()*0.4))
+			if activePending != nil {
+				rem := time.Until(activePending.deadline)
+				if rem <= 0 {
+					continue
+				}
+				if jitter > rem {
+					jitter = rem + 10*time.Millisecond
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -264,16 +390,39 @@ func (p *Proxy) Run(ctx context.Context) error {
 }
 
 func (p *Proxy) connectHubOnce(ctx context.Context) error {
-	if strings.TrimSpace(p.cfg.HubURL) == "" {
+	targetURL := p.currentHubURL()
+	tok := p.currentToken()
+	dialTimeout := 10 * time.Second
+
+	p.upstreamMu.Lock()
+	if p.pendingSwitch != nil {
+		targetURL = p.pendingSwitch.targetURL
+		if p.pendingSwitch.targetToken != "" {
+			tok = p.pendingSwitch.targetToken
+		}
+		rem := time.Until(p.pendingSwitch.deadline)
+		if rem <= 0 {
+			p.upstreamMu.Unlock()
+			return errors.New("upstream switch deadline exceeded")
+		}
+		if rem < dialTimeout {
+			dialTimeout = rem
+		}
+	}
+	p.upstreamMu.Unlock()
+
+	if strings.TrimSpace(targetURL) == "" {
 		return errors.New("hub_url is required")
 	}
 	headers := http.Header{}
-	headers.Set("Authorization", "Bearer "+p.cfg.Token)
+	headers.Set("Authorization", "Bearer "+tok)
 	headers.Set("X-PierWard-Proxy-ID", p.cfg.ProxyID)
 	headers.Set("X-PierWard-Protocol-Version", "1")
 
-	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-	conn, _, err := dialer.DialContext(ctx, p.cfg.HubURL, headers)
+	dialer := websocket.Dialer{HandshakeTimeout: dialTimeout}
+	dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
+	conn, _, err := dialer.DialContext(dialCtx, targetURL, headers)
+	dialCancel()
 	if err != nil {
 		return fmt.Errorf("dial hub proxy ws: %w", err)
 	}
@@ -313,15 +462,33 @@ func (p *Proxy) RunWithHubTransport(ctx context.Context, hubTr protocol.Transpor
 	localIP := p.hubLocalIP
 	p.hubMu.RUnlock()
 
-	regEnv, err := protocol.NewEnvelope(p.cfg.ProxyID, "hub", protocol.TypeProxyRegister, protocol.ProxyRegisterPayload{
-		ProxyID:   p.cfg.ProxyID,
-		Name:      p.cfg.Name,
-		Version:   ProxyVersion,
-		Hostname:  strings.TrimSpace(hostname),
-		IPAddress: localIP,
-		OS:        runtime.GOOS,
-		Arch:      runtime.GOARCH,
-	})
+	p.upstreamMu.Lock()
+	activeHubURL := p.hubURL
+	if p.pendingSwitch != nil {
+		activeHubURL = p.pendingSwitch.targetURL
+	}
+	fb := p.fallbackReport
+	p.upstreamMu.Unlock()
+
+	regPayload := protocol.ProxyRegisterPayload{
+		ProxyID:    p.cfg.ProxyID,
+		Name:       p.cfg.Name,
+		Version:    ProxyVersion,
+		Hostname:   strings.TrimSpace(hostname),
+		IPAddress:  localIP,
+		OS:         runtime.GOOS,
+		Arch:       runtime.GOARCH,
+		HubURL:     protocol.SanitizeUpstreamURL(activeHubURL),
+		ListenAddr: strings.TrimSpace(p.cfg.ListenAddr),
+		TLSEnabled: p.cfg.TLSCertFile != "" && p.cfg.TLSKeyFile != "",
+	}
+	if fb != nil {
+		regPayload.UpstreamFallbackError = fb.message
+		regPayload.UpstreamFallbackTarget = fb.targetURL
+		regPayload.UpstreamFallbackAt = fb.failedAt
+	}
+
+	regEnv, err := protocol.NewEnvelope(p.cfg.ProxyID, "hub", protocol.TypeProxyRegister, regPayload)
 	if err != nil {
 		return err
 	}
@@ -357,10 +524,20 @@ func (p *Proxy) RunWithHubTransport(ctx context.Context, hubTr protocol.Transpor
 			continue
 		}
 		if targetID == p.cfg.ProxyID {
-			if env.Type == protocol.TypeAgentSelfUpdate {
+			switch env.Type {
+			case protocol.TypeProxyWelcome:
+				var welcome protocol.ProxyWelcomePayload
+				_ = protocol.DecodePayload(env, &welcome)
+				p.handleProxyWelcome(activeHubURL, welcome)
+			case protocol.TypeAgentSelfUpdate:
 				reqEnv := env
 				logging.SafeGo(p.logger, "proxy-self-update", func() {
 					p.handleSelfUpdate(ctx, reqEnv)
+				})
+			case protocol.TypeAgentReconfigureUpstream:
+				reqEnv := env
+				logging.SafeGo(p.logger, "proxy-reconfigure-upstream", func() {
+					p.handleReconfigureUpstream(ctx, reqEnv)
 				})
 			}
 			continue
@@ -738,10 +915,10 @@ func (p *Proxy) performSelfUpdate(ctx context.Context, payload protocol.AgentSel
 	if err != nil {
 		return protocol.AgentSelfUpdateResult{}, err
 	}
-	downloadURL := updater.ResolveUpdateURL(p.cfg.HubURL, payload.BinaryURL)
+	downloadURL := updater.ResolveUpdateURL(p.currentHubURL(), payload.BinaryURL)
 	headers := http.Header{}
-	if strings.TrimSpace(p.cfg.Token) != "" {
-		headers.Set("Authorization", "Bearer "+p.cfg.Token)
+	if tok := strings.TrimSpace(p.currentToken()); tok != "" {
+		headers.Set("Authorization", "Bearer "+tok)
 	}
 	if strings.TrimSpace(p.cfg.ProxyID) != "" {
 		headers.Set("X-PierWard-Proxy-ID", p.cfg.ProxyID)
@@ -760,4 +937,108 @@ func (p *Proxy) performSelfUpdate(ctx context.Context, payload protocol.AgentSel
 		Status:     "scheduled",
 		Message:    "proxy binary updated atomically; restarting proxy",
 	}, nil
+}
+
+func (p *Proxy) handleProxyWelcome(connectedURL string, welcome protocol.ProxyWelcomePayload) {
+	var switchedURL, switchedTok string
+	p.upstreamMu.Lock()
+	p.fallbackReport = nil
+	if p.pendingSwitch != nil && connectedURL == p.pendingSwitch.targetURL {
+		p.hubURL = p.pendingSwitch.targetURL
+		p.hubURLConfigured = true
+		nextTok := strings.TrimSpace(welcome.ProxyToken)
+		if nextTok == "" {
+			nextTok = p.pendingSwitch.targetToken
+		}
+		if nextTok != "" {
+			p.token = nextTok
+		}
+		switchedURL = p.hubURL
+		switchedTok = p.token
+		p.pendingSwitch = nil
+	} else if tok := strings.TrimSpace(welcome.ProxyToken); tok != "" {
+		p.token = tok
+	}
+	curURL := p.hubURL
+	configured := p.hubURLConfigured
+	curTok := p.token
+	p.upstreamMu.Unlock()
+
+	if switchedURL != "" {
+		p.persistState(switchedURL, true, switchedTok)
+		if p.cfg.OnUpstreamUpdated != nil {
+			p.cfg.OnUpstreamUpdated(switchedURL, switchedTok)
+		}
+	} else if strings.TrimSpace(welcome.ProxyToken) != "" {
+		p.persistState(curURL, configured, curTok)
+	}
+}
+
+func (p *Proxy) handleReconfigureUpstream(ctx context.Context, req protocol.Envelope) {
+	var payload protocol.ReconfigureUpstreamPayload
+	var rpcRes protocol.RPCResult
+
+	if err := protocol.DecodePayload(req, &payload); err != nil {
+		rpcRes = protocol.RPCResult{
+			Success: false,
+			Error:   &protocol.ErrorInfo{Code: "INVALID_PAYLOAD", Message: err.Error()},
+		}
+	} else if targetURL, nErr := protocol.NormalizeUpstreamWSURL(payload.TargetURL, "proxy", "ws", "8090"); nErr != nil {
+		rpcRes = protocol.RPCResult{
+			Success: false,
+			Error:   &protocol.ErrorInfo{Code: "INVALID_INPUT", Message: nErr.Error()},
+		}
+	} else {
+		timeoutSec := payload.FallbackTimeoutSec
+		if timeoutSec <= 0 {
+			timeoutSec = 120
+		}
+		if timeoutSec > 600 {
+			timeoutSec = 600
+		}
+		prevURL := p.currentHubURL()
+		prevTok := p.currentToken()
+		nextTok := strings.TrimSpace(payload.Token)
+		if nextTok == "" {
+			nextTok = prevTok
+		}
+
+		p.upstreamMu.Lock()
+		p.pendingSwitch = &pendingUpstreamSwitch{
+			previousURL:   prevURL,
+			previousToken: prevTok,
+			targetURL:     targetURL,
+			targetToken:   nextTok,
+			deadline:      time.Now().Add(time.Duration(timeoutSec) * time.Second),
+			timeoutSec:    timeoutSec,
+		}
+		p.fallbackReport = nil
+		p.upstreamMu.Unlock()
+
+		res := protocol.ReconfigureUpstreamResult{
+			Accepted:           true,
+			PreviousURL:        protocol.SanitizeUpstreamURL(prevURL),
+			TargetURL:          protocol.SanitizeUpstreamURL(targetURL),
+			FallbackTimeoutSec: timeoutSec,
+			Message:            "Switching upstream Hub; will roll back automatically if unreachable",
+		}
+		raw, mErr := json.Marshal(res)
+		if mErr != nil {
+			rpcRes = protocol.RPCResult{
+				Success: false,
+				Error:   &protocol.ErrorInfo{Code: "MARSHAL_ERROR", Message: mErr.Error()},
+			}
+		} else {
+			rpcRes = protocol.RPCResult{Success: true, Data: raw}
+			logging.SafeGo(p.logger, "proxy-upstream-switch", func() {
+				time.Sleep(150 * time.Millisecond)
+				p.cancelHubSession()
+			})
+		}
+	}
+
+	reply, rErr := protocol.NewReply(req, p.cfg.ProxyID, protocol.ResultType(req.Type), rpcRes)
+	if rErr == nil {
+		_ = p.sendToHub(ctx, reply)
+	}
 }

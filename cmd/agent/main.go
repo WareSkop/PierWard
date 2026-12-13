@@ -113,7 +113,10 @@ func main() {
 	}
 
 	finalHubURL := strings.TrimSpace(*hubURL)
-	if finalHubURL == "" {
+	if st.HubURLConfigured && strings.TrimSpace(st.HubURL) != "" {
+		finalHubURL = strings.TrimSpace(st.HubURL)
+		log.Info("loaded UI-configured upstream hub URL", "hub_url", finalHubURL)
+	} else if finalHubURL == "" {
 		finalHubURL = st.HubURL
 	}
 	finalAgentID := strings.TrimSpace(*agentID)
@@ -178,11 +181,19 @@ func main() {
 		Adapter:           rAdapter,
 		TelemetryInterval: *telemetryInterval,
 		OnTokenUpdated: func(newTok string) {
+			curSt, _ := agent.LoadState(dDir)
+			saveURL := finalHubURL
+			saveConfigured := st.HubURLConfigured
+			if curSt != nil && strings.TrimSpace(curSt.HubURL) != "" && curSt.HubURLConfigured {
+				saveURL = curSt.HubURL
+				saveConfigured = true
+			}
 			if sErr := agent.SaveState(dDir, agent.State{
-				AgentID:    finalAgentID,
-				AgentName:  finalAgentName,
-				HubURL:     finalHubURL,
-				AgentToken: newTok,
+				AgentID:          finalAgentID,
+				AgentName:        finalAgentName,
+				HubURL:           saveURL,
+				HubURLConfigured: saveConfigured,
+				AgentToken:       newTok,
 			}); sErr != nil {
 				log.Error("failed to persist agent token", "path", agent.StateFilePath(dDir), "error", sErr)
 				return

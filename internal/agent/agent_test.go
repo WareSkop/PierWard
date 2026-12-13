@@ -3,8 +3,13 @@ package agent
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
 	"pierward/internal/protocol"
 	"pierward/internal/runtime"
 )
@@ -76,5 +81,155 @@ func TestAgentHelloReportsHostnameAndIP(t *testing.T) {
 	hello := <-gotHello
 	if hello.Hostname == "" {
 		t.Fatalf("expected non-empty Hostname in agent.hello, got %+v", hello)
+	}
+}
+
+func startMockAgentWSHub(t *testing.T, onHello func(protocol.AgentHelloPayload) protocol.AgentWelcomePayload) (*httptest.Server, chan *protocol.Dispatcher) {
+	t.Helper()
+	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
+	dispCh := make(chan *protocol.Dispatcher, 4)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		tr := protocol.NewWSTransport(conn)
+		disp := protocol.NewDispatcher("hub", tr)
+		disp.Handle(protocol.TypeAgentHello, func(_ context.Context, req protocol.Envelope) (any, error) {
+			var p protocol.AgentHelloPayload
+			if err := protocol.DecodePayload(req, &p); err != nil {
+				return nil, err
+			}
+			return onHello(p), nil
+		})
+		dispCh <- disp
+		_ = disp.Run(r.Context())
+		_ = tr.Close()
+	}))
+	t.Cleanup(srv.Close)
+	return srv, dispCh
+}
+
+func TestAgentUpstreamSwitchAndPersistence(t *testing.T) {
+	dataDir := t.TempDir()
+	helloOld := make(chan protocol.AgentHelloPayload, 2)
+	helloNew := make(chan protocol.AgentHelloPayload, 2)
+
+	oldSrv, oldDispCh := startMockAgentWSHub(t, func(p protocol.AgentHelloPayload) protocol.AgentWelcomePayload {
+		helloOld <- p
+		return protocol.AgentWelcomePayload{AgentID: "ag-switch", HeartbeatIntervalMs: 15000}
+	})
+	newSrv, _ := startMockAgentWSHub(t, func(p protocol.AgentHelloPayload) protocol.AgentWelcomePayload {
+		helloNew <- p
+		return protocol.AgentWelcomePayload{AgentID: "ag-switch", AgentToken: "new-tok-123", HeartbeatIntervalMs: 15000}
+	})
+
+	oldWS := "ws" + strings.TrimPrefix(oldSrv.URL, "http") + "/api/v1/agent/ws"
+	newWS := "ws" + strings.TrimPrefix(newSrv.URL, "http") + "/api/v1/agent/ws"
+
+	switchedCh := make(chan struct{}, 1)
+	ag := New(Config{
+		AgentID:   "ag-switch",
+		AgentName: "ag-switch",
+		HubURL:    oldWS,
+		Token:     "old-tok",
+		DataDir:   dataDir,
+		Adapter:   runtime.NewMockAdapter(),
+		OnUpstreamUpdated: func(_, _ string) {
+			select {
+			case switchedCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = ag.Run(ctx) }()
+
+	<-helloOld
+	disp := <-oldDispCh
+
+	var res protocol.ReconfigureUpstreamResult
+	err := disp.CallRPC(ctx, "ag-switch", protocol.TypeAgentReconfigureUpstream, protocol.ReconfigureUpstreamPayload{
+		TargetURL:          newWS,
+		FallbackTimeoutSec: 5,
+	}, &res)
+	if err != nil || !res.Accepted {
+		t.Fatalf("reconfigure RPC failed: res=%+v err=%v", res, err)
+	}
+
+	select {
+	case p := <-helloNew:
+		if p.HubURL != newWS {
+			t.Fatalf("expected new hub_url %q, got %q", newWS, p.HubURL)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for agent to connect to new hub")
+	}
+
+	select {
+	case <-switchedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for OnUpstreamUpdated callback")
+	}
+
+	st, err := LoadState(dataDir)
+	if err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	if !st.HubURLConfigured || st.HubURL != newWS || st.AgentToken != "new-tok-123" {
+		t.Fatalf("unexpected persisted state after switch: %+v", st)
+	}
+}
+
+func TestAgentUpstreamSwitchAutoRollback(t *testing.T) {
+	helloCh := make(chan protocol.AgentHelloPayload, 4)
+	oldSrv, oldDispCh := startMockAgentWSHub(t, func(p protocol.AgentHelloPayload) protocol.AgentWelcomePayload {
+		helloCh <- p
+		return protocol.AgentWelcomePayload{AgentID: "ag-rb", HeartbeatIntervalMs: 15000}
+	})
+	oldWS := "ws" + strings.TrimPrefix(oldSrv.URL, "http") + "/api/v1/agent/ws"
+
+	// Allocate an unused local port so dialing immediately fails.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := ln.Addr().String()
+	_ = ln.Close()
+	deadWS := "ws://" + deadAddr + "/api/v1/agent/ws"
+
+	ag := New(Config{
+		AgentID:   "ag-rb",
+		AgentName: "ag-rb",
+		HubURL:    oldWS,
+		Token:     "old-tok",
+		Adapter:   runtime.NewMockAdapter(),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = ag.Run(ctx) }()
+
+	<-helloCh
+	disp := <-oldDispCh
+
+	var res protocol.ReconfigureUpstreamResult
+	if err := disp.CallRPC(ctx, "ag-rb", protocol.TypeAgentReconfigureUpstream, protocol.ReconfigureUpstreamPayload{
+		TargetURL:          deadWS,
+		FallbackTimeoutSec: 1,
+	}, &res); err != nil || !res.Accepted {
+		t.Fatalf("reconfigure RPC failed: res=%+v err=%v", res, err)
+	}
+
+	select {
+	case rbHello := <-helloCh:
+		if rbHello.UpstreamFallbackError == "" || rbHello.UpstreamFallbackTarget != deadWS {
+			t.Fatalf("expected fallback error for %s, got %+v", deadWS, rbHello)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("timed out waiting for agent rollback to old hub")
 	}
 }

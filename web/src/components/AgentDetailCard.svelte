@@ -11,6 +11,7 @@
 
   interface Props {
     agent: Agent;
+    proxies?: Agent[];
     componentUpdate?: SystemComponentStatus;
     hasGithubRepo?: boolean;
     onChanged?: () => void | Promise<void>;
@@ -20,6 +21,7 @@
 
   let {
     agent,
+    proxies = [],
     componentUpdate,
     hasGithubRepo = false,
     onChanged,
@@ -31,6 +33,14 @@
   let editName = $state('');
   let editDescription = $state('');
   let savingMeta = $state(false);
+
+  let showUpstreamForm = $state(false);
+  let upstreamMode = $state<'hub' | 'proxy'>('hub');
+  let selectedProxyId = $state('');
+  let upstreamTarget = $state('');
+  let upstreamToken = $state('');
+  let upstreamUseTLS = $state(typeof location !== 'undefined' && location.protocol === 'https:');
+  let switchingUpstream = $state(false);
 
   let interfaces = $state<HostInterface[] | null>(null);
   let showImagesPanel = $state(false);
@@ -53,6 +63,10 @@
     if (id !== lastAgentId) {
       lastAgentId = id;
       editing = false;
+      showUpstreamForm = false;
+      upstreamTarget = '';
+      upstreamToken = '';
+      selectedProxyId = '';
       interfaces = null;
       showImagesPanel = false;
       images = [];
@@ -65,6 +79,77 @@
       error = '';
     }
   });
+
+  let upstreamSwitch = $derived(
+    agent.capabilities?.upstream_switch as { state?: string; target_url?: string; started_at?: string } | undefined,
+  );
+  let upstreamError = $derived(
+    agent.capabilities?.upstream_error as { target_url?: string; message?: string; failed_at?: string } | undefined,
+  );
+  let hasExplicitScheme = $derived(/^(wss?|https?):\/\//i.test(upstreamTarget.trim()));
+
+  function openUpstreamForm() {
+    upstreamMode = agent.proxy_agent_id ? 'proxy' : 'hub';
+    selectedProxyId = agent.proxy_agent_id || '';
+    upstreamTarget = '';
+    upstreamToken = '';
+    upstreamUseTLS = typeof location !== 'undefined' && location.protocol === 'https:';
+    showUpstreamForm = true;
+    error = '';
+    updateMsg = '';
+  }
+
+  function applySelectedProxy(proxyId: string) {
+    selectedProxyId = proxyId;
+    const px = proxies.find((p) => p.id === proxyId);
+    if (!px) return;
+    const host = (px.ip_address || px.hostname || '').trim();
+    if (!host) return;
+    const listenAddr = String(px.capabilities?.listen_addr || ':8443').trim();
+    const portMatch = listenAddr.match(/:(\d+)$/);
+    const port = portMatch ? portMatch[1] : '8443';
+    const tlsEnabled = Boolean(px.capabilities?.tls_enabled);
+    upstreamUseTLS = tlsEnabled;
+    upstreamTarget = `${host}:${port}`;
+  }
+
+  async function submitUpstreamSwitch() {
+    const trimmed = upstreamTarget.trim();
+    if (!trimmed) {
+      error = 'Target IP, host:port, or URL is required';
+      return;
+    }
+    switchingUpstream = true;
+    error = '';
+    updateMsg = '';
+    try {
+      const res = await api.reconfigureAgentUpstream(agent.id, {
+        target: trimmed,
+        target_type: upstreamMode,
+        token: upstreamToken.trim() || undefined,
+        use_tls: hasExplicitScheme ? undefined : upstreamUseTLS,
+        fallback_timeout_sec: 120,
+      });
+      showUpstreamForm = false;
+      updateMsg = `Switching upstream to ${res.target_url}. Automatically rolling back after 2 minutes if unreachable.`;
+      toast.success(`Upstream switch started for ${agent.name}`);
+      await onChanged?.();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to reconfigure upstream';
+    } finally {
+      switchingUpstream = false;
+    }
+  }
+
+  async function dismissUpstreamError() {
+    error = '';
+    try {
+      await api.dismissAgentUpstreamError(agent.id);
+      await onChanged?.();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to dismiss error';
+    }
+  }
 
   function startEdit() {
     editName = agent.name || '';
@@ -271,6 +356,26 @@
   {#if updateMsg}
     <div class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">{updateMsg}</div>
   {/if}
+  {#if upstreamSwitch?.state === 'switching'}
+    <div class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+      Switching upstream to <code class="font-mono">{upstreamSwitch.target_url}</code> — waiting for reconnect (auto-rollback after 2 minutes if unreachable).
+    </div>
+  {/if}
+  {#if upstreamError?.message}
+    <div class="flex items-start justify-between gap-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+      <div class="space-y-0.5">
+        <div class="font-semibold text-rose-300">Upstream Switch Failed (Rolled Back)</div>
+        <div>{upstreamError.message}</div>
+      </div>
+      <button
+        type="button"
+        onclick={dismissUpstreamError}
+        class="shrink-0 rounded border border-rose-400/40 bg-rose-500/20 hover:bg-rose-500/30 px-2 py-0.5 text-[11px] text-rose-100"
+      >
+        Dismiss
+      </button>
+    </div>
+  {/if}
 
   {#if editing}
     <div class="rounded-xl border border-slate-700/80 bg-slate-950 p-3 space-y-2.5 text-xs">
@@ -330,12 +435,121 @@
       {/if}
     </div>
     <div>Last seen: <span class="text-slate-400">{agent.last_seen_at ? agent.last_seen_at.slice(0, 19).replace('T', ' ') : '-'}</span></div>
+    {#if agent.capabilities?.hub_url}
+      <div class="col-span-2">
+        Upstream URL: <code class="font-mono text-sky-300">{String(agent.capabilities.hub_url)}</code>
+      </div>
+    {/if}
     {#if agent.proxy_agent_id}
       <div class="col-span-2">
         Routing: <span class="rounded bg-violet-500/15 px-2 py-0.5 text-[11px] text-violet-300">via Proxy {agent.proxy_agent_id}</span>
       </div>
     {/if}
   </div>
+
+  {#if showUpstreamForm}
+    <div class="rounded-xl border border-sky-500/35 bg-slate-950 p-3.5 space-y-3 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        <strong class="text-white">Change Upstream Hub / Proxy</strong>
+        <span class="text-[11px] text-slate-400">Auto-rollback after 2 minutes if unreachable</span>
+      </div>
+
+      <div class="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onclick={() => (upstreamMode = 'hub')}
+          class="rounded-lg border px-2.5 py-1 text-xs font-medium {upstreamMode === 'hub'
+            ? 'border-sky-500 bg-sky-500/15 text-sky-300'
+            : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'}"
+        >
+          Hub (Direct)
+        </button>
+        <button
+          type="button"
+          onclick={() => (upstreamMode = 'proxy')}
+          class="rounded-lg border px-2.5 py-1 text-xs font-medium {upstreamMode === 'proxy'
+            ? 'border-violet-500 bg-violet-500/15 text-violet-300'
+            : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'}"
+        >
+          Proxy Relay
+        </button>
+      </div>
+
+      {#if upstreamMode === 'proxy' && proxies.length > 0}
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1" for="agent-proxy-select-{agent.id}">
+            Registered Proxy Quick-Select (optional)
+          </label>
+          <select
+            id="agent-proxy-select-{agent.id}"
+            value={selectedProxyId}
+            onchange={(e) => applySelectedProxy((e.target as HTMLSelectElement).value)}
+            class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+          >
+            <option value="">-- Select a known proxy or enter IP manually --</option>
+            {#each proxies as px (px.id)}
+              <option value={px.id}>
+                {px.name} ({px.ip_address || px.hostname || px.id}) · {px.status}
+              </option>
+            {/each}
+          </select>
+        </div>
+      {/if}
+
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1" for="agent-upstream-target-{agent.id}">
+          Target {upstreamMode === 'proxy' ? 'Proxy' : 'Hub'} IP, Host:Port, or URL
+        </label>
+        <input
+          id="agent-upstream-target-{agent.id}"
+          bind:value={upstreamTarget}
+          placeholder={upstreamMode === 'proxy' ? 'e.g. 192.168.10.5 or 192.168.10.5:8443' : 'e.g. 192.168.10.10 or wss://hub.example.org'}
+          class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:border-sky-500 focus:outline-none"
+        />
+      </div>
+
+      {#if !hasExplicitScheme}
+        <label class="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+          <input type="checkbox" bind:checked={upstreamUseTLS} class="rounded border-slate-600 bg-slate-900" />
+          <span>Use TLS (<code class="font-mono">wss://</code>)</span>
+        </label>
+      {/if}
+
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1" for="agent-upstream-token-{agent.id}">
+          Enrollment Token (optional)
+        </label>
+        <input
+          id="agent-upstream-token-{agent.id}"
+          bind:value={upstreamToken}
+          placeholder="Leave empty to keep existing agent token (same Hub or failover Hub)"
+          class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:border-sky-500 focus:outline-none"
+        />
+        <p class="mt-1 text-[11px] text-slate-500">
+          Only required when moving to a separate Hub instance with a different database.
+        </p>
+      </div>
+
+      <div class="flex justify-end gap-2">
+        <button
+          type="button"
+          onclick={() => (showUpstreamForm = false)}
+          disabled={switchingUpstream}
+          class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1 text-slate-300"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onclick={submitUpstreamSwitch}
+          disabled={switchingUpstream || !upstreamTarget.trim()}
+          class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-3 py-1 font-semibold text-slate-950"
+        >
+          {switchingUpstream ? 'Applying...' : 'Apply & Switch'}
+        </button>
+      </div>
+    </div>
+  {/if}
 
   {#if interfaces}
     <div class="rounded-lg border border-slate-800 bg-slate-950 p-2.5 space-y-1 text-xs">
@@ -355,6 +569,13 @@
       {editing ? 'Close Edit' : 'Edit'}
     </button>
     {#if agent.status === 'online'}
+      <button
+        type="button"
+        onclick={() => (showUpstreamForm ? (showUpstreamForm = false) : openUpstreamForm())}
+        class="rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 px-3 py-1.5 text-xs text-violet-300"
+      >
+        {showUpstreamForm ? 'Close Hub / Proxy' : 'Change Hub / Proxy'}
+      </button>
       <button onclick={loadInterfaces} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs text-slate-200">
         Fetch Interfaces
       </button>

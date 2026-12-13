@@ -228,6 +228,32 @@ func (s *Store) UpdateAgentProxyID(ctx context.Context, id, proxyAgentID string)
 	return err
 }
 
+func (s *Store) UpdateAgentCapabilities(ctx context.Context, id string, mutate func(caps map[string]any)) error {
+	ag, err := s.GetAgent(ctx, id)
+	if err != nil {
+		return err
+	}
+	caps := make(map[string]any, len(ag.Capabilities))
+	for k, v := range ag.Capabilities {
+		caps[k] = v
+	}
+	if mutate != nil {
+		mutate(caps)
+	}
+	capsBytes, err := json.Marshal(caps)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE agents SET capabilities_json = ? WHERE id = ?`, string(capsBytes), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) UpdateAgentStatus(ctx context.Context, id, status string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE agents SET status = ?, last_seen_at = ? WHERE id = ?`,
 		status, time.Now().UTC().Format(time.RFC3339), id)

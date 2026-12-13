@@ -16,11 +16,12 @@ const stateFileName = "agent-state.json"
 
 // State stores persistent Agent identity and credentials across restarts.
 type State struct {
-	AgentID    string `json:"agent_id"`
-	AgentName  string `json:"agent_name,omitempty"`
-	HubURL     string `json:"hub_url"`
-	AgentToken string `json:"agent_token"`
-	UpdatedAt  string `json:"updated_at"`
+	AgentID          string `json:"agent_id"`
+	AgentName        string `json:"agent_name,omitempty"`
+	HubURL           string `json:"hub_url"`
+	HubURLConfigured bool   `json:"hub_url_configured,omitempty"`
+	AgentToken       string `json:"agent_token"`
+	UpdatedAt        string `json:"updated_at"`
 }
 
 // StateFilePath returns the path to the persistent agent state file inside dataDir.

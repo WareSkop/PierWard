@@ -63,7 +63,7 @@ Docker or Podman is already installed on container hosts. Therefore, the Agent i
 2. **`network_mode: host` (Recommended):**
    The agent opens **no** inbound ports (outbound WSS only). Running with `network_mode: host` lets `ListHostInterfaces()` observe real host NICs (e.g., `eth0`, `enp3s0`, VLANs) for `macvlan`/`ipvlan` networks instead of an isolated bridge interface.
 3. **Persistent Agent Data Volume (`/data`):**
-   The persistent agent token issued during enrollment is saved with mode `0600` inside `/data/agent-state.json`. This allows the agent to survive container restarts and self-updates without re-enrollment.
+   The persistent agent token issued during enrollment is saved with mode `0600` inside `/data/agent-state.json`. When an Agent's upstream Hub/Proxy URL is reconfigured from the Web UI (`hub_url_configured: true`), that URL is persisted in `agent-state.json` and takes precedence over bootstrap `--hub-url` / `PIERWARD_HUB_URL` across container or binary restarts. This allows the agent to survive restarts and self-updates without re-enrollment.
 4. **Sockets, Host Metrics & Restic Backups:**
    - **Container Socket:** Mount `/var/run/docker.sock:/var/run/docker.sock` (or `/run/podman/podman.sock`).
    - **Host Metrics (`gopsutil`):** Optional read-only mounts `/proc:/host/proc:ro` and `/sys:/host/sys:ro`.
@@ -211,8 +211,9 @@ The **Proxy-Agent** acts as a lightweight relay in DMZs, branch offices, or isol
   - **Windows Setup Installer (`pierward-proxy-setup-windows-amd64.exe`):** Built automatically on every GitHub Release (`deploy/windows/pierward-proxy.iss`), available at `https://github.com/WareSkop/PierWard/releases/latest/download/pierward-proxy-setup-windows-amd64.exe`. Installs into `%ProgramFiles%\PierWard\Proxy`, registers/starts `PierWardProxy`, and adds a Windows Firewall rule. Supports silent installation (`/VERYSILENT /HUBURL=wss://hub.example.org/api/v1/proxy/ws /TOKEN=<token> /LISTEN=:8443 /DATADIR=C:\ProgramData\PierWard\Proxy`). On upgrade, leaving `/TOKEN` blank preserves the existing service registration and credentials.
 - **Linux:**
   - Managed via [pierward-proxy.service](../deploy/systemd/pierward-proxy.service) under an unprivileged system user.
-- **Networking & Security:**
+- **Networking, Persistence & Security:**
   - Establishes **only an outbound `wss://` connection** to the Hub (no inbound ports needed at the Hub site).
+  - Persists its identity, token, and UI-reconfigured `hub_url` (`hub_url_configured: true`) with mode `0600` inside `<data-dir>/proxy-state.json`, taking precedence over bootstrap `--hub-url` / `PIERWARD_HUB_URL` across restarts.
   - Accepts local outbound `wss://` connections from isolated agents and forwards `Envelope` messages by `target_id`/`source_id`; agent authentication remains end-to-end at the Hub ([Hub-Agent Protocol](interfaces/hub-agent-protocol.md)).
 
 ---

@@ -7,12 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"pierward/internal/protocol"
 )
 
@@ -340,5 +342,173 @@ func TestProxyReleaseAssetTunnel(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK || string(body) != "agent-binary-bytes" || resp.Header.Get("X-Checksum-SHA256") != "deadbeef" {
 		t.Fatalf("unexpected tunneled response: status=%d body=%q sha=%q", resp.StatusCode, string(body), resp.Header.Get("X-Checksum-SHA256"))
+	}
+}
+
+func TestProxyStatePersistence(t *testing.T) {
+	dir := t.TempDir()
+	st, err := LoadState(dir)
+	if err != nil {
+		t.Fatalf("LoadState empty: %v", err)
+	}
+	if st.ProxyID != "" {
+		t.Fatalf("expected empty state, got %+v", st)
+	}
+	err = SaveState(dir, State{
+		ProxyID:          "proxy-1",
+		ProxyName:        "dmz",
+		HubURL:           "wss://hub.example.org/api/v1/proxy/ws",
+		HubURLConfigured: true,
+		ProxyToken:       "tok-xyz",
+	})
+	if err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+	loaded, err := LoadState(dir)
+	if err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	if loaded.ProxyID != "proxy-1" || !loaded.HubURLConfigured || loaded.ProxyToken != "tok-xyz" {
+		t.Fatalf("unexpected loaded state: %+v", loaded)
+	}
+}
+
+func startMockProxyWSHub(t *testing.T, proxyID, issuedToken string, onRegister func(protocol.ProxyRegisterPayload)) (*httptest.Server, chan protocol.Transport) {
+	t.Helper()
+	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
+	trCh := make(chan protocol.Transport, 4)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		tr := protocol.NewWSTransport(conn)
+		trCh <- tr
+		for {
+			env, err := tr.Receive(r.Context())
+			if err != nil {
+				_ = tr.Close()
+				return
+			}
+			if env.Type == protocol.TypeProxyRegister {
+				var reg protocol.ProxyRegisterPayload
+				if protocol.DecodePayload(env, &reg) == nil && onRegister != nil {
+					onRegister(reg)
+				}
+				wEnv, _ := protocol.NewEnvelope("hub", proxyID, protocol.TypeProxyWelcome, protocol.ProxyWelcomePayload{
+					ProxyID:    proxyID,
+					ProxyToken: issuedToken,
+				})
+				_ = tr.Send(r.Context(), wEnv)
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, trCh
+}
+
+func TestProxyUpstreamSwitchAndRollback(t *testing.T) {
+	dataDir := t.TempDir()
+	regOld := make(chan protocol.ProxyRegisterPayload, 4)
+	regNew := make(chan protocol.ProxyRegisterPayload, 4)
+
+	oldSrv, oldTrCh := startMockProxyWSHub(t, "proxy-sw", "", func(reg protocol.ProxyRegisterPayload) {
+		regOld <- reg
+	})
+	newSrv, _ := startMockProxyWSHub(t, "proxy-sw", "tok-new-hub", func(reg protocol.ProxyRegisterPayload) {
+		regNew <- reg
+	})
+
+	oldWS := "ws" + strings.TrimPrefix(oldSrv.URL, "http") + "/api/v1/proxy/ws"
+	newWS := "ws" + strings.TrimPrefix(newSrv.URL, "http") + "/api/v1/proxy/ws"
+
+	p, err := New(Config{
+		ProxyID: "proxy-sw",
+		Name:    "proxy-sw",
+		HubURL:  oldWS,
+		Token:   "tok-old",
+		DataDir: dataDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = p.Run(ctx) }()
+
+	<-regOld
+	hubTr := <-oldTrCh
+
+	reqEnv, _ := protocol.NewEnvelope("hub", "proxy-sw", protocol.TypeAgentReconfigureUpstream, protocol.ReconfigureUpstreamPayload{
+		TargetURL:          newWS,
+		FallbackTimeoutSec: 5,
+	})
+	if err := hubTr.Send(ctx, reqEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case r := <-regNew:
+		if r.HubURL != newWS {
+			t.Fatalf("expected new hub_url %q, got %q", newWS, r.HubURL)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for proxy to register on new hub")
+	}
+
+	// Allow proxy.welcome to persist state.
+	time.Sleep(150 * time.Millisecond)
+	st, err := LoadState(dataDir)
+	if err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	if !st.HubURLConfigured || st.HubURL != newWS || st.ProxyToken != "tok-new-hub" {
+		t.Fatalf("unexpected persisted proxy state: %+v", st)
+	}
+
+	// Now test rollback when switching to an unreachable hub.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := ln.Addr().String()
+	_ = ln.Close()
+	deadWS := "ws://" + deadAddr + "/api/v1/proxy/ws"
+
+	// Wait for new hub transport and send unreachable reconfigure.
+	rbOldSrv, rbTrCh := startMockProxyWSHub(t, "proxy-rb", "", func(reg protocol.ProxyRegisterPayload) {
+		regOld <- reg
+	})
+	rbWS := "ws" + strings.TrimPrefix(rbOldSrv.URL, "http") + "/api/v1/proxy/ws"
+	p2, err := New(Config{
+		ProxyID: "proxy-rb",
+		Name:    "proxy-rb",
+		HubURL:  rbWS,
+		Token:   "tok-rb",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = p2.Run(ctx) }()
+	<-regOld
+	rbTr := <-rbTrCh
+
+	rbReq, _ := protocol.NewEnvelope("hub", "proxy-rb", protocol.TypeAgentReconfigureUpstream, protocol.ReconfigureUpstreamPayload{
+		TargetURL:          deadWS,
+		FallbackTimeoutSec: 1,
+	})
+	if err := rbTr.Send(ctx, rbReq); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case r := <-regOld:
+		if r.UpstreamFallbackError == "" || r.UpstreamFallbackTarget != deadWS {
+			t.Fatalf("expected rollback error for %s, got %+v", deadWS, r)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("timed out waiting for proxy rollback")
 	}
 }

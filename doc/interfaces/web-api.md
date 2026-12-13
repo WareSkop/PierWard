@@ -46,6 +46,8 @@ This document defines the HTTP and WebSocket interfaces between the embedded Sve
 | `POST` | `/api/v1/agents/enroll-token` | Generate time-limited enrollment token + snippets (`agent_name`, optional `proxy_url`, optional `platform`: `""`\|`"auto"`\|`"linux/amd64"`\|`"linux/arm64"`\|`"linux/arm/v7"`; returns `docker_command`, `compose_yaml`, `binary_command`, `proxy_command`, optional `proxy_docker_command` when `proxy_url` is set) |
 | `GET` | `/api/v1/agents/{id}` | Agent details incl. `description`, `hostname`, `ip_address`, capabilities & used host ports |
 | `PATCH` | `/api/v1/agents/{id}` | Update agent `name` and/or `description` |
+| `POST` | `/api/v1/agents/{id}/upstream` | Reconfigure an online Agent or Proxy to connect to a different Hub or Proxy (`target`, `target_type`, optional `token`, `use_tls`, `fallback_timeout_sec`); automatically rolls back after 2 minutes if unreachable |
+| `DELETE` | `/api/v1/agents/{id}/upstream-error` | Dismiss a reported upstream switch/rollback error banner on an Agent or Proxy |
 | `POST` | `/api/v1/agents/{id}/self-update` | Trigger Agent or Proxy self-update ([Deployment & Self-Update](../deployment.md)) |
 | `DELETE` | `/api/v1/agents/{id}` | Deregister agent |
 | `GET` | `/api/v1/agents/{id}/volumes` | List named volumes on agent (optional `?stack=`) |

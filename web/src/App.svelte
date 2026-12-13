@@ -7,6 +7,7 @@
   import DashboardView from './components/DashboardView.svelte';
   import StacksView from './components/StacksView.svelte';
   import AgentsView from './components/AgentsView.svelte';
+  import ProxiesView from './components/ProxiesView.svelte';
   import NetworksView from './components/NetworksView.svelte';
   import VolumesView from './components/VolumesView.svelte';
   import BackupsView from './components/BackupsView.svelte';
@@ -21,6 +22,7 @@
     | 'dashboard'
     | 'stacks'
     | 'agents'
+    | 'proxies'
     | 'networks'
     | 'volumes'
     | 'backups'
@@ -32,6 +34,7 @@
     'dashboard',
     'stacks',
     'agents',
+    'proxies',
     'networks',
     'volumes',
     'backups',
@@ -57,7 +60,7 @@
   let loading = $state(true);
   let setupRequired = $state(false);
   let user = $state<User | null>(null);
-  let version = $state('0.7.0');
+  let version = $state('0.7.1');
 
   let view = $state<ViewId>(parseHashView());
   let sidebarCollapsed = $state(
@@ -69,9 +72,12 @@
   let openVolumeTarget = $state<{ agentId: string; volumeName: string; fromStack?: { id: string; name: string } } | null>(null);
   let returnStackId = $state<string | null>(null);
   let targetAgentId = $state<string | null>(null);
+  let targetProxyId = $state<string | null>(null);
   let settingsInitialTab = $state<'git' | 'registries' | 'notifications'>('git');
 
   let agents = $state<Agent[]>([]);
+  let runtimeAgents = $derived(agents.filter((a) => a.runtime_type !== 'proxy'));
+  let proxyAgents = $derived(agents.filter((a) => a.runtime_type === 'proxy'));
   let networks = $state<NetworkRecord[]>([]);
   let stacksCache = $state<Stack[]>([]);
   let systemUpdatesCount = $state(0);
@@ -103,6 +109,7 @@
       title: 'Infrastructure',
       items: [
         { id: 'agents', label: 'Agents', icon: 'server' },
+        { id: 'proxies', label: 'Proxies', icon: 'globe' },
         { id: 'networks', label: 'Networks & IPAM', icon: 'network' },
       ],
     },
@@ -123,7 +130,8 @@
   const pageMeta: Record<ViewId, { title: string; subtitle: string }> = {
     dashboard: { title: 'Dashboard', subtitle: 'Infrastructure topology & health overview' },
     stacks: { title: 'Stacks', subtitle: 'Compose workloads & external containers' },
-    agents: { title: 'Agents & Proxies', subtitle: 'Connected runtime nodes & relay proxies' },
+    agents: { title: 'Agents', subtitle: 'Connected container runtime nodes' },
+    proxies: { title: 'Proxies', subtitle: 'Relay proxies for isolated networks' },
     networks: { title: 'Networks & IPAM', subtitle: 'Managed bridge, macvlan & ipvlan pools' },
     volumes: { title: 'Volumes', subtitle: 'Named volumes & file browser' },
     backups: { title: 'Backups', subtitle: 'Targets, GFS policies & snapshot restore' },
@@ -193,7 +201,7 @@
       }
     }
 
-    for (const ag of agents) {
+    for (const ag of runtimeAgents) {
       if (
         !q ||
         ag.name.toLowerCase().includes(q) ||
@@ -209,6 +217,27 @@
           action: () => {
             targetAgentId = ag.id;
             navigateTo('agents');
+          },
+        });
+      }
+    }
+
+    for (const px of proxyAgents) {
+      if (
+        !q ||
+        px.name.toLowerCase().includes(q) ||
+        (px.ip_address ?? '').toLowerCase().includes(q) ||
+        px.id.toLowerCase().includes(q)
+      ) {
+        results.push({
+          id: `px-${px.id}`,
+          group: 'Proxies',
+          label: px.name,
+          sub: `${px.status} · ${px.ip_address || px.hostname || px.os}`,
+          icon: 'globe',
+          action: () => {
+            targetProxyId = px.id;
+            navigateTo('proxies');
           },
         });
       }
@@ -409,7 +438,9 @@
 
                 {#if !sidebarCollapsed}
                   {#if item.id === 'agents'}
-                    <span class="rounded-full bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300">{agents.length}</span>
+                    <span class="rounded-full bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300">{runtimeAgents.length}</span>
+                  {:else if item.id === 'proxies'}
+                    <span class="rounded-full bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300">{proxyAgents.length}</span>
                   {:else if item.id === 'networks'}
                     <span class="rounded-full bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300">{networks.length}</span>
                   {:else if item.id === 'updates' && systemUpdatesCount > 0}
@@ -511,8 +542,14 @@
               navigateTo('stacks');
             }}
             onOpenAgent={(agentId) => {
-              targetAgentId = agentId;
-              navigateTo('agents');
+              const target = agents.find((a) => a.id === agentId);
+              if (target?.runtime_type === 'proxy') {
+                targetProxyId = agentId;
+                navigateTo('proxies');
+              } else {
+                targetAgentId = agentId;
+                navigateTo('agents');
+              }
             }}
             onOpenLogs={() => {
               navigateTo('observability');
@@ -535,6 +572,13 @@
             {agents}
             initialAgentId={targetAgentId}
             onInitialAgentConsumed={() => (targetAgentId = null)}
+            onChanged={refreshShared}
+          />
+        {:else if view === 'proxies'}
+          <ProxiesView
+            {agents}
+            initialProxyId={targetProxyId}
+            onInitialProxyConsumed={() => (targetProxyId = null)}
             onChanged={refreshShared}
           />
         {:else if view === 'networks'}

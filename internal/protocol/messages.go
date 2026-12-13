@@ -72,20 +72,22 @@ const (
 	TypeImageUploadChunk  = "image.upload.chunk"
 	TypeImageUploadFinish = "image.upload.finish"
 	TypeImageUploadAbort  = "image.upload.abort"
-	TypeProxyRegister     = "proxy.register"
-	TypeProxyAgentStatus  = "proxy.agent_status"
-	TypeProxyRouteError   = "proxy.route_error"
-	TypeProxyHTTPRequest  = "proxy.http.request"
-	TypeProxyHTTPHead     = "proxy.http.head"
-	TypeProxyHTTPChunk    = "proxy.http.chunk"
-	TypeProxyHTTPEnd      = "proxy.http.end"
-	TypeProxyHTTPAbort    = "proxy.http.abort"
-	TypeAgentSelfUpdate   = "agent.self_update"
-	TypeAgentHTTPRequest  = "agent.http.request"
-	TypeAgentHTTPHead     = "agent.http.head"
-	TypeAgentHTTPChunk    = "agent.http.chunk"
-	TypeAgentHTTPEnd      = "agent.http.end"
-	TypeAgentHTTPAbort    = "agent.http.abort"
+	TypeProxyRegister            = "proxy.register"
+	TypeProxyWelcome             = "proxy.welcome"
+	TypeProxyAgentStatus         = "proxy.agent_status"
+	TypeProxyRouteError          = "proxy.route_error"
+	TypeProxyHTTPRequest         = "proxy.http.request"
+	TypeProxyHTTPHead            = "proxy.http.head"
+	TypeProxyHTTPChunk           = "proxy.http.chunk"
+	TypeProxyHTTPEnd             = "proxy.http.end"
+	TypeProxyHTTPAbort           = "proxy.http.abort"
+	TypeAgentSelfUpdate          = "agent.self_update"
+	TypeAgentReconfigureUpstream = "agent.reconfigure_upstream"
+	TypeAgentHTTPRequest         = "agent.http.request"
+	TypeAgentHTTPHead            = "agent.http.head"
+	TypeAgentHTTPChunk           = "agent.http.chunk"
+	TypeAgentHTTPEnd             = "agent.http.end"
+	TypeAgentHTTPAbort           = "agent.http.abort"
 )
 
 // ResultType returns the canonical RPC response message type for a request type.
@@ -106,8 +108,12 @@ type AgentHelloPayload struct {
 	RuntimeVersion  string `json:"runtime_version"`
 	Rootless        bool   `json:"rootless"`
 	ComposeProvider string `json:"compose_provider"`
-	ResticVersion   string `json:"restic_version,omitempty"`
-	StacksDir       string `json:"stacks_dir"`
+	ResticVersion          string `json:"restic_version,omitempty"`
+	StacksDir              string `json:"stacks_dir"`
+	HubURL                 string `json:"hub_url,omitempty"`
+	UpstreamFallbackError  string `json:"upstream_fallback_error,omitempty"`
+	UpstreamFallbackTarget string `json:"upstream_fallback_target,omitempty"`
+	UpstreamFallbackAt     string `json:"upstream_fallback_at,omitempty"`
 }
 
 type AgentWelcomePayload struct {
@@ -473,13 +479,41 @@ type MetricsBatchPayload struct {
 
 // ProxyRegisterPayload announces a Proxy-Agent relay to the Hub.
 type ProxyRegisterPayload struct {
-	ProxyID   string `json:"proxy_id"`
-	Name      string `json:"name"`
-	Version   string `json:"version"`
-	Hostname  string `json:"hostname,omitempty"`
-	IPAddress string `json:"ip_address,omitempty"`
-	OS        string `json:"os"`
-	Arch      string `json:"arch"`
+	ProxyID                string `json:"proxy_id"`
+	Name                   string `json:"name"`
+	Version                string `json:"version"`
+	Hostname               string `json:"hostname,omitempty"`
+	IPAddress              string `json:"ip_address,omitempty"`
+	OS                     string `json:"os"`
+	Arch                   string `json:"arch"`
+	HubURL                 string `json:"hub_url,omitempty"`
+	ListenAddr             string `json:"listen_addr,omitempty"`
+	TLSEnabled             bool   `json:"tls_enabled,omitempty"`
+	UpstreamFallbackError  string `json:"upstream_fallback_error,omitempty"`
+	UpstreamFallbackTarget string `json:"upstream_fallback_target,omitempty"`
+	UpstreamFallbackAt     string `json:"upstream_fallback_at,omitempty"`
+}
+
+// ProxyWelcomePayload confirms Proxy registration and delivers an issued persistent token on enrollment.
+type ProxyWelcomePayload struct {
+	ProxyID    string `json:"proxy_id"`
+	ProxyToken string `json:"proxy_token,omitempty"`
+}
+
+// ReconfigureUpstreamPayload instructs an Agent or Proxy to switch its upstream Hub or Proxy URL.
+type ReconfigureUpstreamPayload struct {
+	TargetURL          string `json:"target_url"`
+	Token              string `json:"token,omitempty"`
+	FallbackTimeoutSec int    `json:"fallback_timeout_sec,omitempty"`
+}
+
+// ReconfigureUpstreamResult acknowledges an upstream switch request before the session reconnects.
+type ReconfigureUpstreamResult struct {
+	Accepted           bool   `json:"accepted"`
+	PreviousURL        string `json:"previous_url"`
+	TargetURL          string `json:"target_url"`
+	FallbackTimeoutSec int    `json:"fallback_timeout_sec"`
+	Message            string `json:"message,omitempty"`
 }
 
 // ProxyAgentStatusPayload notifies the Hub when a downstream agent connects or disconnects at a proxy.

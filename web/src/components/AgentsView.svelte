@@ -38,8 +38,8 @@
   // List filters & expandable details
   let search = $state('');
   let statusFilter = $state<'all' | 'online' | 'offline'>('all');
-  let typeFilter = $state<'all' | 'runtime' | 'proxy'>('all');
   let expandedIds = $state<Record<string, boolean>>({});
+  let seenUpstreamErrors = $state<Record<string, string>>({});
 
   $effect(() => {
     if (error) toast.error(error);
@@ -53,17 +53,15 @@
     return map;
   });
 
-  let onlineCount = $derived(agents.filter((a) => a.status === 'online').length);
-  let offlineCount = $derived(agents.length - onlineCount);
-  let proxyCount = $derived(agents.filter((a) => a.runtime_type === 'proxy').length);
-  let runtimeCount = $derived(agents.length - proxyCount);
+  let runtimeAgents = $derived(agents.filter((a) => a.runtime_type !== 'proxy'));
+  let proxyAgents = $derived(agents.filter((a) => a.runtime_type === 'proxy'));
+  let onlineCount = $derived(runtimeAgents.filter((a) => a.status === 'online').length);
+  let offlineCount = $derived(runtimeAgents.length - onlineCount);
 
   let filteredAgents = $derived(
-    agents.filter((ag) => {
+    runtimeAgents.filter((ag) => {
       if (statusFilter === 'online' && ag.status !== 'online') return false;
       if (statusFilter === 'offline' && ag.status === 'online') return false;
-      if (typeFilter === 'proxy' && ag.runtime_type !== 'proxy') return false;
-      if (typeFilter === 'runtime' && ag.runtime_type === 'proxy') return false;
 
       const q = search.trim().toLowerCase();
       if (!q) return true;
@@ -76,6 +74,30 @@
       );
     }),
   );
+
+  $effect(() => {
+    const switching = runtimeAgents.some(
+      (ag) => (ag.capabilities?.upstream_switch as { state?: string } | undefined)?.state === 'switching',
+    );
+    if (!switching) return;
+    const timer = setInterval(() => {
+      onChanged();
+    }, 5000);
+    return () => clearInterval(timer);
+  });
+
+  $effect(() => {
+    for (const ag of runtimeAgents) {
+      const upErr = ag.capabilities?.upstream_error as { message?: string; failed_at?: string } | undefined;
+      if (upErr?.message) {
+        const key = upErr.failed_at || upErr.message;
+        if (seenUpstreamErrors[ag.id] !== key) {
+          seenUpstreamErrors = { ...seenUpstreamErrors, [ag.id]: key };
+          toast.error(`${ag.name}: ${upErr.message}`);
+        }
+      }
+    }
+  });
 
   function toggleExpanded(id: string) {
     expandedIds = { ...expandedIds, [id]: !expandedIds[id] };
@@ -148,9 +170,9 @@
   <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h2 class="text-base font-semibold text-white">Agents ({filteredAgents.length} / {agents.length})</h2>
+        <h2 class="text-base font-semibold text-white">Agents ({filteredAgents.length} / {runtimeAgents.length})</h2>
         <p class="text-xs text-slate-400">
-          Filter by name, IP address, or description and expand any row to manage host interfaces, images, metadata, or updates.
+          Filter by name, IP address, or description and expand any row to manage host interfaces, images, upstream Hub/Proxy routing, or updates.
         </p>
       </div>
       <button
@@ -163,7 +185,7 @@
       </button>
     </div>
 
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
       <div class="space-y-1 md:col-span-2">
         <label
           for="agent-search"
@@ -190,24 +212,9 @@
           bind:value={statusFilter}
           class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
         >
-          <option value="all">All ({agents.length})</option>
+          <option value="all">All ({runtimeAgents.length})</option>
           <option value="online">Online ({onlineCount})</option>
           <option value="offline">Offline ({offlineCount})</option>
-        </select>
-      </div>
-
-      <div class="space-y-1">
-        <label for="agent-type-filter" class="block text-[11px] font-medium text-slate-400">
-          Agent Type
-        </label>
-        <select
-          id="agent-type-filter"
-          bind:value={typeFilter}
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-        >
-          <option value="all">All ({agents.length})</option>
-          <option value="runtime">Runtime Agents ({runtimeCount})</option>
-          <option value="proxy">Proxy Agents ({proxyCount})</option>
         </select>
       </div>
     </div>
@@ -280,6 +287,7 @@
               <div class="border-t border-slate-800 pt-3">
                 <AgentDetailCard
                   agent={ag}
+                  proxies={proxyAgents}
                   componentUpdate={componentUpdatesById[ag.id]}
                   hasGithubRepo={Boolean(sysStatus?.config?.github_repo)}
                   {onChanged}

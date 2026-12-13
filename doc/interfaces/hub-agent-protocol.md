@@ -88,10 +88,11 @@ type Envelope struct {
 ### 3.1 Control & Lifecycle
 | Type | Direction | Description |
 | :--- | :--- | :--- |
-| `agent.hello` | Agent → Hub | Capabilities, runtime info, host metadata after connect |
+| `agent.hello` | Agent → Hub | Capabilities, runtime info, host metadata after connect (optional `hub_url`, `upstream_fallback_error`, `upstream_fallback_target`, `upstream_fallback_at`) |
 | `agent.welcome` | Hub → Agent | Confirmation, assigned token (if enrolled) and heartbeat interval |
 | `agent.heartbeat` | Bidirectional | Keepalive including timestamp & offline buffer usage |
-| `proxy.register` | Proxy → Hub | Proxy-Agent registers as relay (incl. `hostname`, `ip_address`) |
+| `proxy.register` | Proxy → Hub | Proxy-Agent registers as relay (incl. `hostname`, `ip_address`, `hub_url`, `listen_addr`, `tls_enabled`, optional `upstream_fallback_*`) |
+| `proxy.welcome` | Hub → Proxy | Confirmation and assigned persistent `proxy_token` (if enrolled) |
 | `proxy.agent_status` | Proxy → Hub | Proxy reports connect/disconnect of a downstream agent (incl. `remote_ip` on connect) |
 | `proxy.route_error` | Proxy ↔ Hub | Target agent unreachable, unauthorized, or `hop_count` exceeded |
 
@@ -138,6 +139,7 @@ Every request carries `id`; the reply sets `correlation_id = request.id`. Errors
 | `volume.files.list` / `volume.file.read` / `volume.file.write` / `volume.file.mkdir` / `volume.file.delete` | Hub → Agent | Browse, read, edit, create directories, and delete files inside a volume |
 | `volume.file.download.*` / `volume.file.upload.*` | Hub → Agent | Chunked file/folder (`.tar.gz`) download and multipart upload into a volume |
 | `agent.self_update` | Hub → Agent | Trigger Agent/Proxy self-update (Variant A one-shot helper or signed binary update) |
+| `agent.reconfigure_upstream` | Hub → Agent/Proxy | Reconfigure upstream Hub or Proxy WebSocket URL (`target_url`, optional `token`, `fallback_timeout_sec` defaulting to `120`). If the new target is unreachable within the timeout, the Agent/Proxy automatically rolls back to the previous upstream URL and reports `upstream_fallback_error` on reconnect |
 
 ### 3.3 Streaming (`stream_id` Multiplexing)
 | Type | Direction | Description |

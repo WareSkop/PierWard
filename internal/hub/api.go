@@ -194,6 +194,8 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 	mux.HandleFunc("POST /api/v1/agents/enroll-token", s.requireAuth(s.handleCreateEnrollToken))
 	mux.HandleFunc("GET /api/v1/agents/{id}", s.requireAuth(s.handleGetAgent))
 	mux.HandleFunc("PATCH /api/v1/agents/{id}", s.requireAuth(s.handlePatchAgent))
+	mux.HandleFunc("POST /api/v1/agents/{id}/upstream", s.requireAuth(s.handleReconfigureAgentUpstream))
+	mux.HandleFunc("DELETE /api/v1/agents/{id}/upstream-error", s.requireAuth(s.handleDismissAgentUpstreamError))
 	mux.HandleFunc("POST /api/v1/agents/{id}/self-update", s.requireAuth(s.handleAgentSelfUpdate))
 	mux.HandleFunc("DELETE /api/v1/agents/{id}", s.requireAuth(s.handleDeleteAgent))
 	mux.HandleFunc("GET /api/v1/agents/{id}/interfaces", s.requireAuth(s.handleAgentInterfaces))
@@ -580,6 +582,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	tr := protocol.NewWSTransport(conn)
 	defer tr.Close()
 
+	_ = s.store.UpdateAgentProxyID(r.Context(), resolvedID, "")
 	_ = s.agents.AttachTransportWithRemoteIP(r.Context(), resolvedID, initialName, issuedToken, extractRequestClientIP(r), tr)
 }
 
@@ -591,7 +594,7 @@ func (s *Server) handleProxyWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rawToken := strings.TrimPrefix(authHdr, "Bearer ")
-	resolvedID, initialName, _, err := s.authenticateAgentCredential(r.Context(), proxyID, rawToken, "proxy")
+	resolvedID, initialName, issuedToken, err := s.authenticateAgentCredential(r.Context(), proxyID, rawToken, "proxy")
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "INVALID_PROXY_TOKEN", "Proxy token rejected", nil)
 		return
@@ -604,7 +607,7 @@ func (s *Server) handleProxyWS(w http.ResponseWriter, r *http.Request) {
 	tr := protocol.NewWSTransport(conn)
 	defer tr.Close()
 
-	_ = s.agents.AttachProxyTransportWithRemoteIP(r.Context(), resolvedID, initialName, extractRequestClientIP(r), tr, s.authenticateProxyInboundAgent)
+	_ = s.agents.AttachProxyTransportWithTokenAndRemoteIP(r.Context(), resolvedID, initialName, issuedToken, extractRequestClientIP(r), tr, s.authenticateProxyInboundAgent)
 }
 
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
@@ -825,6 +828,119 @@ func (s *Server) handlePatchAgent(w http.ResponseWriter, r *http.Request) {
 	ag, _ := s.store.GetAgent(r.Context(), id)
 	s.agents.Broadcast("agent.updated", map[string]any{"agent": ag})
 	writeJSON(w, http.StatusOK, map[string]any{"agent": ag})
+}
+
+func (s *Server) handleReconfigureAgentUpstream(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ag, err := s.store.GetAgent(r.Context(), id)
+	if errors.Is(err, ErrNotFound) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Agent not found", nil)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+		return
+	}
+	if _, ok := s.agents.GetConnected(id); !ok {
+		writeError(w, http.StatusConflict, "AGENT_OFFLINE", "Agent or Proxy must be online to reconfigure its upstream address", nil)
+		return
+	}
+
+	var req struct {
+		Target             string `json:"target"`
+		TargetType         string `json:"target_type"` // "hub" | "proxy"
+		Token              string `json:"token"`
+		UseTLS             *bool  `json:"use_tls"`
+		FallbackTimeoutSec int    `json:"fallback_timeout_sec"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
+		return
+	}
+
+	endpointKind := "agent"
+	if strings.EqualFold(ag.RuntimeType, "proxy") {
+		endpointKind = "proxy"
+	}
+
+	defaultScheme := "ws"
+	if req.UseTLS != nil {
+		if *req.UseTLS {
+			defaultScheme = "wss"
+		}
+	} else if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		defaultScheme = "wss"
+	}
+
+	defaultPort := "8090"
+	if strings.EqualFold(strings.TrimSpace(req.TargetType), "proxy") && endpointKind == "agent" {
+		defaultPort = "8443"
+	} else if _, port, splitErr := net.SplitHostPort(strings.TrimSpace(r.Host)); splitErr == nil && port != "" {
+		defaultPort = port
+	}
+
+	targetURL, nErr := protocol.NormalizeUpstreamWSURL(req.Target, endpointKind, defaultScheme, defaultPort)
+	if nErr != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", nErr.Error(), nil)
+		return
+	}
+
+	timeoutSec := req.FallbackTimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = 120
+	}
+
+	callCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	var out protocol.ReconfigureUpstreamResult
+	err = s.agents.CallAgent(callCtx, id, protocol.TypeAgentReconfigureUpstream, protocol.ReconfigureUpstreamPayload{
+		TargetURL:          targetURL,
+		Token:              strings.TrimSpace(req.Token),
+		FallbackTimeoutSec: timeoutSec,
+	}, &out)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "UPSTREAM_RECONFIGURE_FAILED", err.Error(), nil)
+		return
+	}
+
+	sanitizedTarget := protocol.SanitizeUpstreamURL(targetURL)
+	_ = s.store.UpdateAgentCapabilities(r.Context(), id, func(caps map[string]any) {
+		delete(caps, "upstream_error")
+		caps["upstream_switch"] = map[string]any{
+			"state":                "switching",
+			"target_url":           sanitizedTarget,
+			"started_at":           time.Now().UTC().Format(time.RFC3339),
+			"fallback_timeout_sec": out.FallbackTimeoutSec,
+		}
+	})
+	s.agents.Broadcast("agent.upstream_switching", map[string]any{
+		"agent_id":   id,
+		"target_url": sanitizedTarget,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"result":     out,
+		"target_url": sanitizedTarget,
+	})
+}
+
+func (s *Server) handleDismissAgentUpstreamError(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.store.UpdateAgentCapabilities(r.Context(), id, func(caps map[string]any) {
+		delete(caps, "upstream_error")
+		delete(caps, "upstream_switch")
+	})
+	if errors.Is(err, ErrNotFound) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Agent not found", nil)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
+		return
+	}
+	ag, _ := s.store.GetAgent(r.Context(), id)
+	s.agents.Broadcast("agent.updated", map[string]any{"agent": ag})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {

@@ -84,20 +84,49 @@ func main() {
 	defer logger.Close()
 	log := logger.Slog()
 
-	if strings.TrimSpace(*hubURL) == "" || strings.TrimSpace(*token) == "" {
+	st, err := proxy.LoadState(dDir)
+	if err != nil {
+		log.Warn("could not load persisted proxy state", "path", proxy.StateFilePath(dDir), "error", err)
+		st = &proxy.State{}
+	}
+
+	finalHubURL := strings.TrimSpace(*hubURL)
+	if st.HubURLConfigured && strings.TrimSpace(st.HubURL) != "" {
+		finalHubURL = strings.TrimSpace(st.HubURL)
+		log.Info("loaded UI-configured upstream hub URL", "hub_url", finalHubURL)
+	} else if finalHubURL == "" {
+		finalHubURL = st.HubURL
+	}
+	finalProxyID := strings.TrimSpace(*proxyID)
+	if finalProxyID == "" {
+		finalProxyID = st.ProxyID
+	}
+	finalProxyName := strings.TrimSpace(*proxyName)
+	if finalProxyName == "" {
+		finalProxyName = st.ProxyName
+	}
+	finalToken := strings.TrimSpace(*token)
+	if st.ProxyToken != "" && (finalProxyID == "" || st.ProxyID == finalProxyID) {
+		finalToken = st.ProxyToken
+		log.Info("loaded persistent proxy token", "path", proxy.StateFilePath(dDir))
+	}
+
+	if strings.TrimSpace(finalHubURL) == "" || strings.TrimSpace(finalToken) == "" {
 		log.Error("hub-url and token are required")
 		os.Exit(1)
 	}
 
 	cfg := proxy.Config{
-		ProxyID:     *proxyID,
-		Name:        *proxyName,
-		HubURL:      *hubURL,
-		Token:       *token,
-		ListenAddr:  *listenAddr,
-		TLSCertFile: *tlsCertFile,
-		TLSKeyFile:  *tlsKeyFile,
-		Logger:      log,
+		ProxyID:          finalProxyID,
+		Name:             finalProxyName,
+		HubURL:           finalHubURL,
+		HubURLConfigured: st.HubURLConfigured,
+		Token:            finalToken,
+		ListenAddr:       *listenAddr,
+		TLSCertFile:      *tlsCertFile,
+		TLSKeyFile:       *tlsKeyFile,
+		DataDir:          dDir,
+		Logger:           log,
 	}
 
 	runFn := func(ctx context.Context) error {

@@ -52,10 +52,28 @@ type Config struct {
 	ProcRoot           string
 	// OnTokenUpdated is called if an enrollment token is exchanged for a persistent agent token.
 	OnTokenUpdated func(newToken string)
+	// OnUpstreamUpdated is called after an upstream Hub/Proxy switch commits.
+	OnUpstreamUpdated func(newURL, newToken string)
 	// SelfUpdateLauncher optionally overrides container/binary self-update execution in tests.
 	SelfUpdateLauncher func(ctx context.Context, payload protocol.AgentSelfUpdatePayload) (protocol.AgentSelfUpdateResult, error)
 	// OnRestartRequested optionally overrides process restart after binary self-update in tests.
 	OnRestartRequested func()
+}
+
+type pendingUpstreamSwitch struct {
+	previousURL   string
+	previousToken string
+	targetURL     string
+	targetToken   string
+	deadline      time.Time
+	timeoutSec    int
+	lastErr       string
+}
+
+type upstreamFallbackReport struct {
+	targetURL string
+	message   string
+	failedAt  string
 }
 
 type Agent struct {
@@ -65,16 +83,23 @@ type Agent struct {
 	backupTransfers *backupTransferManager
 	volumeFiles     *volumeFileManager
 
-	mu           sync.Mutex
-	streams      map[string]context.CancelFunc
-	dispMu       sync.RWMutex
-	activeDisp   *protocol.Dispatcher
-	statMu       sync.Mutex
-	prevProcStat *telemetry.ProcStatSample
-	token        string
-	tokenMu      sync.RWMutex
-	localIP      string
-	standalone   bool
+	mu               sync.Mutex
+	streams          map[string]context.CancelFunc
+	dispMu           sync.RWMutex
+	activeDisp       *protocol.Dispatcher
+	statMu           sync.Mutex
+	prevProcStat     *telemetry.ProcStatSample
+	token            string
+	tokenMu          sync.RWMutex
+	upstreamMu       sync.Mutex
+	hubURL           string
+	hubURLConfigured bool
+	sessionCancel    context.CancelFunc
+	sessionTr        protocol.Transport
+	pendingSwitch    *pendingUpstreamSwitch
+	fallbackReport   *upstreamFallbackReport
+	localIP          string
+	standalone       bool
 }
 
 func New(cfg Config) *Agent {
@@ -92,14 +117,65 @@ func New(cfg Config) *Agent {
 		cfg.RegistryClient = updater.NewRegistryClient()
 	}
 	return &Agent{
-		cfg:          cfg,
+		cfg:             cfg,
 		RingBuffer:      telemetry.NewRingBuffer(cfg.OfflineBufferBytes),
 		imageUploads:    newImageUploadManager(cfg.Adapter),
 		backupTransfers: newBackupTransferManager(),
 		volumeFiles:     newVolumeFileManager(),
-		streams:      make(map[string]context.CancelFunc),
-		token:        cfg.Token,
+		streams:         make(map[string]context.CancelFunc),
+		token:           cfg.Token,
+		hubURL:          strings.TrimSpace(cfg.HubURL),
 	}
+}
+
+func (a *Agent) currentHubURL() string {
+	a.upstreamMu.Lock()
+	defer a.upstreamMu.Unlock()
+	return a.hubURL
+}
+
+func (a *Agent) currentToken() string {
+	a.tokenMu.RLock()
+	defer a.tokenMu.RUnlock()
+	return a.token
+}
+
+func (a *Agent) setSessionCancel(cancel context.CancelFunc) {
+	a.upstreamMu.Lock()
+	a.sessionCancel = cancel
+	a.upstreamMu.Unlock()
+}
+
+func (a *Agent) setSessionTransport(tr protocol.Transport) {
+	a.upstreamMu.Lock()
+	a.sessionTr = tr
+	a.upstreamMu.Unlock()
+}
+
+func (a *Agent) cancelActiveSession() {
+	a.upstreamMu.Lock()
+	cancel := a.sessionCancel
+	tr := a.sessionTr
+	a.upstreamMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if tr != nil {
+		_ = tr.Close()
+	}
+}
+
+func (a *Agent) persistState(hubURL string, configured bool, tok string) {
+	if strings.TrimSpace(a.cfg.DataDir) == "" {
+		return
+	}
+	_ = SaveState(a.cfg.DataDir, State{
+		AgentID:          a.cfg.AgentID,
+		AgentName:        a.cfg.AgentName,
+		HubURL:           hubURL,
+		HubURLConfigured: configured,
+		AgentToken:       tok,
+	})
 }
 
 // Run connects to the Hub via WebSocket with exponential backoff + jitter until ctx is canceled.
@@ -108,12 +184,66 @@ func (a *Agent) Run(ctx context.Context) error {
 	const maxBackoff = 60 * time.Second
 
 	for {
-		err := a.connectOnce(ctx)
+		a.upstreamMu.Lock()
+		pending := a.pendingSwitch
+		if pending != nil && !time.Now().Before(pending.deadline) {
+			reason := strings.TrimSpace(pending.lastErr)
+			if reason == "" {
+				reason = "connection timed out"
+			}
+			a.hubURL = pending.previousURL
+			a.tokenMu.Lock()
+			a.token = pending.previousToken
+			a.tokenMu.Unlock()
+			a.fallbackReport = &upstreamFallbackReport{
+				targetURL: protocol.SanitizeUpstreamURL(pending.targetURL),
+				message:   fmt.Sprintf("Target Hub/Proxy %s was unreachable within %ds; rolled back to previous Hub (%s)", protocol.SanitizeUpstreamURL(pending.targetURL), pending.timeoutSec, reason),
+				failedAt:  time.Now().UTC().Format(time.RFC3339),
+			}
+			a.pendingSwitch = nil
+			pending = nil
+			backoff = 1 * time.Second
+			slog.Warn("upstream switch timed out; rolled back to previous hub", "hub_url", a.hubURL, "error", reason)
+		}
+		a.upstreamMu.Unlock()
+
+		sessCtx, sessCancel := context.WithCancel(ctx)
+		a.setSessionCancel(sessCancel)
+		err := a.connectOnce(sessCtx)
+		sessCancel()
+		a.setSessionCancel(nil)
+
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+
+		// If the session was canceled intentionally to trigger an immediate upstream switch, reconnect without delay.
+		a.upstreamMu.Lock()
+		activePending := a.pendingSwitch
+		if activePending != nil && err != nil {
+			activePending.lastErr = err.Error()
+		}
+		a.upstreamMu.Unlock()
+
 		if err != nil {
-			jitter := time.Duration(float64(backoff) * (0.8 + rand.Float64()*0.4))
+			if activePending != nil && (errors.Is(err, context.Canceled) || sessCtx.Err() != nil) {
+				backoff = 1 * time.Second
+				continue
+			}
+			waitBackoff := backoff
+			if activePending != nil && waitBackoff > 2*time.Second {
+				waitBackoff = 2 * time.Second
+			}
+			jitter := time.Duration(float64(waitBackoff) * (0.8 + rand.Float64()*0.4))
+			if activePending != nil {
+				rem := time.Until(activePending.deadline)
+				if rem <= 0 {
+					continue
+				}
+				if jitter > rem {
+					jitter = rem + 10*time.Millisecond
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -130,23 +260,46 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 func (a *Agent) connectOnce(ctx context.Context) error {
-	a.tokenMu.RLock()
-	tok := a.token
-	a.tokenMu.RUnlock()
+	targetURL := a.currentHubURL()
+	tok := a.currentToken()
+	dialTimeout := 10 * time.Second
+
+	a.upstreamMu.Lock()
+	if a.pendingSwitch != nil {
+		targetURL = a.pendingSwitch.targetURL
+		if a.pendingSwitch.targetToken != "" {
+			tok = a.pendingSwitch.targetToken
+		}
+		rem := time.Until(a.pendingSwitch.deadline)
+		if rem <= 0 {
+			a.upstreamMu.Unlock()
+			return errors.New("upstream switch deadline exceeded")
+		}
+		if rem < dialTimeout {
+			dialTimeout = rem
+		}
+	}
+	a.upstreamMu.Unlock()
 
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+tok)
 	headers.Set("X-PierWard-Agent-ID", a.cfg.AgentID)
 	headers.Set("X-PierWard-Protocol-Version", "1")
 
-	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-	conn, _, err := dialer.DialContext(ctx, a.cfg.HubURL, headers)
+	dialer := websocket.Dialer{HandshakeTimeout: dialTimeout}
+	dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
+	conn, _, err := dialer.DialContext(dialCtx, targetURL, headers)
+	dialCancel()
 	if err != nil {
 		return fmt.Errorf("dial hub ws: %w", err)
 	}
 	a.setLocalIP(extractLocalConnIP(conn.LocalAddr()))
 	tr := protocol.NewWSTransport(conn)
-	defer tr.Close()
+	a.setSessionTransport(tr)
+	defer func() {
+		a.setSessionTransport(nil)
+		_ = tr.Close()
+	}()
 	return a.RunWithTransport(ctx, tr)
 }
 
@@ -311,8 +464,15 @@ func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) err
 		ipAddr = detectPrimaryHostIP()
 	}
 
-	var welcome protocol.AgentWelcomePayload
-	err = disp.CallRPC(runCtx, "hub", protocol.TypeAgentHello, protocol.AgentHelloPayload{
+	a.upstreamMu.Lock()
+	activeHubURL := a.hubURL
+	if a.pendingSwitch != nil {
+		activeHubURL = a.pendingSwitch.targetURL
+	}
+	fb := a.fallbackReport
+	a.upstreamMu.Unlock()
+
+	helloPayload := protocol.AgentHelloPayload{
 		AgentName:       a.cfg.AgentName,
 		AgentVersion:    AgentVersion,
 		DeployMode:      a.cfg.DeployMode,
@@ -327,16 +487,56 @@ func (a *Agent) RunWithTransport(ctx context.Context, tr protocol.Transport) err
 		ComposeProvider: info.ComposeProvider,
 		ResticVersion:   resticVer,
 		StacksDir:       a.cfg.StacksDir,
-	}, &welcome)
+		HubURL:          protocol.SanitizeUpstreamURL(activeHubURL),
+	}
+	if fb != nil {
+		helloPayload.UpstreamFallbackError = fb.message
+		helloPayload.UpstreamFallbackTarget = fb.targetURL
+		helloPayload.UpstreamFallbackAt = fb.failedAt
+	}
+
+	var welcome protocol.AgentWelcomePayload
+	err = disp.CallRPC(runCtx, "hub", protocol.TypeAgentHello, helloPayload, &welcome)
 	if err != nil {
 		return fmt.Errorf("agent.hello failed: %w", err)
 	}
-	if welcome.AgentToken != "" {
+
+	var switchedURL, switchedTok string
+	a.upstreamMu.Lock()
+	a.fallbackReport = nil
+	if a.pendingSwitch != nil && activeHubURL == a.pendingSwitch.targetURL {
+		a.hubURL = a.pendingSwitch.targetURL
+		a.hubURLConfigured = true
+		nextTok := strings.TrimSpace(welcome.AgentToken)
+		if nextTok == "" {
+			nextTok = a.pendingSwitch.targetToken
+		}
+		if nextTok != "" {
+			a.tokenMu.Lock()
+			a.token = nextTok
+			a.tokenMu.Unlock()
+		}
+		switchedURL = a.hubURL
+		switchedTok = a.currentToken()
+		a.pendingSwitch = nil
+	}
+	configured := a.hubURLConfigured
+	curURL := a.hubURL
+	a.upstreamMu.Unlock()
+
+	if switchedURL != "" {
+		a.persistState(switchedURL, true, switchedTok)
+		if a.cfg.OnUpstreamUpdated != nil {
+			a.cfg.OnUpstreamUpdated(switchedURL, switchedTok)
+		}
+	} else if welcome.AgentToken != "" {
 		a.tokenMu.Lock()
 		a.token = welcome.AgentToken
 		a.tokenMu.Unlock()
 		if a.cfg.OnTokenUpdated != nil {
 			a.cfg.OnTokenUpdated(welcome.AgentToken)
+		} else {
+			a.persistState(curURL, configured, welcome.AgentToken)
 		}
 	}
 	if a.cfg.DataDir != "" {
@@ -1065,6 +1265,56 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 		return a.performSelfUpdate(ctx, p)
 	})
 
+	disp.Handle(protocol.TypeAgentReconfigureUpstream, func(_ context.Context, req protocol.Envelope) (any, error) {
+		var p protocol.ReconfigureUpstreamPayload
+		if err := protocol.DecodePayload(req, &p); err != nil {
+			return nil, err
+		}
+		targetURL, err := protocol.NormalizeUpstreamWSURL(p.TargetURL, "agent", "ws", "8090")
+		if err != nil {
+			return nil, err
+		}
+		timeoutSec := p.FallbackTimeoutSec
+		if timeoutSec <= 0 {
+			timeoutSec = 120
+		}
+		if timeoutSec > 600 {
+			timeoutSec = 600
+		}
+
+		prevURL := a.currentHubURL()
+		prevTok := a.currentToken()
+		nextTok := strings.TrimSpace(p.Token)
+		if nextTok == "" {
+			nextTok = prevTok
+		}
+
+		a.upstreamMu.Lock()
+		a.pendingSwitch = &pendingUpstreamSwitch{
+			previousURL:   prevURL,
+			previousToken: prevTok,
+			targetURL:     targetURL,
+			targetToken:   nextTok,
+			deadline:      time.Now().Add(time.Duration(timeoutSec) * time.Second),
+			timeoutSec:    timeoutSec,
+		}
+		a.fallbackReport = nil
+		a.upstreamMu.Unlock()
+
+		logging.SafeGo(slog.Default(), "agent-upstream-switch", func() {
+			time.Sleep(150 * time.Millisecond)
+			a.cancelActiveSession()
+		})
+
+		return protocol.ReconfigureUpstreamResult{
+			Accepted:           true,
+			PreviousURL:        protocol.SanitizeUpstreamURL(prevURL),
+			TargetURL:          protocol.SanitizeUpstreamURL(targetURL),
+			FallbackTimeoutSec: timeoutSec,
+			Message:            "Switching upstream; will roll back automatically if unreachable",
+		}, nil
+	})
+
 	disp.Handle(protocol.TypeAgentHTTPRequest, func(_ context.Context, req protocol.Envelope) (any, error) {
 		var p protocol.AgentHTTPRequestPayload
 		if err := protocol.DecodePayload(req, &p); err != nil {
@@ -1262,10 +1512,10 @@ func (a *Agent) performSelfUpdate(ctx context.Context, p protocol.AgentSelfUpdat
 	if err != nil {
 		return protocol.AgentSelfUpdateResult{}, err
 	}
-	downloadURL := updater.ResolveUpdateURL(a.cfg.HubURL, p.BinaryURL)
+	downloadURL := updater.ResolveUpdateURL(a.currentHubURL(), p.BinaryURL)
 	headers := http.Header{}
-	if strings.TrimSpace(a.cfg.Token) != "" {
-		headers.Set("Authorization", "Bearer "+a.cfg.Token)
+	if tok := strings.TrimSpace(a.currentToken()); tok != "" {
+		headers.Set("Authorization", "Bearer "+tok)
 	}
 	if strings.TrimSpace(a.cfg.AgentID) != "" {
 		headers.Set("X-PierWard-Agent-ID", a.cfg.AgentID)

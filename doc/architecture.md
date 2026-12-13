@@ -64,6 +64,7 @@ The Agent is a lightweight Go binary (~15–30 MB RAM) running on each container
 ### 2.3 Proxy-Agent (`cmd/proxy`)
 - Accepts outbound `wss://` connections from agents in isolated subnets (e.g., VLANs/DMZs without direct Hub access).
 - Multiplexes envelopes based on `target_id` / `source_id` over its own outbound WSS connection to the Hub.
+- Persists its upstream Hub URL and token in `<data-dir>/proxy-state.json` (`0600`) and supports live Hub reconfiguration with automatic 2-minute rollback if the new Hub is unreachable.
 - Tunnels read-only `/v2/` OCI registry requests from isolated Docker hosts over the same WSS connection (`proxy.http.*`) so neither Proxy nor Agent needs direct internet access or a local Docker daemon on the proxy host.
 - Does not inspect plaintext payloads or store long-lived agent secrets—agents authenticate end-to-end with the Hub.
 
