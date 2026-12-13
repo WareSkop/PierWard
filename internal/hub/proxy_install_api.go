@@ -292,8 +292,14 @@ EXISTING_TLS_CERT=""
 EXISTING_TLS_KEY=""
 EXISTING_TOKEN=""
 
-if [[ -f "${ENV_FILE}" || -x "${BIN_PATH}" ]]; then
+if [[ -f "${ENV_FILE}" || -x "${BIN_PATH}" || -f "${SERVICE_FILE}" ]]; then
   EXISTING_INSTALL=1
+  if [[ -f "${SERVICE_FILE}" ]]; then
+    SVC_BIN="$(awk -F= '/^ExecStart=/{print $2; exit}' "${SERVICE_FILE}" | awk '{print $1}')"
+    if [[ -n "${SVC_BIN}" && "${SVC_BIN}" == /* ]]; then
+      EXISTING_SVC_BIN="${SVC_BIN}"
+    fi
+  fi
   if [[ -f "${ENV_FILE}" ]]; then
     # shellcheck disable=SC1090
     set -a
@@ -314,7 +320,15 @@ fi
 if [[ "${EXISTING_INSTALL}" -eq 1 ]]; then
   echo ""
   echo "[pierward] Existing PierWard Proxy installation detected."
-  if prompt_yes_no "Upgrade binary only and keep current configuration?" "y"; then
+  UPGRADE_DEF="y"
+  if [[ -n "${CALLER_TOKEN}" ]]; then
+    echo "[pierward] A new enrollment token was supplied — choose 'n' to reconfigure with the new token and select network interface."
+    UPGRADE_DEF="n"
+  fi
+  if prompt_yes_no "Upgrade binary only and keep current configuration?" "${UPGRADE_DEF}"; then
+    if [[ -n "${EXISTING_SVC_BIN:-}" && "${EXISTING_SVC_BIN}" != "${BIN_PATH}" ]]; then
+      BIN_PATH="${EXISTING_SVC_BIN}"
+    fi
     UPGRADE_HUB_HTTP="${DEFAULT_HUB_HTTP}"
     download_proxy_binary "${UPGRADE_HUB_HTTP}"
     systemctl daemon-reload
@@ -520,6 +534,11 @@ if ! id -u "${SERVICE_USER}" >/dev/null 2>&1; then
 fi
 install -d -m 0750 -o root -g "${SERVICE_USER}" /etc/pierward
 install -d -m 0750 -o "${SERVICE_USER}" -g "${SERVICE_USER}" "${DATA_DIR}"
+
+# Clear stale proxy-state.json when enrolling with a new token so old credentials cannot override it
+if [[ -n "${CALLER_TOKEN}" || -n "${NEW_TOK:-}" ]]; then
+  rm -f "${DATA_DIR}/proxy-state.json"
+fi
 
 # Write environment file (0640 root:pierward)
 cat > "${ENV_FILE}" <<EOF

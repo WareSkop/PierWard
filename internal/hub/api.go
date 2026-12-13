@@ -779,9 +779,9 @@ volumes:
   pierward_agent_data:`, agentImage, composePlatformLine, hubWS, agentID, agentName, rawTok)
 
 	binaryCmd := fmt.Sprintf(`pierward-agent --hub-url %s --agent-id %s --agent-name %q --token %s`, hubWS, agentID, agentName, rawTok)
-	proxyWS := strings.TrimSuffix(hubWS, "/api/v1/agent/ws") + "/api/v1/proxy/ws"
-	proxyCmd := fmt.Sprintf(`pierward-proxy --hub-url %s --proxy-id %s --proxy-name %q --token %s --listen :8443`, proxyWS, agentID, agentName, rawTok)
 	hubHTTPBase := hubHTTPBaseFromRequest(s.cfg.PublicHubURL, r)
+	proxyWS := strings.Replace(strings.Replace(hubHTTPBase, "https://", "wss://", 1), "http://", "ws://", 1) + "/api/v1/proxy/ws"
+	proxyCmd := fmt.Sprintf(`pierward-proxy --hub-url %s --proxy-id %s --proxy-name %q --token %s --listen :8443`, proxyWS, agentID, agentName, rawTok)
 	proxyInstallCmd := fmt.Sprintf(
 		`curl -fsSL %s | sudo PIERWARD_HUB_URL=%q PIERWARD_PROXY_ID=%q PIERWARD_PROXY_NAME=%q PIERWARD_TOKEN=%q bash`,
 		hubHTTPBase+"/api/v1/install/proxy.sh", proxyWS, agentID, agentName, rawTok,
