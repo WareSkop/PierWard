@@ -52,8 +52,7 @@ type hubDumpEntry struct {
 
 // StreamStackArchive streams a consistent .tar.zst archive of the stack directory,
 // mounted host paths, DB dumps, and fallback named volumes to w.
-func (e *Engine) StreamStackArchive(ctx context.Context, req protocol.BackupHubPullStartPayload, w io.Writer) (HubArchiveSummary, error) {
-	var summary HubArchiveSummary
+func (e *Engine) StreamStackArchive(ctx context.Context, req protocol.BackupHubPullStartPayload, w io.Writer) (summary HubArchiveSummary, retErr error) {
 	stackName := strings.TrimSpace(req.StackName)
 	if stackName == "" {
 		return summary, fmt.Errorf("stack_name is required")
@@ -77,6 +76,31 @@ func (e *Engine) StreamStackArchive(ctx context.Context, req protocol.BackupHubP
 	strategies := ResolveServiceStrategies(containers, inspects, req.Strategies)
 	envMap := ParseEnvMap(req.EnvContent)
 	excludes := append([]string{}, req.Excludes...)
+
+	hookCtx := HookExecContext{
+		StackName:  stackName,
+		Trigger:    req.Trigger,
+		AgentID:    req.AgentID,
+		EnvContent: req.EnvContent,
+		Containers: containers,
+	}
+	if len(req.Hooks) > 0 {
+		if _, err := e.RunHooks(ctx, "pre_backup", hookCtx, req.Hooks); err != nil {
+			return summary, err
+		}
+		defer func() {
+			if retErr == nil {
+				return
+			}
+			errHookCtx := hookCtx
+			errHookCtx.BackupFailed = true
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			if _, postErr := e.RunHooks(cleanupCtx, "post_backup", errHookCtx, req.Hooks); postErr != nil {
+				e.Logger.Warn("post_backup on-error hook failed for hub archive", "stack", stackName, "error", postErr)
+			}
+		}()
+	}
 
 	var dumpContainers []runtime.ContainerInfo
 	var coldTargets []runtime.ContainerInfo
@@ -255,6 +279,13 @@ func (e *Engine) StreamStackArchive(ctx context.Context, req protocol.BackupHubP
 	}
 	if err := zw.Close(); err != nil {
 		return summary, fmt.Errorf("close zstd writer: %w", err)
+	}
+
+	if len(req.Hooks) > 0 {
+		if _, postErr := e.RunHooks(ctx, "post_backup", hookCtx, req.Hooks); postErr != nil {
+			e.Logger.Warn("post_backup hook failed for hub archive", "stack", stackName, "error", postErr)
+			summary.Warnings = append(summary.Warnings, "post_backup hook warning: "+postErr.Error())
+		}
 	}
 	return summary, nil
 }

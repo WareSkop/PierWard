@@ -66,7 +66,16 @@ func OpenStore(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate agents.ip_address: %w", err)
 	}
-	return &Store{db: db}, nil
+	if err := ensureColumn(db, "backup_policies", "hooks_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate backup_policies.hooks_json: %w", err)
+	}
+	st := &Store{db: db}
+	var tmplCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM script_templates").Scan(&tmplCount); err == nil && tmplCount == 0 {
+		_, _ = st.SeedBuiltinScriptTemplates(context.Background())
+	}
+	return st, nil
 }
 
 func ensureColumn(db *sql.DB, table, column, def string) error {
@@ -959,6 +968,38 @@ func (s *Store) DeleteBackupTarget(ctx context.Context, id string) error {
 	return nil
 }
 
+type ScriptParamDef struct {
+	Name         string `json:"name"`
+	DefaultValue string `json:"default_value,omitempty"`
+	Description  string `json:"description,omitempty"`
+}
+
+type ScriptTemplateRecord struct {
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Category    string           `json:"category"` // postgres | mariadb | custom | ...
+	Target      string           `json:"target"`   // host | container
+	Shell       string           `json:"shell"`
+	Script      string           `json:"script"`
+	Params      []ScriptParamDef `json:"params"`
+	TimeoutSec  int              `json:"timeout_sec"`
+	IsBuiltin   bool             `json:"is_builtin"`
+	CreatedAt   string           `json:"created_at"`
+	UpdatedAt   string           `json:"updated_at"`
+}
+
+type BackupHookBinding struct {
+	ID         string            `json:"id"`
+	TemplateID string            `json:"template_id"`
+	Phase      string            `json:"phase"` // pre_backup | post_backup | pre_restore | post_restore
+	Service    string            `json:"service,omitempty"`
+	Params     map[string]string `json:"params,omitempty"`
+	TimeoutSec int               `json:"timeout_sec,omitempty"`
+	RunOnError bool              `json:"run_on_error,omitempty"`
+	Enabled    bool              `json:"enabled"`
+}
+
 type BackupPolicyRecord struct {
 	ID                string                           `json:"id"`
 	StackID           string                           `json:"stack_id"`
@@ -967,6 +1008,7 @@ type BackupPolicyRecord struct {
 	TargetName        string                           `json:"target_name,omitempty"`
 	ScheduleCron      string                           `json:"schedule_cron"`
 	StrategyOverrides []protocol.BackupServiceStrategy `json:"strategy_overrides"`
+	Hooks             []BackupHookBinding              `json:"hooks"`
 	Excludes          []string                         `json:"excludes"`
 	KeepDaily         int                              `json:"keep_daily"`
 	KeepWeekly        int                              `json:"keep_weekly"`
@@ -987,27 +1029,32 @@ func (s *Store) UpsertBackupPolicy(ctx context.Context, p BackupPolicyRecord) (B
 	if p.StrategyOverrides == nil {
 		p.StrategyOverrides = []protocol.BackupServiceStrategy{}
 	}
+	if p.Hooks == nil {
+		p.Hooks = []BackupHookBinding{}
+	}
 	if p.Excludes == nil {
 		p.Excludes = []string{}
 	}
 	stratJSON, _ := json.Marshal(p.StrategyOverrides)
+	hooksJSON, _ := json.Marshal(p.Hooks)
 	exJSON, _ := json.Marshal(p.Excludes)
 
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO backup_policies (id, stack_id, target_id, schedule_cron, strategy_overrides_json, excludes_json, keep_daily, keep_weekly, keep_monthly, prune, enabled, last_run_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO backup_policies (id, stack_id, target_id, schedule_cron, strategy_overrides_json, hooks_json, excludes_json, keep_daily, keep_weekly, keep_monthly, prune, enabled, last_run_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			stack_id = excluded.stack_id,
 			target_id = excluded.target_id,
 			schedule_cron = excluded.schedule_cron,
 			strategy_overrides_json = excluded.strategy_overrides_json,
+			hooks_json = excluded.hooks_json,
 			excludes_json = excluded.excludes_json,
 			keep_daily = excluded.keep_daily,
 			keep_weekly = excluded.keep_weekly,
 			keep_monthly = excluded.keep_monthly,
 			prune = excluded.prune,
 			enabled = excluded.enabled
-	`, p.ID, p.StackID, p.TargetID, p.ScheduleCron, string(stratJSON), string(exJSON), p.KeepDaily, p.KeepWeekly, p.KeepMonthly, boolToInt(p.Prune), boolToInt(p.Enabled), p.LastRunAt, p.CreatedAt)
+	`, p.ID, p.StackID, p.TargetID, p.ScheduleCron, string(stratJSON), string(hooksJSON), string(exJSON), p.KeepDaily, p.KeepWeekly, p.KeepMonthly, boolToInt(p.Prune), boolToInt(p.Enabled), p.LastRunAt, p.CreatedAt)
 	if err != nil {
 		return p, err
 	}
@@ -1016,16 +1063,16 @@ func (s *Store) UpsertBackupPolicy(ctx context.Context, p BackupPolicyRecord) (B
 
 func (s *Store) GetBackupPolicy(ctx context.Context, id string) (BackupPolicyRecord, error) {
 	var p BackupPolicyRecord
-	var stratStr, exStr string
+	var stratStr, hooksStr, exStr string
 	var pruneInt, enabledInt int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT bp.id, bp.stack_id, COALESCE(s.name, ''), bp.target_id, COALESCE(bt.name, ''), bp.schedule_cron,
-		       bp.strategy_overrides_json, bp.excludes_json, bp.keep_daily, bp.keep_weekly, bp.keep_monthly, bp.prune, bp.enabled, bp.last_run_at, bp.created_at
+		       bp.strategy_overrides_json, bp.hooks_json, bp.excludes_json, bp.keep_daily, bp.keep_weekly, bp.keep_monthly, bp.prune, bp.enabled, bp.last_run_at, bp.created_at
 		FROM backup_policies bp
 		LEFT JOIN stacks s ON s.id = bp.stack_id
 		LEFT JOIN backup_targets bt ON bt.id = bp.target_id
 		WHERE bp.id = ?
-	`, id).Scan(&p.ID, &p.StackID, &p.StackName, &p.TargetID, &p.TargetName, &p.ScheduleCron, &stratStr, &exStr, &p.KeepDaily, &p.KeepWeekly, &p.KeepMonthly, &pruneInt, &enabledInt, &p.LastRunAt, &p.CreatedAt)
+	`, id).Scan(&p.ID, &p.StackID, &p.StackName, &p.TargetID, &p.TargetName, &p.ScheduleCron, &stratStr, &hooksStr, &exStr, &p.KeepDaily, &p.KeepWeekly, &p.KeepMonthly, &pruneInt, &enabledInt, &p.LastRunAt, &p.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -1035,9 +1082,13 @@ func (s *Store) GetBackupPolicy(ctx context.Context, id string) (BackupPolicyRec
 	p.Prune = pruneInt != 0
 	p.Enabled = enabledInt != 0
 	_ = json.Unmarshal([]byte(stratStr), &p.StrategyOverrides)
+	_ = json.Unmarshal([]byte(hooksStr), &p.Hooks)
 	_ = json.Unmarshal([]byte(exStr), &p.Excludes)
 	if p.StrategyOverrides == nil {
 		p.StrategyOverrides = []protocol.BackupServiceStrategy{}
+	}
+	if p.Hooks == nil {
+		p.Hooks = []BackupHookBinding{}
 	}
 	if p.Excludes == nil {
 		p.Excludes = []string{}
@@ -1048,7 +1099,7 @@ func (s *Store) GetBackupPolicy(ctx context.Context, id string) (BackupPolicyRec
 func (s *Store) ListBackupPolicies(ctx context.Context) ([]BackupPolicyRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT bp.id, bp.stack_id, COALESCE(s.name, ''), bp.target_id, COALESCE(bt.name, ''), bp.schedule_cron,
-		       bp.strategy_overrides_json, bp.excludes_json, bp.keep_daily, bp.keep_weekly, bp.keep_monthly, bp.prune, bp.enabled, bp.last_run_at, bp.created_at
+		       bp.strategy_overrides_json, bp.hooks_json, bp.excludes_json, bp.keep_daily, bp.keep_weekly, bp.keep_monthly, bp.prune, bp.enabled, bp.last_run_at, bp.created_at
 		FROM backup_policies bp
 		LEFT JOIN stacks s ON s.id = bp.stack_id
 		LEFT JOIN backup_targets bt ON bt.id = bp.target_id
@@ -1061,17 +1112,21 @@ func (s *Store) ListBackupPolicies(ctx context.Context) ([]BackupPolicyRecord, e
 	out := make([]BackupPolicyRecord, 0)
 	for rows.Next() {
 		var p BackupPolicyRecord
-		var stratStr, exStr string
+		var stratStr, hooksStr, exStr string
 		var pruneInt, enabledInt int
-		if err := rows.Scan(&p.ID, &p.StackID, &p.StackName, &p.TargetID, &p.TargetName, &p.ScheduleCron, &stratStr, &exStr, &p.KeepDaily, &p.KeepWeekly, &p.KeepMonthly, &pruneInt, &enabledInt, &p.LastRunAt, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.StackID, &p.StackName, &p.TargetID, &p.TargetName, &p.ScheduleCron, &stratStr, &hooksStr, &exStr, &p.KeepDaily, &p.KeepWeekly, &p.KeepMonthly, &pruneInt, &enabledInt, &p.LastRunAt, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		p.Prune = pruneInt != 0
 		p.Enabled = enabledInt != 0
 		_ = json.Unmarshal([]byte(stratStr), &p.StrategyOverrides)
+		_ = json.Unmarshal([]byte(hooksStr), &p.Hooks)
 		_ = json.Unmarshal([]byte(exStr), &p.Excludes)
 		if p.StrategyOverrides == nil {
 			p.StrategyOverrides = []protocol.BackupServiceStrategy{}
+		}
+		if p.Hooks == nil {
+			p.Hooks = []BackupHookBinding{}
 		}
 		if p.Excludes == nil {
 			p.Excludes = []string{}

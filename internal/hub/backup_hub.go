@@ -69,7 +69,7 @@ func (s *Server) testHubBackupTarget(tRec BackupTargetRecord) (protocol.BackupTe
 	}, nil
 }
 
-func (s *Server) executeHubPullBackup(ctx context.Context, st StackRecord, tRec BackupTargetRecord, pol BackupPolicyRecord, trigger string) (protocol.BackupRunResult, error) {
+func (s *Server) executeHubPullBackup(ctx context.Context, st StackRecord, tRec BackupTargetRecord, pol BackupPolicyRecord, hooks []protocol.BackupHookSpec, trigger string) (protocol.BackupRunResult, error) {
 	started := time.Now()
 	var res protocol.BackupRunResult
 
@@ -97,6 +97,7 @@ func (s *Server) executeHubPullBackup(ctx context.Context, st StackRecord, tRec 
 		ComposeYAML: st.ComposeYAML,
 		EnvContent:  st.EnvPlaintext,
 		Strategies:  pol.StrategyOverrides,
+		Hooks:       hooks,
 		Excludes:    pol.Excludes,
 	}, &startRes); err != nil {
 		return res, err
@@ -321,7 +322,8 @@ func (s *Server) listHubBackupSnapshots(tRec BackupTargetRecord, stackName strin
 func (s *Server) restoreHubBackup(
 	ctx context.Context,
 	tRec BackupTargetRecord,
-	agentID, snapshotID, targetPath, mode, stackName, composeYAML string,
+	agentID, snapshotID, targetPath, mode, stackName, composeYAML, envContent string,
+	hooks []protocol.BackupHookSpec,
 	onProgress func(protocol.BackupRestoreProgressPayload),
 ) (protocol.BackupRestoreResult, error) {
 	var res protocol.BackupRestoreResult
@@ -397,6 +399,8 @@ func (s *Server) restoreHubBackup(
 		Mode:           mode,
 		StackName:      effectiveStackName,
 		ComposeYAML:    composeYAML,
+		EnvContent:     envContent,
+		Hooks:          hooks,
 		ArchivePaths:   selected.Meta.Paths,
 		ArchiveVolumes: selected.Meta.Volumes,
 	}, &startAck); err != nil {

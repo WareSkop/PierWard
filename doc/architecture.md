@@ -101,7 +101,8 @@ All persistent metadata in the Hub resides in SQLite (`PRAGMA journal_mode=WAL; 
 | `networks` | Logical networks (`id`, `name`, `driver`, `subnet`, `gateway`, `ip_range`, `vlan_id`, `internal`, `agent_bindings_json`) |
 | `ip_allocations` | Central IPAM allocations (`id`, `network_id`, `stack_id`, `service_name`, `ipv4_address`, `mac_address`, `UNIQUE(network_id, ipv4_address)`) |
 | `backup_targets` | Restic targets (`id`, `name`, `type` [`sftp`\|`rest`\|`local`\|`smb`\|`nfs`], `uri`, `marker_file`, `credentials_age_blob`, `created_at`) |
-| `backup_policies` | Per-stack backup rules (`id`, `stack_id`, `target_id`, `schedule_cron`, `strategy_overrides_json`, `excludes_json`, `keep_daily`, `keep_weekly`, `keep_monthly`, `enabled`) |
+| `backup_policies` | Per-stack backup rules (`id`, `stack_id`, `target_id`, `schedule_cron`, `strategy_overrides_json`, `hooks_json`, `excludes_json`, `keep_daily`, `keep_weekly`, `keep_monthly`, `enabled`) |
+| `script_templates` | Reusable backup/restore script templates (`id`, `name`, `description`, `category`, `target` [`host`\|`container`], `shell`, `script`, `params_json`, `timeout_sec`, `is_builtin`, `created_at`, `updated_at`) |
 | `backup_runs` | Execution history (`id`, `policy_id`, `stack_id`, `agent_id`, `trigger` [`scheduled`\|`manual`\|`pre_update`\|`migration`], `status`, `snapshot_id`, `bytes_added`, `duration_ms`, `error_message`, `started_at`, `finished_at`) |
 | `update_policies` | Per-stack update rules (`id`, `stack_id`, `mode` [`off`\|`notify`\|`auto`], `image_delivery` [`agent_pull`\|`hub_push`], `schedule_cron`, `tag_strategy`, `pre_update_backup`, `healthcheck_timeout_sec`, `auto_rollback`, `exclude_services_json`) |
 | `registries` | Central OCI registry credentials in Hub (`id`, `name`, `registry_host`, `username`, `secret_age_blob`, `plain_http`, `insecure_skip_tls`, `created_at`, `updated_at`) |

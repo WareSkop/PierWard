@@ -2,11 +2,14 @@
   import {
     api,
     type Agent,
+    type BackupHookBinding,
     type BackupPolicy,
     type BackupRun,
     type BackupSnapshot,
     type BackupTarget,
     type NotificationChannel,
+    type ScriptParamDef,
+    type ScriptTemplate,
     type Stack,
   } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
@@ -18,12 +21,14 @@
 
   let { agents }: Props = $props();
 
-  let tab = $state<'policies' | 'snapshots' | 'targets'>('policies');
+  let tab = $state<'policies' | 'snapshots' | 'targets' | 'scripts'>('policies');
   let showTargetModal = $state(false);
   let showPolicyModal = $state(false);
+  let showScriptModal = $state(false);
 
   let targets = $state<BackupTarget[]>([]);
   let policies = $state<BackupPolicy[]>([]);
+  let scripts = $state<ScriptTemplate[]>([]);
   let runs = $state<BackupRun[]>([]);
   let stacks = $state<Stack[]>([]);
   let channels = $state<NotificationChannel[]>([]);
@@ -54,9 +59,25 @@
   let pKeepMonthly = $state(6);
   let pPrune = $state(true);
   let pEnabled = $state(true);
+  let pHooks = $state<BackupHookBinding[]>([]);
   let savingPolicy = $state(false);
   let deletingPolicyId = $state('');
   let policyFormEl = $state<HTMLDivElement | null>(null);
+
+  // Script Template form (Create / Edit)
+  let editingScriptId = $state('');
+  let sName = $state('');
+  let sDesc = $state('');
+  let sCategory = $state('custom');
+  let sTarget = $state<'host' | 'container'>('container');
+  let sShell = $state('/bin/sh');
+  let sTimeout = $state(300);
+  let sScript = $state('');
+  let sParams = $state<ScriptParamDef[]>([]);
+  let savingScript = $state(false);
+  let deletingScriptId = $state('');
+  let seedingScripts = $state(false);
+  let showVarHelp = $state(false);
 
   // Snapshot browser & restore
   let snapTargetId = $state('');
@@ -66,6 +87,7 @@
   let restoreAgentId = $state('');
   let restoreStackId = $state('');
   let restoreTargetPath = $state('/tmp/pierward-restore');
+  let runRestoreHooks = $state(true);
   let restoring = $state(false);
   let restorePercent = $state(0);
   let restoreStage = $state('');
@@ -100,6 +122,7 @@
     pKeepMonthly = 6;
     pPrune = true;
     pEnabled = true;
+    pHooks = [];
   }
 
   function editPolicy(pol: BackupPolicy) {
@@ -112,7 +135,182 @@
     pKeepMonthly = pol.keep_monthly;
     pPrune = pol.prune;
     pEnabled = pol.enabled;
+    pHooks = (pol.hooks ?? []).map((h) => ({
+      ...h,
+      params: { ...(h.params ?? {}) },
+    }));
     showPolicyModal = true;
+  }
+
+  function extractComposeServices(composeYaml: string): string[] {
+    const lines = (composeYaml || '').split('\n');
+    const services: string[] = [];
+    let inServices = false;
+    let serviceIndent = -1;
+    for (const raw of lines) {
+      if (!raw.trim() || raw.trim().startsWith('#')) continue;
+      const indent = raw.search(/\S/);
+      const trimmed = raw.trim();
+      if (!inServices) {
+        if (indent === 0 && trimmed === 'services:') {
+          inServices = true;
+        }
+        continue;
+      }
+      if (indent === 0) break;
+      if (serviceIndent === -1) serviceIndent = indent;
+      if (indent === serviceIndent && trimmed.endsWith(':')) {
+        const name = trimmed.slice(0, -1).trim();
+        if (name && !services.includes(name)) services.push(name);
+      }
+    }
+    return services;
+  }
+
+  function addPolicyHook() {
+    const firstTmpl = scripts[0];
+    const defaultParams: Record<string, string> = {};
+    for (const p of firstTmpl?.params ?? []) {
+      if (p.name && p.default_value) defaultParams[p.name] = p.default_value;
+    }
+    const stackSvcs = extractComposeServices(stacks.find((s) => s.id === pStackId)?.compose_yaml || '');
+    pHooks = [
+      ...pHooks,
+      {
+        id: crypto.randomUUID ? crypto.randomUUID() : `hook-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        template_id: firstTmpl?.id || '',
+        phase: 'pre_backup',
+        service: stackSvcs[0] || '',
+        params: defaultParams,
+        run_on_error: false,
+        enabled: true,
+      },
+    ];
+  }
+
+  function onHookTemplateChange(idx: number, templateId: string) {
+    const tmpl = scripts.find((s) => s.id === templateId);
+    const nextParams: Record<string, string> = {};
+    for (const p of tmpl?.params ?? []) {
+      if (p.name) nextParams[p.name] = p.default_value ?? '';
+    }
+    pHooks = pHooks.map((h, i) => (i === idx ? { ...h, template_id: templateId, params: nextParams } : h));
+  }
+
+  function removePolicyHook(idx: number) {
+    pHooks = pHooks.filter((_, i) => i !== idx);
+  }
+
+  function movePolicyHook(idx: number, dir: -1 | 1) {
+    const targetIdx = idx + dir;
+    if (targetIdx < 0 || targetIdx >= pHooks.length) return;
+    const copy = [...pHooks];
+    const [item] = copy.splice(idx, 1);
+    copy.splice(targetIdx, 0, item);
+    pHooks = copy;
+  }
+
+  function resetScriptForm() {
+    editingScriptId = '';
+    sName = '';
+    sDesc = '';
+    sCategory = 'custom';
+    sTarget = 'container';
+    sShell = '/bin/sh';
+    sTimeout = 300;
+    sScript = '#!/bin/sh\nset -eu\necho "Running on $PIERWARD_SERVICE_NAME ($PIERWARD_CONTAINER_NAME)"\n';
+    sParams = [{ name: 'DUMP_DIR', default_value: '/backup', description: 'Target directory' }];
+  }
+
+  function editScriptTemplate(sc: ScriptTemplate) {
+    editingScriptId = sc.id;
+    sName = sc.name;
+    sDesc = sc.description;
+    sCategory = sc.category || 'custom';
+    sTarget = sc.target;
+    sShell = sc.shell || '/bin/sh';
+    sTimeout = sc.timeout_sec || 300;
+    sScript = sc.script;
+    sParams = (sc.params ?? []).map((p) => ({ ...p }));
+    showScriptModal = true;
+  }
+
+  async function saveScriptTemplate() {
+    if (!sName.trim() || !sScript.trim()) {
+      error = 'Script name and body are required.';
+      return;
+    }
+    savingScript = true;
+    error = '';
+    notice = '';
+    try {
+      const payload = {
+        name: sName.trim(),
+        description: sDesc.trim(),
+        category: sCategory.trim() || 'custom',
+        target: sTarget,
+        shell: sShell.trim() || '/bin/sh',
+        timeout_sec: Number(sTimeout) || 300,
+        script: sScript,
+        params: sParams.filter((p) => p.name.trim() !== '').map((p) => ({
+          name: p.name.trim(),
+          default_value: p.default_value ?? '',
+          description: p.description ?? '',
+        })),
+      };
+      if (editingScriptId) {
+        await api.updateScriptTemplate(editingScriptId, payload);
+        notice = 'Script template updated.';
+      } else {
+        await api.createScriptTemplate(payload);
+        notice = 'Script template created.';
+      }
+      showScriptModal = false;
+      resetScriptForm();
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to save script template';
+    } finally {
+      savingScript = false;
+    }
+  }
+
+  async function deleteScriptTemplate(sc: ScriptTemplate) {
+    if (!confirm(`Delete script template "${sc.name}"?`)) return;
+    deletingScriptId = sc.id;
+    error = '';
+    notice = '';
+    try {
+      await api.deleteScriptTemplate(sc.id);
+      notice = `Script template "${sc.name}" deleted.`;
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to delete script template';
+    } finally {
+      deletingScriptId = '';
+    }
+  }
+
+  async function restoreExampleScripts() {
+    seedingScripts = true;
+    error = '';
+    notice = '';
+    try {
+      const res = await api.seedScriptTemplates();
+      scripts = res.scripts ?? [];
+      notice = res.inserted > 0 ? `Restored ${res.inserted} example script template(s).` : 'All example script templates are already present.';
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to restore example scripts';
+    } finally {
+      seedingScripts = false;
+    }
+  }
+
+  function matchingRestorePolicy(stackId: string, targetId: string): BackupPolicy | undefined {
+    return (
+      policies.find((p) => p.stack_id === stackId && p.target_id === targetId && (p.hooks?.length ?? 0) > 0) ||
+      policies.find((p) => p.stack_id === stackId && (p.hooks?.length ?? 0) > 0)
+    );
   }
 
   function targetLabel(targetId: string, fallback = ''): string {
@@ -130,18 +328,20 @@
   async function loadAll() {
     error = '';
     try {
-      const [tRes, pRes, rRes, sRes, cRes] = await Promise.all([
+      const [tRes, pRes, rRes, sRes, cRes, scRes] = await Promise.all([
         api.listBackupTargets(),
         api.listBackupPolicies(),
         api.listBackupRuns(),
         api.listStacks(),
         api.listNotificationChannels(),
+        api.listScriptTemplates(),
       ]);
       targets = tRes.targets ?? [];
       policies = pRes.policies ?? [];
       runs = rRes.runs ?? [];
       stacks = sRes.stacks ?? [];
       channels = cRes.channels ?? [];
+      scripts = scRes.scripts ?? [];
       if (!pStackId && stacks.length > 0) pStackId = stacks[0].id;
       if (!pTargetId && targets.length > 0) pTargetId = targets[0].id;
       if (!snapTargetId && targets.length > 0) snapTargetId = targets[0].id;
@@ -232,6 +432,7 @@
         keep_monthly: Number(pKeepMonthly),
         prune: pPrune,
         enabled: pEnabled,
+        hooks: pHooks.filter((h) => h.template_id),
       };
       if (editingPolicyId) {
         await api.updateBackupPolicy(editingPolicyId, payload);
@@ -339,6 +540,7 @@
     notice = '';
 
     const selectedStack = stacks.find((s) => s.id === restoreStackId);
+    const matchedPol = restoreMode === 'container' ? matchingRestorePolicy(restoreStackId, snapTargetId) : undefined;
     const wsURL = api.backupRestoreWsURL({
       agent_id: restoreMode === 'container' ? selectedStack?.agent_id : restoreAgentId,
       target_id: snapTargetId,
@@ -347,6 +549,8 @@
       target_path: restoreMode === 'folder' ? restoreTargetPath.trim() : undefined,
       stack_id: restoreMode === 'container' ? restoreStackId : undefined,
       stack_name: restoreMode === 'container' ? selectedStack?.name : undefined,
+      policy_id: matchedPol?.id,
+      skip_hooks: restoreMode === 'container' ? !runRestoreHooks : true,
     });
 
     const ws = new WebSocket(wsURL);
@@ -494,6 +698,15 @@
       >
         Backup Targets ({targets.length})
       </button>
+      <button
+        type="button"
+        onclick={() => (tab = 'scripts')}
+        class="rounded-lg px-3 py-1.5 font-medium transition {tab === 'scripts'
+          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+          : 'text-slate-400 hover:text-white'}"
+      >
+        Scripts ({scripts.length})
+      </button>
     </div>
 
     <div class="flex gap-2 text-xs">
@@ -517,6 +730,26 @@
         >
           <Icon name="plus" size={14} />
           <span>New Target</span>
+        </button>
+      {:else if tab === 'scripts'}
+        <button
+          type="button"
+          onclick={restoreExampleScripts}
+          disabled={seedingScripts}
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 px-3 py-2 text-slate-200"
+        >
+          <span>{seedingScripts ? 'Restoring...' : 'Restore Examples'}</span>
+        </button>
+        <button
+          type="button"
+          onclick={() => {
+            resetScriptForm();
+            showScriptModal = true;
+          }}
+          class="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-2 font-semibold text-slate-950"
+        >
+          <Icon name="plus" size={14} />
+          <span>New Script Template</span>
         </button>
       {/if}
     </div>
@@ -608,6 +841,11 @@
                 {#if pol.prune}
                   <span class="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">Prune</span>
                 {/if}
+                {#if (pol.hooks?.length ?? 0) > 0}
+                  <span class="rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[11px] text-violet-300">
+                    {pol.hooks?.length} hook{pol.hooks?.length === 1 ? '' : 's'}
+                  </span>
+                {/if}
               </div>
               <div class="flex flex-wrap gap-1.5">
                 <button
@@ -655,6 +893,76 @@
         <div class="text-xs text-slate-500">No backup runs yet.</div>
       {/each}
     </div>
+  </section>
+  {:else if tab === 'scripts'}
+  <!-- Script Template Library -->
+  <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+    <div class="flex flex-wrap items-start justify-between gap-2">
+      <div>
+        <h2 class="text-base font-semibold text-white">Script Template Library ({scripts.length})</h2>
+        <p class="text-xs text-slate-400">
+          Define reusable pre/post-backup and restore scripts once and assign them to any container or service in a Backup Policy without hardcoding container names.
+        </p>
+      </div>
+    </div>
+
+    {#if scripts.length === 0}
+      <div class="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-400">
+        No script templates yet. Click "Restore Examples" or "+ New Script Template".
+      </div>
+    {:else}
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {#each scripts as sc (sc.id)}
+          <div class="rounded-xl border border-slate-800 bg-slate-950 p-3.5 space-y-2 text-xs">
+            <div class="flex items-start justify-between gap-2">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <strong class="text-white">{sc.name}</strong>
+                  <span class="rounded border px-1.5 py-0.5 text-[10px] uppercase {sc.target === 'container'
+                    ? 'border-violet-500/40 bg-violet-500/10 text-violet-300'
+                    : 'border-sky-500/40 bg-sky-500/10 text-sky-300'}">
+                    {sc.target === 'container' ? 'Container' : 'Agent Host'}
+                  </span>
+                  <span class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">
+                    {sc.category}
+                  </span>
+                  {#if sc.is_builtin}
+                    <span class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">Built-in</span>
+                  {/if}
+                </div>
+                {#if sc.description}
+                  <p class="text-[11px] text-slate-400">{sc.description}</p>
+                {/if}
+              </div>
+              <div class="flex gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onclick={() => editScriptTemplate(sc)}
+                  class="rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-slate-200"
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  onclick={() => deleteScriptTemplate(sc)}
+                  disabled={deletingScriptId === sc.id}
+                  class="rounded border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 px-2.5 py-1 text-rose-300"
+                >
+                  {deletingScriptId === sc.id ? '...' : 'Delete'}
+                </button>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 font-mono">
+              <span>Shell: {sc.shell}</span>
+              <span>Timeout: {sc.timeout_sec}s</span>
+              {#if (sc.params?.length ?? 0) > 0}
+                <span>Params: {sc.params.map((p) => p.name).join(', ')}</span>
+              {/if}
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </section>
   {:else}
   <!-- 3. Snapshot Browser & Restore -->
@@ -730,8 +1038,21 @@
     {/if}
 
     {#if restoreMode === 'container'}
-      <div class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-        <strong>Container Restore:</strong> Stops all running containers in the selected stack, deletes all existing files in the stack directory and its volumes, restores the snapshot files &amp; volumes, and restarts the containers.
+      {@const restorePol = matchingRestorePolicy(restoreStackId, snapTargetId)}
+      {@const restoreHooks = (restorePol?.hooks ?? []).filter((h) => h.enabled && (h.phase === 'pre_restore' || h.phase === 'post_restore'))}
+      <div class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 space-y-1.5">
+        <div>
+          <strong>Container Restore:</strong> Stops all running containers in the selected stack, deletes all existing files in the stack directory and its volumes, restores the snapshot files &amp; volumes, and restarts the containers.
+        </div>
+        {#if restoreHooks.length > 0}
+          <label class="flex items-center gap-2 text-amber-100 pt-1">
+            <input type="checkbox" bind:checked={runRestoreHooks} />
+            <span>
+              Execute {restoreHooks.length} restore hook{restoreHooks.length === 1 ? '' : 's'} from backup policy
+              ({restoreHooks.map((h) => `${h.phase}${h.service ? `:${h.service}` : ''}`).join(', ')})
+            </span>
+          </label>
+        {/if}
       </div>
     {/if}
 
@@ -1000,6 +1321,115 @@
         </label>
       </div>
 
+      <!-- Backup & Restore Script Hooks -->
+      <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <div class="font-semibold text-slate-200">Backup &amp; Restore Script Hooks ({pHooks.length})</div>
+            <div class="text-[11px] text-slate-400">
+              Assign reusable script templates to specific services/containers for pre/post backup and restore.
+            </div>
+          </div>
+          <button
+            type="button"
+            onclick={addPolicyHook}
+            disabled={scripts.length === 0}
+            class="rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 disabled:opacity-50 px-2.5 py-1 text-sky-300 font-medium"
+          >
+            + Add Hook
+          </button>
+        </div>
+
+        {#if scripts.length === 0}
+          <div class="text-[11px] text-slate-500">Create a script template in the Scripts tab first.</div>
+        {:else if pHooks.length === 0}
+          <div class="text-[11px] text-slate-500">No hooks assigned to this policy.</div>
+        {:else}
+          {@const stackServices = extractComposeServices(stacks.find((s) => s.id === pStackId)?.compose_yaml || '')}
+          <div class="space-y-2.5">
+            {#each pHooks as hook, idx (hook.id)}
+              {@const tmpl = scripts.find((s) => s.id === hook.template_id)}
+              <div class="rounded-lg border border-slate-800 bg-slate-900/90 p-2.5 space-y-2">
+                <div class="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+                  <div class="md:col-span-3">
+                    <label class="block text-[10px] text-slate-400 mb-0.5">Phase</label>
+                    <select bind:value={hook.phase} class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-100">
+                      <option value="pre_backup">Pre-Backup</option>
+                      <option value="post_backup">Post-Backup</option>
+                      <option value="pre_restore">Pre-Restore</option>
+                      <option value="post_restore">Post-Restore</option>
+                    </select>
+                  </div>
+                  <div class="md:col-span-4">
+                    <label class="block text-[10px] text-slate-400 mb-0.5">Script Template</label>
+                    <select
+                      value={hook.template_id}
+                      onchange={(e) => onHookTemplateChange(idx, (e.currentTarget as HTMLSelectElement).value)}
+                      class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-100"
+                    >
+                      {#each scripts as sc}
+                        <option value={sc.id}>{sc.name} ({sc.target})</option>
+                      {/each}
+                    </select>
+                  </div>
+                  <div class="md:col-span-3">
+                    <label class="block text-[10px] text-slate-400 mb-0.5">Service / Container</label>
+                    <input
+                      list="policy-services-{idx}"
+                      bind:value={hook.service}
+                      placeholder={tmpl?.target === 'container' ? 'e.g. db_1' : 'optional'}
+                      class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-100 font-mono"
+                    />
+                    <datalist id="policy-services-{idx}">
+                      {#each stackServices as svc}
+                        <option value={svc}></option>
+                      {/each}
+                    </datalist>
+                  </div>
+                  <div class="md:col-span-2 flex items-end justify-end gap-1 pt-4">
+                    <button type="button" onclick={() => movePolicyHook(idx, -1)} disabled={idx === 0} class="rounded border border-slate-700 px-1.5 py-1 text-slate-300 disabled:opacity-30" title="Move up">↑</button>
+                    <button type="button" onclick={() => movePolicyHook(idx, 1)} disabled={idx === pHooks.length - 1} class="rounded border border-slate-700 px-1.5 py-1 text-slate-300 disabled:opacity-30" title="Move down">↓</button>
+                    <button type="button" onclick={() => removePolicyHook(idx)} class="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-rose-300">×</button>
+                  </div>
+                </div>
+
+                {#if (tmpl?.params?.length ?? 0) > 0}
+                  <div class="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1">
+                    {#each tmpl?.params ?? [] as pdef}
+                      <div>
+                        <label class="block text-[10px] font-mono text-slate-400 mb-0.5">{pdef.name}</label>
+                        <input
+                          value={hook.params?.[pdef.name] ?? pdef.default_value ?? ''}
+                          oninput={(e) => {
+                            const val = (e.currentTarget as HTMLInputElement).value;
+                            hook.params = { ...(hook.params ?? {}), [pdef.name]: val };
+                          }}
+                          placeholder={pdef.default_value || pdef.description || ''}
+                          class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100 font-mono text-[11px]"
+                        />
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+
+                <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+                  <label class="flex items-center gap-1.5">
+                    <input type="checkbox" bind:checked={hook.enabled} />
+                    Enabled
+                  </label>
+                  {#if hook.phase === 'post_backup'}
+                    <label class="flex items-center gap-1.5">
+                      <input type="checkbox" bind:checked={hook.run_on_error} />
+                      Run even if backup fails
+                    </label>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
       <div class="flex justify-end gap-2 pt-2">
         <button
           type="button"
@@ -1014,6 +1444,121 @@
           class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-4 py-2 font-semibold text-slate-950"
         >
           {savingPolicy ? 'Saving...' : editingPolicyId ? 'Update Policy' : 'Create Policy'}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if showScriptModal}
+  <div role="dialog" aria-modal="true" aria-label="Script Template" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+    <div class="w-full max-w-3xl rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto text-xs">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-semibold text-white">{editingScriptId ? 'Edit Script Template' : 'Create Script Template'}</h2>
+        <button
+          type="button"
+          onclick={() => (showScriptModal = false)}
+          aria-label="Close modal"
+          class="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800"
+        >
+          <Icon name="x" size={16} />
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="space-y-1">
+          <label for="sc-name" class="block text-[11px] font-medium text-slate-400">Template Name</label>
+          <input id="sc-name" bind:value={sName} placeholder="e.g. PostgreSQL Dump to /backup" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+        </div>
+        <div class="space-y-1">
+          <label for="sc-target" class="block text-[11px] font-medium text-slate-400">Execution Target</label>
+          <select id="sc-target" bind:value={sTarget} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+            <option value="container">Inside Assigned Container (docker/podman exec)</option>
+            <option value="host">Agent Host (runs directly on Agent machine)</option>
+          </select>
+        </div>
+        <div class="space-y-1 md:col-span-2">
+          <label for="sc-desc" class="block text-[11px] font-medium text-slate-400">Description</label>
+          <input id="sc-desc" bind:value={sDesc} placeholder="Short description of what this script does" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+        </div>
+        <div class="space-y-1">
+          <label for="sc-cat" class="block text-[11px] font-medium text-slate-400">Category</label>
+          <input id="sc-cat" bind:value={sCategory} placeholder="postgres, mariadb, maintenance, custom" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div class="space-y-1">
+            <label for="sc-shell" class="block text-[11px] font-medium text-slate-400">Shell</label>
+            <input id="sc-shell" bind:value={sShell} placeholder="/bin/sh" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono" />
+          </div>
+          <div class="space-y-1">
+            <label for="sc-timeout" class="block text-[11px] font-medium text-slate-400">Timeout (sec)</label>
+            <input id="sc-timeout" type="number" min="5" bind:value={sTimeout} class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Custom Parameters -->
+      <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="font-semibold text-slate-200">Configurable Parameters</span>
+          <button
+            type="button"
+            onclick={() => (sParams = [...sParams, { name: '', default_value: '', description: '' }])}
+            class="rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2 py-1 text-[11px] text-slate-200"
+          >
+            + Add Parameter
+          </button>
+        </div>
+        {#each sParams as param, i}
+          <div class="grid grid-cols-12 gap-2 items-center">
+            <input bind:value={param.name} placeholder="VAR_NAME" class="col-span-4 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100" />
+            <input bind:value={param.default_value} placeholder="Default value" class="col-span-3 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100" />
+            <input bind:value={param.description} placeholder="Description" class="col-span-4 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100" />
+            <button type="button" onclick={() => (sParams = sParams.filter((_, idx) => idx !== i))} class="col-span-1 rounded border border-rose-500/30 bg-rose-500/10 py-1 text-rose-300">×</button>
+          </div>
+        {/each}
+      </div>
+
+      <!-- Variable Reference -->
+      <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+        <button type="button" onclick={() => (showVarHelp = !showVarHelp)} class="flex w-full items-center justify-between text-left font-semibold text-sky-300">
+          <span>Available Environment Variables (PIERWARD_* &amp; Stack .env)</span>
+          <span>{showVarHelp ? 'Hide' : 'Show'}</span>
+        </button>
+        {#if showVarHelp}
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-1.5 text-[11px] text-slate-300 font-mono pt-1">
+            <div><span class="text-sky-300">$PIERWARD_SERVICE_NAME</span> — Assigned service</div>
+            <div><span class="text-sky-300">$PIERWARD_CONTAINER_NAME</span> — Container name</div>
+            <div><span class="text-sky-300">$PIERWARD_CONTAINER_ID</span> — Container ID</div>
+            <div><span class="text-sky-300">$PIERWARD_STACK_NAME</span> — Stack name</div>
+            <div><span class="text-sky-300">$PIERWARD_STACK_DIR</span> — Stack directory</div>
+            <div><span class="text-sky-300">$PIERWARD_RUNTIME</span> — docker or podman</div>
+            <div><span class="text-sky-300">$PIERWARD_HOOK_PHASE</span> — pre_backup, post_restore, ...</div>
+            <div><span class="text-sky-300">Stack .env vars</span> — e.g. $POSTGRES_PASSWORD</div>
+          </div>
+        {/if}
+      </div>
+
+      <div class="space-y-1">
+        <label for="sc-body" class="block text-[11px] font-medium text-slate-400">Script</label>
+        <textarea
+          id="sc-body"
+          bind:value={sScript}
+          rows="12"
+          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono leading-relaxed"
+        ></textarea>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" onclick={() => (showScriptModal = false)} class="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-4 py-2 text-slate-200">
+          Cancel
+        </button>
+        <button
+          onclick={saveScriptTemplate}
+          disabled={savingScript}
+          class="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 px-4 py-2 font-semibold text-slate-950"
+        >
+          {savingScript ? 'Saving...' : editingScriptId ? 'Update Template' : 'Create Template'}
         </button>
       </div>
     </div>

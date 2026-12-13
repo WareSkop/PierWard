@@ -116,9 +116,9 @@ Every request carries `id`; the reply sets `correlation_id = request.id`. Errors
 | `network.ensure` | Hub → Agent | Create/verify managed `bridge`/`macvlan`/`ipvlan` network |
 | `network.remove` | Hub → Agent | Remove managed network from host |
 | `backup.test` | Hub → Agent | Verify target mountpoint, Restic version & repo init |
-| `backup.run` | Hub → Agent | Execute backup job (target credentials, DB hooks, excludes, retention) |
+| `backup.run` | Hub → Agent | Execute backup job (target credentials, DB hooks, `hooks` (`BackupHookSpec[]`), excludes, retention) |
 | `backup.snapshots` | Hub → Agent | List Restic snapshots for target/stack |
-| `backup.restore` | Hub → Agent | Restore snapshot ID to `target_path` (`mode: folder`) or directly into stack/container volumes (`mode: container`, with `compose_yaml`) |
+| `backup.restore` | Hub → Agent | Restore snapshot ID to `target_path` (`mode: folder`) or directly into stack/container volumes (`mode: container`, with `compose_yaml`, `env_content`, `hooks`) |
 | `backup.maintenance` | Hub → Agent | `forget --prune`, `check`, or `unlock` |
 | `update.check` | Hub → Agent | Check local digests against OCI registry |
 | `update.apply` | Hub → Agent | Redeploy stack/services with healthcheck & rollback (`skip_pull` optional for Hub-Push) |
@@ -128,10 +128,10 @@ Every request carries `id`; the reply sets `correlation_id = request.id`. Errors
 | `image.upload.chunk` | Hub → Agent | Transfer ordered 256 KiB chunk (`upload_id`, `seq`, `data`, `sha256`, `compressed`) with ACK backpressure |
 | `image.upload.finish` | Hub → Agent | Close upload pipe (`upload_id`, `total_chunks`, `expected_sha256`) and return `loaded_images` |
 | `image.upload.abort` | Hub → Agent | Abort an active image upload (`upload_id`, `reason`) |
-| `backup.hub.pull.start` | Hub → Agent | Start streaming a `.tar.zst` stack + volume archive from Agent to Hub (`transfer_id`) |
+| `backup.hub.pull.start` | Hub → Agent | Start streaming a `.tar.zst` stack + volume archive from Agent to Hub (`transfer_id`, `hooks`) |
 | `backup.hub.pull.chunk` | Hub → Agent | Pull the next 512 KiB base64 chunk (final chunk includes `sha256`, `bytes_total`, `files_count`) |
 | `backup.hub.pull.abort` | Hub → Agent | Abort an active Hub-pull backup stream (`transfer_id`, `reason`) |
-| `backup.hub.restore.start` | Hub → Agent | Start streaming a `.tar.zst` archive from Hub to Agent (`mode`: `folder` \| `container`, `target_path`, `compose_yaml`, `archive_paths`, `archive_volumes`) |
+| `backup.hub.restore.start` | Hub → Agent | Start streaming a `.tar.zst` archive from Hub to Agent (`mode`: `folder` \| `container`, `target_path`, `compose_yaml`, `env_content`, `hooks`, `archive_paths`, `archive_volumes`) |
 | `backup.hub.restore.chunk` | Hub → Agent | Send an ordered 512 KiB base64 chunk (`seq`, `data_base64`) |
 | `backup.hub.restore.finish` | Hub → Agent | Finalize extraction and verify SHA-256 (`expected_sha256`, `total_bytes`) |
 | `backup.hub.restore.abort` | Hub → Agent | Abort an active Hub restore stream (`transfer_id`, `reason`) |

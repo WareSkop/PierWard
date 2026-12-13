@@ -256,17 +256,31 @@ type BackupTestResult struct {
 	Message         string `json:"message,omitempty"`
 }
 
+type BackupHookSpec struct {
+	ID         string            `json:"id,omitempty"`
+	Name       string            `json:"name"`
+	Phase      string            `json:"phase"`                 // pre_backup | post_backup | pre_restore | post_restore
+	Target     string            `json:"target"`                // host | container
+	Service    string            `json:"service,omitempty"`
+	Shell      string            `json:"shell,omitempty"`       // default "/bin/sh"
+	Script     string            `json:"script"`
+	Params     map[string]string `json:"params,omitempty"`
+	TimeoutSec int               `json:"timeout_sec,omitempty"` // default 300
+	RunOnError bool              `json:"run_on_error,omitempty"`
+}
+
 type BackupRunPayload struct {
-	StackName  string                  `json:"stack_name"`
-	AgentID    string                  `json:"agent_id"`
-	Trigger    string                  `json:"trigger"` // scheduled | manual | pre_update | migration
-	Target     BackupTargetConfig      `json:"target"`
-	ComposeYAML string                 `json:"compose_yaml,omitempty"`
-	EnvContent string                  `json:"env_content,omitempty"`
-	Strategies []BackupServiceStrategy `json:"strategies,omitempty"`
-	Excludes   []string                `json:"excludes,omitempty"`
-	Retention  BackupRetentionPolicy   `json:"retention,omitempty"`
-	TimeoutSec int                     `json:"timeout_sec,omitempty"`
+	StackName   string                  `json:"stack_name"`
+	AgentID     string                  `json:"agent_id"`
+	Trigger     string                  `json:"trigger"` // scheduled | manual | pre_update | migration
+	Target      BackupTargetConfig      `json:"target"`
+	ComposeYAML string                  `json:"compose_yaml,omitempty"`
+	EnvContent  string                  `json:"env_content,omitempty"`
+	Strategies  []BackupServiceStrategy `json:"strategies,omitempty"`
+	Hooks       []BackupHookSpec        `json:"hooks,omitempty"`
+	Excludes    []string                `json:"excludes,omitempty"`
+	Retention   BackupRetentionPolicy   `json:"retention,omitempty"`
+	TimeoutSec  int                     `json:"timeout_sec,omitempty"`
 }
 
 type BackupRunResult struct {
@@ -299,6 +313,8 @@ type BackupRestorePayload struct {
 	TargetPath   string             `json:"target_path"`
 	Mode         string             `json:"mode,omitempty"` // "folder" | "container"
 	ComposeYAML  string             `json:"compose_yaml,omitempty"`
+	EnvContent   string             `json:"env_content,omitempty"`
+	Hooks        []BackupHookSpec   `json:"hooks,omitempty"`
 	IncludePaths []string           `json:"include_paths,omitempty"`
 	StackName    string             `json:"stack_name,omitempty"`
 }
@@ -689,6 +705,7 @@ type BackupHubPullStartPayload struct {
 	ComposeYAML string                  `json:"compose_yaml,omitempty"`
 	EnvContent  string                  `json:"env_content,omitempty"`
 	Strategies  []BackupServiceStrategy `json:"strategies,omitempty"`
+	Hooks       []BackupHookSpec        `json:"hooks,omitempty"`
 	Excludes    []string                `json:"excludes,omitempty"`
 }
 
@@ -726,14 +743,16 @@ type BackupHubPullAbortPayload struct {
 
 // BackupHubRestoreStartPayload starts a streamed .tar.zst restore from the Hub to the Agent.
 type BackupHubRestoreStartPayload struct {
-	TransferID     string   `json:"transfer_id"`
-	SnapshotID     string   `json:"snapshot_id"`
-	TargetPath     string   `json:"target_path"`
-	Mode           string   `json:"mode,omitempty"` // "folder" | "container"
-	StackName      string   `json:"stack_name,omitempty"`
-	ComposeYAML    string   `json:"compose_yaml,omitempty"`
-	ArchivePaths   []string `json:"archive_paths,omitempty"`
-	ArchiveVolumes []string `json:"archive_volumes,omitempty"`
+	TransferID     string           `json:"transfer_id"`
+	SnapshotID     string           `json:"snapshot_id"`
+	TargetPath     string           `json:"target_path"`
+	Mode           string           `json:"mode,omitempty"` // "folder" | "container"
+	StackName      string           `json:"stack_name,omitempty"`
+	ComposeYAML    string           `json:"compose_yaml,omitempty"`
+	EnvContent     string           `json:"env_content,omitempty"`
+	Hooks          []BackupHookSpec `json:"hooks,omitempty"`
+	ArchivePaths   []string         `json:"archive_paths,omitempty"`
+	ArchiveVolumes []string         `json:"archive_volumes,omitempty"`
 }
 
 // BackupHubRestoreChunkPayload delivers a base64-encoded chunk of a Hub backup archive to the Agent.

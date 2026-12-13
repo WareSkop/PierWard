@@ -133,6 +133,7 @@ CREATE TABLE IF NOT EXISTS backup_policies (
     target_id               TEXT NOT NULL REFERENCES backup_targets(id) ON DELETE RESTRICT,
     schedule_cron           TEXT NOT NULL DEFAULT '',
     strategy_overrides_json TEXT NOT NULL DEFAULT '[]',
+    hooks_json              TEXT NOT NULL DEFAULT '[]',
     excludes_json           TEXT NOT NULL DEFAULT '[]',
     keep_daily              INTEGER NOT NULL DEFAULT 7,
     keep_weekly             INTEGER NOT NULL DEFAULT 4,
@@ -141,6 +142,21 @@ CREATE TABLE IF NOT EXISTS backup_policies (
     enabled                 INTEGER NOT NULL DEFAULT 1,
     last_run_at             TEXT NOT NULL DEFAULT '',
     created_at              TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS script_templates (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    category    TEXT NOT NULL DEFAULT 'custom',
+    target      TEXT NOT NULL DEFAULT 'host',
+    shell       TEXT NOT NULL DEFAULT '/bin/sh',
+    script      TEXT NOT NULL,
+    params_json TEXT NOT NULL DEFAULT '[]',
+    timeout_sec INTEGER NOT NULL DEFAULT 300,
+    is_builtin  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS backup_runs (

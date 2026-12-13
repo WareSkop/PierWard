@@ -54,6 +54,8 @@ type hubRestoreSession struct {
 	mode           string
 	stackName      string
 	composeYAML    string
+	envContent     string
+	hooks          []protocol.BackupHookSpec
 	archivePaths   []string
 	archiveVolumes []string
 	stagingDir     string
@@ -299,6 +301,8 @@ func (m *backupTransferManager) StartRestore(rootCtx context.Context, eng *backu
 		mode:           mode,
 		stackName:      strings.TrimSpace(req.StackName),
 		composeYAML:    req.ComposeYAML,
+		envContent:     req.EnvContent,
+		hooks:          append([]protocol.BackupHookSpec(nil), req.Hooks...),
 		archivePaths:   append([]string(nil), req.ArchivePaths...),
 		archiveVolumes: append([]string(nil), req.ArchiveVolumes...),
 		stagingDir:     stagingDir,
@@ -425,6 +429,8 @@ func (m *backupTransferManager) FinishRestore(ctx context.Context, req protocol.
 			sess.stagingDir,
 			sess.stackName,
 			sess.composeYAML,
+			sess.envContent,
+			sess.hooks,
 			sess.archivePaths,
 			sess.archiveVolumes,
 			onProgress,
@@ -436,6 +442,20 @@ func (m *backupTransferManager) FinishRestore(ctx context.Context, req protocol.
 		res.Output = fmt.Sprintf("Extracted %d bytes (sha256:%s) and restored stack %s", bytesReceived, actualSHA, sess.stackName)
 		res.DurationMs = time.Since(sess.startedAt).Milliseconds()
 		return res, nil
+	}
+
+	if sess.eng != nil && len(sess.hooks) > 0 {
+		hctx := backup.HookExecContext{
+			StackName:         sess.stackName,
+			EnvContent:        sess.envContent,
+			RestoreTargetPath: sess.targetPath,
+		}
+		if _, err := sess.eng.RunHooks(ctx, "pre_restore", hctx, sess.hooks); err != nil {
+			return protocol.BackupRestoreResult{}, err
+		}
+		if _, err := sess.eng.RunHooks(ctx, "post_restore", hctx, sess.hooks); err != nil {
+			return protocol.BackupRestoreResult{}, err
+		}
 	}
 
 	return protocol.BackupRestoreResult{

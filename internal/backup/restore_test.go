@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"pierward/internal/protocol"
 	"pierward/internal/runtime"
 )
 
@@ -106,6 +107,8 @@ func TestRestoreHubArchiveToStack(t *testing.T) {
 		stagingDir,
 		"demo",
 		"services:\n  app:\n    image: alpine:3.21\n",
+		"",
+		nil,
 		[]string{stackDir, mountDir},
 		[]string{"demo_data"},
 		func(stage, _ string, _ int) {
@@ -157,5 +160,73 @@ func TestRestoreHubArchiveToStack(t *testing.T) {
 	}
 	if len(res.RestartedContainers) == 0 {
 		t.Fatalf("expected restarted_containers to be populated")
+	}
+}
+
+func TestRestoreHubArchiveToStack_FailureKeepsContainersStopped(t *testing.T) {
+	tmp := t.TempDir()
+	stacksDir := filepath.Join(tmp, "stacks")
+	stagingDir := filepath.Join(tmp, "staging")
+	if err := os.MkdirAll(filepath.Join(stagingDir, "stack"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := runtime.NewMockAdapter()
+	ctx := context.Background()
+	if _, err := adapter.DeployStack(ctx, runtime.DeployStackRequest{
+		StackName:   "demo",
+		ComposeYAML: "services:\n  db:\n    image: postgres:16\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewEngine(nil, adapter, stacksDir, nil)
+
+	// 1. Pre-restore failure must abort restore and leave containers stopped
+	hooksPreFail := []protocol.BackupHookSpec{
+		{
+			Name:   "pre-fail",
+			Phase:  "pre_restore",
+			Target: "host",
+			Script: "exit 1",
+		},
+	}
+	_, err := eng.RestoreHubArchiveToStack(ctx, stagingDir, "demo", "services:\n  db:\n    image: postgres:16\n", "", hooksPreFail, nil, nil, nil)
+	if err == nil {
+		t.Fatal("expected pre_restore failure")
+	}
+	ctrs, err := adapter.ListContainers(ctx, "demo")
+	if err != nil || len(ctrs) == 0 {
+		t.Fatalf("expected demo containers, got err=%v", err)
+	}
+	if ctrs[0].State == "running" {
+		t.Fatalf("expected container to remain stopped after pre_restore failure, got %q", ctrs[0].State)
+	}
+
+	// Bring container back up and test post_restore failure
+	if err := adapter.ContainerAction(ctx, ctrs[0].ID, runtime.ActionStart); err != nil {
+		t.Fatal(err)
+	}
+	hooksPostFail := []protocol.BackupHookSpec{
+		{
+			Name:   "post-fail",
+			Phase:  "post_restore",
+			Target: "host",
+			Script: "echo 'import failed' >&2; exit 2",
+		},
+	}
+	res, err := eng.RestoreHubArchiveToStack(ctx, stagingDir, "demo", "services:\n  db:\n    image: postgres:16\n", "", hooksPostFail, nil, nil, nil)
+	if err == nil {
+		t.Fatal("expected post_restore failure")
+	}
+	if len(res.RestartedContainers) != 0 {
+		t.Fatalf("expected restarted_containers to be empty on post_restore failure, got %v", res.RestartedContainers)
+	}
+	ctrsAfter, err := adapter.ListContainers(ctx, "demo")
+	if err != nil || len(ctrsAfter) == 0 {
+		t.Fatalf("expected demo containers, got err=%v", err)
+	}
+	if ctrsAfter[0].State == "running" {
+		t.Fatalf("expected container to be stopped after post_restore failure, got %q", ctrsAfter[0].State)
 	}
 }

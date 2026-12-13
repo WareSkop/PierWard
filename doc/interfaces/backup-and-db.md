@@ -117,4 +117,29 @@ Supports two restore modes with live progress reporting (`backup.restore.progres
    - Clears existing contents of the stack directory, restored bind mounts, and named volumes before extracting snapshot files (keeping the mountpoint directories themselves intact).
    - Restores stack files, bind mounts, and named volumes (via direct mountpoint extraction or `VolumeExecHelper` tar stream).
    - Restarts all previously stopped containers in dependency order.
+   - **Failure-Safe Container State:** If pre-restore hooks, archive extraction, or volume restoration fails, stopped containers remain stopped. If `post_restore` hooks fail after containers have restarted, the agent stops those containers again to prevent inconsistent state.
 3. **DB Restore Support:** Restores `--stdin` dumps and stages them in `<stackDir>/.pierward-restored-dumps` (for Hub-Pull archives) or target path for manual/scripted import (`psql`, `mariadb`, `mongorestore`).
+
+---
+
+## 6. Script Template Library & Backup/Restore Hooks
+
+PierWard supports a reusable **Script Template Library** (`script_templates`) whose scripts can be bound to specific services/containers inside a stack's backup policy (`hooks`). Because hooks are transported inside the standard Hub ↔ Agent `Envelope` payloads, they work identically for direct Agents and Agents behind a **Proxy-Agent**, as well as for both **Hub-Pull** and **Restic** targets.
+
+### Hook Phases
+- **`pre_backup`**: Runs before DB dumps, cold stops, and snapshot creation. A non-zero exit code or timeout **aborts the backup** immediately.
+- **`post_backup`**: Runs after backup creation (e.g., cleanup of temporary dump files). Optionally configured with `run_on_error: true` to also run when the backup fails; failures are recorded as warnings without invalidating the created snapshot.
+- **`pre_restore`**: Runs after stack containers are stopped (in `container` mode) and before files/volumes are overwritten. A failure aborts the restore and keeps containers stopped.
+- **`post_restore`**: Runs after files/volumes are restored and containers are restarted (in `container` mode). A failure stops the restarted containers again and marks the restore as failed.
+
+### Execution Targets
+- **`host`**: Runs on the Agent machine itself (writes a temporary `0700` script and executes it via `shell`, e.g. `/bin/sh`, in `PIERWARD_STACK_DIR`).
+- **`container`**: Runs directly inside the bound service's container via `RuntimeAdapter.Exec` (`<shell> -c <script>`), allowing one generic template (e.g., dumping to `/backup`) to be assigned to multiple containers (`db_1`, `db_2`) without hardcoding container names.
+
+### Injected Environment Variables
+Precedence (highest wins): `PIERWARD_*` runtime metadata > Policy/Binding `params` (and template defaults) > decrypted Stack `.env` variables:
+- `PIERWARD_HOOK_PHASE`, `PIERWARD_HOOK_NAME`
+- `PIERWARD_STACK_NAME`, `PIERWARD_STACK_DIR`, `PIERWARD_AGENT_ID`, `PIERWARD_TRIGGER`
+- `PIERWARD_RUNTIME` (`docker` or `podman`)
+- `PIERWARD_SERVICE_NAME`, `PIERWARD_CONTAINER_NAME`, `PIERWARD_CONTAINER_ID`
+- `PIERWARD_RESTORE_TARGET_PATH` (set during `folder` restores)

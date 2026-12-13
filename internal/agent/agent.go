@@ -921,12 +921,33 @@ func (a *Agent) registerHandlers(rootCtx context.Context, disp *protocol.Dispatc
 			return a.newBackupEngine(ctx).RestoreResticToStack(ctx, p, onProgress)
 		}
 		started := time.Now()
+		eng := a.newBackupEngine(ctx)
+		if len(p.Hooks) > 0 {
+			if _, err := eng.RunHooks(ctx, "pre_restore", backup.HookExecContext{
+				StackName:         p.StackName,
+				AgentID:           a.cfg.AgentID,
+				EnvContent:        p.EnvContent,
+				RestoreTargetPath: p.TargetPath,
+			}, p.Hooks); err != nil {
+				return nil, err
+			}
+		}
 		if onProgress != nil {
 			onProgress("restoring", fmt.Sprintf("Restoring snapshot %s to %s...", p.SnapshotID, p.TargetPath), 30)
 		}
 		out, err := a.cfg.BackupRunner.Restore(ctx, p.Target, p.SnapshotID, p.TargetPath, p.IncludePaths)
 		if err != nil {
 			return nil, err
+		}
+		if len(p.Hooks) > 0 {
+			if _, err := eng.RunHooks(ctx, "post_restore", backup.HookExecContext{
+				StackName:         p.StackName,
+				AgentID:           a.cfg.AgentID,
+				EnvContent:        p.EnvContent,
+				RestoreTargetPath: p.TargetPath,
+			}, p.Hooks); err != nil {
+				return nil, err
+			}
 		}
 		if onProgress != nil {
 			onProgress("completed", fmt.Sprintf("Restored snapshot %s to %s.", p.SnapshotID, p.TargetPath), 100)

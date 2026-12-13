@@ -40,9 +40,8 @@ func NewEngine(runner *ResticRunner, adapter runtime.RuntimeAdapter, stacksDir s
 }
 
 // RunStackBackup executes a full consistent backup for a stack on the local Agent.
-func (e *Engine) RunStackBackup(ctx context.Context, req protocol.BackupRunPayload) (protocol.BackupRunResult, error) {
+func (e *Engine) RunStackBackup(ctx context.Context, req protocol.BackupRunPayload) (res protocol.BackupRunResult, retErr error) {
 	started := time.Now()
-	res := protocol.BackupRunResult{}
 
 	if strings.TrimSpace(req.StackName) == "" {
 		return res, fmt.Errorf("stack_name is required")
@@ -91,6 +90,35 @@ func (e *Engine) RunStackBackup(ctx context.Context, req protocol.BackupRunPaylo
 	envMap := ParseEnvMap(req.EnvContent)
 	excludes := append([]string{}, req.Excludes...)
 
+	var outputs []string
+	hookCtx := HookExecContext{
+		StackName:  req.StackName,
+		Trigger:    trigger,
+		AgentID:    req.AgentID,
+		EnvContent: req.EnvContent,
+		Containers: containers,
+	}
+	if len(req.Hooks) > 0 {
+		preOut, err := e.RunHooks(ctx, "pre_backup", hookCtx, req.Hooks)
+		outputs = append(outputs, preOut...)
+		if err != nil {
+			res.DurationMs = time.Since(started).Milliseconds()
+			return res, err
+		}
+		defer func() {
+			if retErr == nil {
+				return
+			}
+			errHookCtx := hookCtx
+			errHookCtx.BackupFailed = true
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			if _, postErr := e.RunHooks(cleanupCtx, "post_backup", errHookCtx, req.Hooks); postErr != nil {
+				e.Logger.Warn("post_backup on-error hook failed", "stack", req.StackName, "error", postErr)
+			}
+		}()
+	}
+
 	var dumpContainers []runtime.ContainerInfo
 	var coldTargets []runtime.ContainerInfo
 	containerBySvc := make(map[string]runtime.ContainerInfo)
@@ -116,7 +144,6 @@ func (e *Engine) RunStackBackup(ctx context.Context, req protocol.BackupRunPaylo
 	}
 
 	// 4. Execute consistent uncompressed DB dumps -> stream straight into restic --stdin
-	var outputs []string
 	for _, c := range dumpContainers {
 		svc := c.Service
 		if svc == "" {
@@ -261,6 +288,16 @@ func (e *Engine) RunStackBackup(ctx context.Context, req protocol.BackupRunPaylo
 			res.Warnings = append(res.Warnings, "Retention/Prune-Hinweis: "+fErr.Error())
 		} else if fOut != "" {
 			outputs = append(outputs, fOut)
+		}
+	}
+
+	// 8. Execute post_backup hooks (warnings only, snapshot already exists)
+	if len(req.Hooks) > 0 {
+		postOut, postErr := e.RunHooks(ctx, "post_backup", hookCtx, req.Hooks)
+		outputs = append(outputs, postOut...)
+		if postErr != nil {
+			e.Logger.Warn("post_backup hook failed", "stack", req.StackName, "error", postErr)
+			res.Warnings = append(res.Warnings, "post_backup hook warning: "+postErr.Error())
 		}
 	}
 

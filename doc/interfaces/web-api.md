@@ -105,11 +105,13 @@ This document defines the HTTP and WebSocket interfaces between the embedded Sve
 | `GET` | `/api/v1/backup/targets` | List configured Restic targets (secrets masked) |
 | `POST` / `PUT` / `DELETE` | `/api/v1/backup/targets[/{id}]` | Create, update, delete backup target |
 | `POST` | `/api/v1/backup/targets/{id}/test` | Connectivity & mountpoint/repo verification |
-| `GET` / `POST` / `PUT` / `DELETE` | `/api/v1/backup/policies[/{id}]` | Manage per-stack backup & DB strategy policies |
+| `GET` / `POST` / `PUT` / `DELETE` | `/api/v1/backup/policies[/{id}]` | Manage per-stack backup, DB strategy, and script hook (`hooks`) policies |
+| `GET` / `POST` / `PUT` / `DELETE` | `/api/v1/backup/scripts[/{id}]` | Manage reusable backup/restore script templates (`target`: `host` \| `container`, `params`, `shell`, `timeout_sec`) |
+| `POST` | `/api/v1/backup/scripts/seed` | Restore missing built-in example script templates |
 | `GET` | `/api/v1/backup/runs` | Backup run history (filters: `stack_id`, `status`) |
 | `POST` | `/api/v1/backup/run-now` | Trigger immediate backup `{ "stack_id": "...", "policy_id": "..." }` |
 | `GET` | `/api/v1/backup/snapshots` | List snapshots for `?target_id=...&stack_id=...` |
-| `POST` | `/api/v1/backup/restore` | Restore `{ "agent_id": "...", "target_id": "...", "snapshot_id": "...", "mode": "folder\|container", "target_path": "...", "stack_id": "...", "stack_name": "..." }` |
+| `POST` | `/api/v1/backup/restore` | Restore `{ "agent_id": "...", "target_id": "...", "snapshot_id": "...", "mode": "folder\|container", "target_path": "...", "stack_id": "...", "stack_name": "...", "policy_id": "...", "skip_hooks": false, "hooks": [...] }` |
 | `POST` | `/api/v1/backup/maintenance` | Run `forget`, `check`, or `unlock` on a target via an agent |
 
 ### 2.6 Image Updates & OCI Registries (incl. `/v2/` Pull-Through)

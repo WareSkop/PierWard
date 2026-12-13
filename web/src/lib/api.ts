@@ -255,6 +255,38 @@ export interface BackupTarget {
   created_at: string;
 }
 
+export interface ScriptParamDef {
+  name: string;
+  default_value?: string;
+  description?: string;
+}
+
+export interface ScriptTemplate {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  target: 'host' | 'container';
+  shell: string;
+  script: string;
+  params: ScriptParamDef[];
+  timeout_sec: number;
+  is_builtin: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackupHookBinding {
+  id: string;
+  template_id: string;
+  phase: 'pre_backup' | 'post_backup' | 'pre_restore' | 'post_restore';
+  service?: string;
+  params?: Record<string, string>;
+  timeout_sec?: number;
+  run_on_error?: boolean;
+  enabled: boolean;
+}
+
 export interface BackupPolicy {
   id: string;
   stack_id: string;
@@ -272,6 +304,7 @@ export interface BackupPolicy {
     db_path?: string;
     exclude_volume?: boolean;
   }[];
+  hooks?: BackupHookBinding[];
   excludes: string[];
   keep_daily: number;
   keep_weekly: number;
@@ -851,6 +884,35 @@ export const api = {
   deleteBackupPolicy: (id: string) =>
     req<{ deleted: boolean }>(`/api/v1/backup/policies/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
+  listScriptTemplates: () => req<{ scripts: ScriptTemplate[] }>('/api/v1/backup/scripts'),
+  createScriptTemplate: (payload: {
+    name: string;
+    description?: string;
+    category?: string;
+    target: 'host' | 'container';
+    shell?: string;
+    script: string;
+    params?: ScriptParamDef[];
+    timeout_sec?: number;
+  }) => req<{ script: ScriptTemplate }>('/api/v1/backup/scripts', { method: 'POST', body: JSON.stringify(payload) }),
+  updateScriptTemplate: (
+    id: string,
+    payload: {
+      name: string;
+      description?: string;
+      category?: string;
+      target: 'host' | 'container';
+      shell?: string;
+      script: string;
+      params?: ScriptParamDef[];
+      timeout_sec?: number;
+    },
+  ) => req<{ script: ScriptTemplate }>(`/api/v1/backup/scripts/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteScriptTemplate: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/backup/scripts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  seedScriptTemplates: () =>
+    req<{ inserted: number; scripts: ScriptTemplate[] }>('/api/v1/backup/scripts/seed', { method: 'POST', body: '{}' }),
+
   listBackupRuns: (stack_id = '', status = '') => {
     const p = new URLSearchParams();
     if (stack_id) p.set('stack_id', stack_id);
@@ -873,6 +935,9 @@ export const api = {
     target_path?: string;
     stack_id?: string;
     stack_name?: string;
+    policy_id?: string;
+    skip_hooks?: boolean;
+    hooks?: BackupHookBinding[];
     include_paths?: string[];
   }) =>
     req<{
@@ -899,6 +964,8 @@ export const api = {
     target_path?: string;
     stack_id?: string;
     stack_name?: string;
+    policy_id?: string;
+    skip_hooks?: boolean;
   }) => {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const q = new URLSearchParams({
@@ -910,6 +977,8 @@ export const api = {
     if (params.target_path) q.set('target_path', params.target_path);
     if (params.stack_id) q.set('stack_id', params.stack_id);
     if (params.stack_name) q.set('stack_name', params.stack_name);
+    if (params.policy_id) q.set('policy_id', params.policy_id);
+    if (params.skip_hooks) q.set('skip_hooks', 'true');
     return `${proto}//${location.host}/api/v1/ws/backup/restore?${q.toString()}`;
   },
   backupMaintenance: (payload: {

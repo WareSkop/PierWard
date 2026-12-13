@@ -497,6 +497,11 @@ func (s *Server) executeBackupPolicy(ctx context.Context, pol BackupPolicyRecord
 		return BackupRunRecord{}, err
 	}
 
+	resolvedHooks, err := s.resolvePolicyHooks(ctx, pol.Hooks)
+	if err != nil {
+		return BackupRunRecord{}, fmt.Errorf("resolve policy hooks: %w", err)
+	}
+
 	run, err := s.store.CreateBackupRun(ctx, BackupRunRecord{
 		PolicyID:  pol.ID,
 		StackID:   st.ID,
@@ -519,7 +524,7 @@ func (s *Server) executeBackupPolicy(ctx context.Context, pol BackupPolicyRecord
 		rpcErr error
 	)
 	if tRec.Type == "hub" {
-		result, rpcErr = s.executeHubPullBackup(callCtx, st, tRec, pol, trigger)
+		result, rpcErr = s.executeHubPullBackup(callCtx, st, tRec, pol, resolvedHooks, trigger)
 	} else {
 		rpcErr = s.agents.CallAgent(callCtx, st.AgentID, protocol.TypeBackupRun, protocol.BackupRunPayload{
 			StackName:   st.Name,
@@ -529,6 +534,7 @@ func (s *Server) executeBackupPolicy(ctx context.Context, pol BackupPolicyRecord
 			ComposeYAML: st.ComposeYAML,
 			EnvContent:  st.EnvPlaintext,
 			Strategies:  pol.StrategyOverrides,
+			Hooks:       resolvedHooks,
 			Excludes:    pol.Excludes,
 			Retention: protocol.BackupRetentionPolicy{
 				KeepDaily:   pol.KeepDaily,
@@ -651,14 +657,17 @@ func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Reques
 }
 
 type backupRestoreRequest struct {
-	AgentID      string   `json:"agent_id"`
-	TargetID     string   `json:"target_id"`
-	SnapshotID   string   `json:"snapshot_id"`
-	Mode         string   `json:"mode"` // "folder" | "container"
-	TargetPath   string   `json:"target_path"`
-	IncludePaths []string `json:"include_paths"`
-	StackID      string   `json:"stack_id"`
-	StackName    string   `json:"stack_name"`
+	AgentID      string              `json:"agent_id"`
+	TargetID     string              `json:"target_id"`
+	SnapshotID   string              `json:"snapshot_id"`
+	Mode         string              `json:"mode"` // "folder" | "container"
+	TargetPath   string              `json:"target_path"`
+	IncludePaths []string            `json:"include_paths"`
+	StackID      string              `json:"stack_id"`
+	StackName    string              `json:"stack_name"`
+	PolicyID     string              `json:"policy_id"`
+	SkipHooks    bool                `json:"skip_hooks"`
+	Hooks        []BackupHookBinding `json:"hooks"`
 }
 
 func (s *Server) executeBackupRestore(
@@ -677,11 +686,13 @@ func (s *Server) executeBackupRestore(
 	}
 
 	var composeYAML string
+	var envContent string
 	if strings.TrimSpace(req.StackID) != "" {
 		st, err := s.store.GetStack(ctx, strings.TrimSpace(req.StackID))
 		if err != nil {
 			return res, http.StatusNotFound, "STACK_NOT_FOUND", errors.New("stack not found")
 		}
+		_ = s.decryptStackEnv(&st)
 		if req.AgentID == "" {
 			req.AgentID = st.AgentID
 		}
@@ -689,6 +700,42 @@ func (s *Server) executeBackupRestore(
 			req.StackName = st.Name
 		}
 		composeYAML = st.ComposeYAML
+		envContent = st.EnvPlaintext
+	}
+
+	var resolvedHooks []protocol.BackupHookSpec
+	if !req.SkipHooks {
+		bindings := req.Hooks
+		if len(bindings) == 0 && strings.TrimSpace(req.PolicyID) != "" {
+			if pol, pErr := s.store.GetBackupPolicy(ctx, strings.TrimSpace(req.PolicyID)); pErr == nil {
+				bindings = pol.Hooks
+			}
+		}
+		if len(bindings) == 0 && strings.TrimSpace(req.StackID) != "" {
+			if policies, pErr := s.store.ListBackupPolicies(ctx); pErr == nil {
+				for _, pol := range policies {
+					if pol.StackID == strings.TrimSpace(req.StackID) && (req.TargetID == "" || pol.TargetID == req.TargetID) && len(pol.Hooks) > 0 {
+						bindings = pol.Hooks
+						break
+					}
+				}
+				if len(bindings) == 0 {
+					for _, pol := range policies {
+						if pol.StackID == strings.TrimSpace(req.StackID) && len(pol.Hooks) > 0 {
+							bindings = pol.Hooks
+							break
+						}
+					}
+				}
+			}
+		}
+		if len(bindings) > 0 {
+			var hErr error
+			resolvedHooks, hErr = s.resolvePolicyHooks(ctx, bindings)
+			if hErr != nil {
+				return res, http.StatusBadRequest, "INVALID_HOOKS", hErr
+			}
+		}
 	}
 
 	if req.AgentID == "" || req.TargetID == "" || req.SnapshotID == "" {
@@ -715,7 +762,7 @@ func (s *Server) executeBackupRestore(
 
 	if tRec.Type == "hub" {
 		var rErr error
-		res, rErr = s.restoreHubBackup(callCtx, tRec, req.AgentID, req.SnapshotID, req.TargetPath, req.Mode, req.StackName, composeYAML, onProgress)
+		res, rErr = s.restoreHubBackup(callCtx, tRec, req.AgentID, req.SnapshotID, req.TargetPath, req.Mode, req.StackName, composeYAML, envContent, resolvedHooks, onProgress)
 		if rErr != nil {
 			return res, http.StatusBadGateway, "RESTORE_FAILED", rErr
 		}
@@ -726,6 +773,8 @@ func (s *Server) executeBackupRestore(
 			TargetPath:   req.TargetPath,
 			Mode:         req.Mode,
 			ComposeYAML:  composeYAML,
+			EnvContent:   envContent,
+			Hooks:        resolvedHooks,
 			IncludePaths: req.IncludePaths,
 			StackName:    req.StackName,
 		}, &res, onProgress); err != nil {
@@ -766,6 +815,8 @@ func (s *Server) handleBackupRestoreWS(w http.ResponseWriter, r *http.Request) {
 		TargetPath: strings.TrimSpace(q.Get("target_path")),
 		StackID:    strings.TrimSpace(q.Get("stack_id")),
 		StackName:  strings.TrimSpace(q.Get("stack_name")),
+		PolicyID:   strings.TrimSpace(q.Get("policy_id")),
+		SkipHooks:  q.Get("skip_hooks") == "true" || q.Get("skip_hooks") == "1",
 	}
 	actor := "system"
 	if u := userFromContext(r); u.Username != "" {

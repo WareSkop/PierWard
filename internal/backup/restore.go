@@ -330,7 +330,8 @@ func (e *Engine) restoreNamedVolumeFromTar(ctx context.Context, volName, tarPath
 // directory, bind mounts, and named volumes, stopping containers first and restarting them afterwards.
 func (e *Engine) RestoreHubArchiveToStack(
 	ctx context.Context,
-	stagingDir, stackName, composeYAML string,
+	stagingDir, stackName, composeYAML, envContent string,
+	hooks []protocol.BackupHookSpec,
 	archivePaths, archiveVolumes []string,
 	onProgress RestoreProgressFunc,
 ) (protocol.BackupRestoreResult, error) {
@@ -349,15 +350,20 @@ func (e *Engine) RestoreHubArchiveToStack(
 		return res, err
 	}
 
-	restartedCleanly := false
-	defer func() {
-		if !restartedCleanly && len(stopped) > 0 {
-			restartCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			_, w := e.restartStoppedContainers(restartCtx, stopped, startOrder, nil, 95)
-			res.Warnings = append(res.Warnings, w...)
+	var preContainers []runtime.ContainerInfo
+	if e.Adapter != nil {
+		preContainers, _ = e.Adapter.ListContainers(ctx, stackName)
+	}
+	if hasHooksForPhase(hooks, "pre_restore") {
+		emitProgress(onProgress, "pre_restore", "Running pre-restore hooks...", 66)
+		if _, err := e.RunHooks(ctx, "pre_restore", HookExecContext{
+			StackName:  stackName,
+			EnvContent: envContent,
+			Containers: preContainers,
+		}, hooks); err != nil {
+			return res, err
 		}
-	}()
+	}
 
 	expectedStackDir := ""
 	if strings.TrimSpace(e.StacksDir) != "" {
@@ -458,7 +464,29 @@ func (e *Engine) RestoreHubArchiveToStack(
 		res.RestartedContainers = restarted
 		res.Warnings = append(res.Warnings, w...)
 	}
-	restartedCleanly = true
+
+	if hasHooksForPhase(hooks, "post_restore") {
+		emitProgress(onProgress, "post_restore", "Running post-restore hooks...", 98)
+		var postContainers []runtime.ContainerInfo
+		if e.Adapter != nil {
+			postContainers, _ = e.Adapter.ListContainers(ctx, stackName)
+		}
+		if _, err := e.RunHooks(ctx, "post_restore", HookExecContext{
+			StackName:  stackName,
+			EnvContent: envContent,
+			Containers: postContainers,
+		}, hooks); err != nil {
+			if len(stopped) > 0 && e.Adapter != nil {
+				stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				if _, _, stopErr := e.stopStackContainers(stopCtx, stackName, composeYAML, nil, 99); stopErr != nil {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("Failed to stop containers after post-restore hook error: %v", stopErr))
+				}
+				cancel()
+			}
+			res.RestartedContainers = nil
+			return res, err
+		}
+	}
 
 	if expectedStackDir != "" {
 		res.TargetPath = expectedStackDir
@@ -505,15 +533,20 @@ func (e *Engine) RestoreResticToStack(ctx context.Context, req protocol.BackupRe
 		return res, err
 	}
 
-	restartedCleanly := false
-	defer func() {
-		if !restartedCleanly && len(stopped) > 0 {
-			restartCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			_, w := e.restartStoppedContainers(restartCtx, stopped, startOrder, nil, 95)
-			res.Warnings = append(res.Warnings, w...)
+	var preContainers []runtime.ContainerInfo
+	if e.Adapter != nil {
+		preContainers, _ = e.Adapter.ListContainers(ctx, stackName)
+	}
+	if hasHooksForPhase(req.Hooks, "pre_restore") {
+		emitProgress(onProgress, "pre_restore", "Running pre-restore hooks...", 63)
+		if _, err := e.RunHooks(ctx, "pre_restore", HookExecContext{
+			StackName:  stackName,
+			EnvContent: req.EnvContent,
+			Containers: preContainers,
+		}, req.Hooks); err != nil {
+			return res, err
 		}
-	}()
+	}
 
 	// Restore stack directory if present in Restic snapshot
 	if strings.TrimSpace(e.StacksDir) != "" {
@@ -597,7 +630,29 @@ func (e *Engine) RestoreResticToStack(ctx context.Context, req protocol.BackupRe
 		res.RestartedContainers = restarted
 		res.Warnings = append(res.Warnings, w...)
 	}
-	restartedCleanly = true
+
+	if hasHooksForPhase(req.Hooks, "post_restore") {
+		emitProgress(onProgress, "post_restore", "Running post-restore hooks...", 98)
+		var postContainers []runtime.ContainerInfo
+		if e.Adapter != nil {
+			postContainers, _ = e.Adapter.ListContainers(ctx, stackName)
+		}
+		if _, err := e.RunHooks(ctx, "post_restore", HookExecContext{
+			StackName:  stackName,
+			EnvContent: req.EnvContent,
+			Containers: postContainers,
+		}, req.Hooks); err != nil {
+			if len(stopped) > 0 && e.Adapter != nil {
+				stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				if _, _, stopErr := e.stopStackContainers(stopCtx, stackName, req.ComposeYAML, nil, 99); stopErr != nil {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("Failed to stop containers after post-restore hook error: %v", stopErr))
+				}
+				cancel()
+			}
+			res.RestartedContainers = nil
+			return res, err
+		}
+	}
 
 	if res.TargetPath == "" {
 		if len(res.RestoredPaths) > 0 {
