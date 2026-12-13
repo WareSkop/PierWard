@@ -98,13 +98,15 @@ func main() {
 		finalHubURL = st.HubURL
 	}
 	finalProxyID := strings.TrimSpace(*proxyID)
-	if st.HubURLConfigured && strings.TrimSpace(st.ProxyID) != "" {
+	if (st.HubURLConfigured || st.ProxyToken != "") && strings.TrimSpace(st.ProxyID) != "" {
 		finalProxyID = strings.TrimSpace(st.ProxyID)
 	} else if finalProxyID == "" {
 		finalProxyID = st.ProxyID
 	}
 	finalProxyName := strings.TrimSpace(*proxyName)
-	if finalProxyName == "" {
+	if st.HubURLConfigured && strings.TrimSpace(st.ProxyName) != "" {
+		finalProxyName = strings.TrimSpace(st.ProxyName)
+	} else if finalProxyName == "" {
 		finalProxyName = st.ProxyName
 	}
 	finalToken := strings.TrimSpace(*token)
@@ -128,6 +130,7 @@ func main() {
 		TLSCertFile:      *tlsCertFile,
 		TLSKeyFile:       *tlsKeyFile,
 		DataDir:          dDir,
+		LogFile:          resolvedLogFile,
 		Logger:           log,
 	}
 

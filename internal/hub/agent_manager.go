@@ -387,6 +387,19 @@ func (m *AgentManager) AttachProxyTransportWithTokenAndRemoteIP(ctx context.Cont
 		Dispatcher: proxyDisp,
 		Transport:  proxyHubSide,
 	}
+	proxyDisp.Handle(protocol.TypeLogsBatch, func(hCtx context.Context, env protocol.Envelope) (any, error) {
+		var p protocol.LogsBatchPayload
+		if err := protocol.DecodePayload(env, &p); err != nil {
+			return nil, err
+		}
+		m.mu.RLock()
+		fn := m.onLogsBatch
+		m.mu.RUnlock()
+		if fn != nil {
+			fn(hCtx, proxyID, p)
+		}
+		return nil, nil
+	})
 	proxyDisp.Handle(protocol.TypeAgentUpstreamSwitched, func(hCtx context.Context, env protocol.Envelope) (any, error) {
 		var p protocol.AgentUpstreamSwitchedPayload
 		if err := protocol.DecodePayload(env, &p); err != nil {

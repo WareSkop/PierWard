@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -510,5 +511,95 @@ func TestProxyUpstreamSwitchAndRollback(t *testing.T) {
 		}
 	case <-time.After(6 * time.Second):
 		t.Fatal("timed out waiting for proxy rollback")
+	}
+}
+
+func TestProxyWelcomeAdoptsHubAssignedIDAndStreamsLogs(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dataDir := t.TempDir()
+	logPath := dataDir + "/proxy.log"
+	if err := os.WriteFile(logPath, []byte("level=INFO msg=\"proxy test log line\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := New(Config{
+		ProxyID: "Proxy-01",
+		Name:    "proxy-01",
+		HubURL:  "ws://127.0.0.1:8090/api/v1/proxy/ws",
+		Token:   "enroll-tok-initial",
+		DataDir: dataDir,
+		LogFile: logPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hubSide, proxySide := protocol.NewPipePair(32)
+	defer hubSide.Close()
+	defer proxySide.Close()
+
+	go func() {
+		_ = p.RunWithHubTransport(ctx, proxySide)
+	}()
+
+	// 1. Expect proxy.register with initial Proxy-01.
+	env, err := hubSide.Receive(ctx)
+	if err != nil || env.Type != protocol.TypeProxyRegister {
+		t.Fatalf("expected proxy.register, got type=%v err=%v", env.Type, err)
+	}
+
+	// 2. Hub replies with proxy.welcome assigning a DIFFERENT ID (agent-0b5d4ffa) and persistent token.
+	welcomeEnv, _ := protocol.NewEnvelope("hub", "agent-0b5d4ffa", protocol.TypeProxyWelcome, protocol.ProxyWelcomePayload{
+		ProxyID:    "agent-0b5d4ffa",
+		ProxyToken: "persistent-proxy-tok",
+	})
+	if err := hubSide.Send(ctx, welcomeEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Send a proxy.remote_install_agent addressed to agent-0b5d4ffa (invalid payload so it returns immediately with RPC error instead of dialing SSH).
+	installReq, _ := protocol.NewEnvelope("hub", "agent-0b5d4ffa", protocol.TypeProxyRemoteInstallAgent, protocol.ProxyRemoteInstallPayload{
+		Host: "", // intentionally invalid to verify handler runs and replies immediately
+	})
+	if err := hubSide.Send(ctx, installReq); err != nil {
+		t.Fatal(err)
+	}
+
+	gotInstallReply := false
+	gotLogBatch := false
+	deadline := time.After(4 * time.Second)
+	for !gotInstallReply || !gotLogBatch {
+		recvCh := make(chan protocol.Envelope, 1)
+		go func() {
+			if e, rErr := hubSide.Receive(ctx); rErr == nil {
+				recvCh <- e
+			}
+		}()
+		select {
+		case msg := <-recvCh:
+			if msg.Type == protocol.ResultType(protocol.TypeProxyRemoteInstallAgent) {
+				if msg.SourceID != "agent-0b5d4ffa" {
+					t.Fatalf("expected reply SourceID=agent-0b5d4ffa, got %q", msg.SourceID)
+				}
+				gotInstallReply = true
+			}
+			if msg.Type == protocol.TypeLogsBatch {
+				var lb protocol.LogsBatchPayload
+				if err := protocol.DecodePayload(msg, &lb); err == nil && len(lb.Entries) > 0 && strings.Contains(lb.Entries[0].Line, "proxy test log line") {
+					gotLogBatch = true
+				}
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for proxy reply/logs (gotInstallReply=%v, gotLogBatch=%v)", gotInstallReply, gotLogBatch)
+		}
+	}
+
+	if got := p.currentProxyID(); got != "agent-0b5d4ffa" {
+		t.Fatalf("expected adopted proxyID agent-0b5d4ffa, got %q", got)
+	}
+	if got := p.currentToken(); got != "persistent-proxy-tok" {
+		t.Fatalf("expected adopted persistent token, got %q", got)
 	}
 }

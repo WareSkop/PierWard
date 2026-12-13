@@ -42,6 +42,7 @@ type Config struct {
 	TLSCertFile        string
 	TLSKeyFile         string
 	DataDir            string
+	LogFile            string
 	Logger             *slog.Logger
 	OnUpstreamUpdated  func(newURL, newToken string)
 	SelfUpdateLauncher func(ctx context.Context, payload protocol.AgentSelfUpdatePayload) (protocol.AgentSelfUpdateResult, error)
@@ -564,6 +565,14 @@ func (p *Proxy) RunWithHubTransport(ctx context.Context, hubTr protocol.Transpor
 	}
 	p.logger.Info("Proxy-Agent registered with Hub", "proxy_id", proxyID)
 
+	logStreamCtx, cancelLogStream := context.WithCancel(ctx)
+	defer cancelLogStream()
+	if lf := strings.TrimSpace(p.cfg.LogFile); lf != "" && !strings.EqualFold(lf, "none") {
+		logging.SafeGo(p.logger, "proxy-log-streamer", func() {
+			p.streamProxyLogFile(logStreamCtx, lf)
+		})
+	}
+
 	for {
 		env, err := hubTr.Receive(ctx)
 		if err != nil {
@@ -586,6 +595,21 @@ func (p *Proxy) RunWithHubTransport(ctx context.Context, hubTr protocol.Transpor
 			continue
 		}
 
+		if env.Type == protocol.TypeProxyWelcome {
+			var welcome protocol.ProxyWelcomePayload
+			_ = protocol.DecodePayload(env, &welcome)
+			p.handleProxyWelcome(activeHubURL, welcome)
+			continue
+		}
+
+		if env.Type == protocol.TypeProxyRemoteInstallAgent {
+			reqEnv := env
+			logging.SafeGo(p.logger, "proxy-remote-install-agent", func() {
+				p.handleRemoteInstallAgent(ctx, reqEnv)
+			})
+			continue
+		}
+
 		targetID := strings.TrimSpace(env.TargetID)
 		if targetID == "" {
 			continue
@@ -593,10 +617,6 @@ func (p *Proxy) RunWithHubTransport(ctx context.Context, hubTr protocol.Transpor
 		curProxyID := p.currentProxyID()
 		if targetID == curProxyID || targetID == p.cfg.ProxyID {
 			switch env.Type {
-			case protocol.TypeProxyWelcome:
-				var welcome protocol.ProxyWelcomePayload
-				_ = protocol.DecodePayload(env, &welcome)
-				p.handleProxyWelcome(activeHubURL, welcome)
 			case protocol.TypeAgentSelfUpdate:
 				reqEnv := env
 				logging.SafeGo(p.logger, "proxy-self-update", func() {
@@ -611,11 +631,6 @@ func (p *Proxy) RunWithHubTransport(ctx context.Context, hubTr protocol.Transpor
 				reqEnv := env
 				logging.SafeGo(p.logger, "proxy-update-metadata", func() {
 					p.handleUpdateMetadata(ctx, reqEnv)
-				})
-			case protocol.TypeProxyRemoteInstallAgent:
-				reqEnv := env
-				logging.SafeGo(p.logger, "proxy-remote-install-agent", func() {
-					p.handleRemoteInstallAgent(ctx, reqEnv)
 				})
 			}
 			continue
@@ -1339,7 +1354,11 @@ func (p *Proxy) handleUpdateMetadata(ctx context.Context, req protocol.Envelope)
 		raw, _ := json.Marshal(map[string]any{"ok": true})
 		rpcRes = protocol.RPCResult{Success: true, Data: raw}
 	}
-	if reply, rErr := protocol.NewReply(req, p.currentProxyID(), protocol.ResultType(req.Type), rpcRes); rErr == nil {
+	replySourceID := p.currentProxyID()
+	if reqTarget := strings.TrimSpace(req.TargetID); reqTarget != "" && reqTarget != "hub" {
+		replySourceID = reqTarget
+	}
+	if reply, rErr := protocol.NewReply(req, replySourceID, protocol.ResultType(req.Type), rpcRes); rErr == nil {
 		_ = p.sendToHub(ctx, reply)
 	}
 }
@@ -1529,7 +1548,122 @@ func (p *Proxy) handleRemoteInstallAgent(ctx context.Context, req protocol.Envel
 		}
 	}
 
-	if reply, rErr := protocol.NewReply(req, p.currentProxyID(), protocol.ResultType(req.Type), rpcRes); rErr == nil {
+	replySourceID := p.currentProxyID()
+	if reqTarget := strings.TrimSpace(req.TargetID); reqTarget != "" && reqTarget != "hub" {
+		replySourceID = reqTarget
+	}
+	if reply, rErr := protocol.NewReply(req, replySourceID, protocol.ResultType(req.Type), rpcRes); rErr == nil {
 		_ = p.sendToHub(ctx, reply)
+	}
+}
+
+func (p *Proxy) streamProxyLogFile(ctx context.Context, path string) {
+	const initialTailBytes int64 = 64 * 1024
+	const maxBatchEntries = 100
+
+	var offset int64 = -1
+	var partial string
+
+	flushOnce := func() {
+		f, err := os.Open(path)
+		if err != nil {
+			return
+		}
+		defer func() { _ = f.Close() }()
+
+		info, err := f.Stat()
+		if err != nil {
+			return
+		}
+		size := info.Size()
+		if offset < 0 {
+			if size > initialTailBytes {
+				offset = size - initialTailBytes
+			} else {
+				offset = 0
+			}
+		} else if size < offset {
+			// File was truncated or rotated.
+			offset = 0
+			partial = ""
+		}
+		if size == offset {
+			return
+		}
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return
+		}
+		chunk, err := io.ReadAll(io.LimitReader(f, 256*1024))
+		if err != nil || len(chunk) == 0 {
+			return
+		}
+		offset += int64(len(chunk))
+
+		data := partial + string(chunk)
+		lines := strings.Split(data, "\n")
+		if !strings.HasSuffix(data, "\n") {
+			partial = lines[len(lines)-1]
+			lines = lines[:len(lines)-1]
+		} else {
+			partial = ""
+			lines = lines[:len(lines)-1]
+		}
+		if len(lines) == 0 {
+			return
+		}
+
+		pid := p.currentProxyID()
+		nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+		batch := make([]protocol.LogBatchEntry, 0, maxBatchEntries)
+		sendBatch := func() {
+			if len(batch) == 0 {
+				return
+			}
+			env, eErr := protocol.NewEnvelope(pid, "hub", protocol.TypeLogsBatch, protocol.LogsBatchPayload{
+				Entries: batch,
+			})
+			if eErr == nil {
+				_ = p.sendToHub(ctx, env)
+			}
+			batch = make([]protocol.LogBatchEntry, 0, maxBatchEntries)
+		}
+
+		for _, line := range lines {
+			line = strings.TrimRight(line, "\r")
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			batch = append(batch, protocol.LogBatchEntry{
+				ContainerID:   pid,
+				ContainerName: "pierward-proxy",
+				StackName:     "_proxy",
+				Stream:        "stderr",
+				Timestamp:     nowStr,
+				Line:          line,
+			})
+			if len(batch) >= maxBatchEntries {
+				sendBatch()
+			}
+		}
+		sendBatch()
+	}
+
+	// Brief delay so proxy.welcome can update proxyID before first log batch.
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(500 * time.Millisecond):
+	}
+	flushOnce()
+
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			flushOnce()
+		}
 	}
 }
