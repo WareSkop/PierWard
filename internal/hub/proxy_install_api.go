@@ -534,6 +534,7 @@ if ! id -u "${SERVICE_USER}" >/dev/null 2>&1; then
 fi
 install -d -m 0750 -o root -g "${SERVICE_USER}" /etc/pierward
 install -d -m 0750 -o "${SERVICE_USER}" -g "${SERVICE_USER}" "${DATA_DIR}"
+chown -R "${SERVICE_USER}:${SERVICE_USER}" "${DATA_DIR}"
 
 # Clear stale proxy-state.json when enrolling with a new token so old credentials cannot override it
 if [[ -n "${CALLER_TOKEN}" || -n "${NEW_TOK:-}" ]]; then
