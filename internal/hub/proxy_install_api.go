@@ -149,7 +149,9 @@ DEFAULT_HUB_WS=%s
 DEFAULT_HUB_HOST_PORT=%s
 DEFAULT_HUB_TLS=%s
 
-BIN_PATH="/usr/local/bin/pierward-proxy"
+BIN_DIR="/opt/pierward/bin"
+BIN_PATH="${BIN_DIR}/pierward-proxy"
+LEGACY_BIN_PATH="/usr/local/bin/pierward-proxy"
 ENV_FILE="/etc/pierward/proxy.env"
 SERVICE_FILE="/etc/systemd/system/pierward-proxy.service"
 SERVICE_USER="pierward"
@@ -236,6 +238,13 @@ prompt_yes_no() {
   return 1
 }
 
+ensure_service_user() {
+  if ! id -u "${SERVICE_USER}" >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin "${SERVICE_USER}" 2>/dev/null \
+      || useradd --system --no-create-home --shell /bin/false "${SERVICE_USER}"
+  fi
+}
+
 download_proxy_binary() {
   local hub_http="$1"
   local url="${hub_http%%/}/api/v1/install/proxy-binary?arch=${ARCH}"
@@ -261,11 +270,19 @@ download_proxy_binary() {
 
   local ver=""
   ver="$(awk 'tolower($1)=="x-pierward-version:" {gsub(/\r/,"",$2); print $2}' "${hdr_file}" | tail -n1)"
+  ensure_service_user
+  local bin_dir
+  bin_dir="$(dirname "${BIN_PATH}")"
+  install -d -m 0755 -o "${SERVICE_USER}" -g "${SERVICE_USER}" "${bin_dir}"
   chmod 0755 "${tmp_bin}"
   if systemctl is-active --quiet pierward-proxy 2>/dev/null; then
     systemctl stop pierward-proxy
   fi
   mv -f "${tmp_bin}" "${BIN_PATH}"
+  chown "${SERVICE_USER}:${SERVICE_USER}" "${BIN_PATH}"
+  if [[ "${BIN_PATH}" == "${BIN_DIR}/pierward-proxy" ]]; then
+    ln -sfn "${BIN_PATH}" "${LEGACY_BIN_PATH}"
+  fi
   echo "[pierward] Installed ${BIN_PATH}${ver:+ (${ver})}"
 }
 
@@ -292,7 +309,7 @@ EXISTING_TLS_CERT=""
 EXISTING_TLS_KEY=""
 EXISTING_TOKEN=""
 
-if [[ -f "${ENV_FILE}" || -x "${BIN_PATH}" || -f "${SERVICE_FILE}" ]]; then
+if [[ -f "${ENV_FILE}" || -x "${BIN_PATH}" || -x "${LEGACY_BIN_PATH}" || -f "${SERVICE_FILE}" ]]; then
   EXISTING_INSTALL=1
   if [[ -f "${SERVICE_FILE}" ]]; then
     SVC_BIN="$(awk -F= '/^ExecStart=/{print $2; exit}' "${SERVICE_FILE}" | awk '{print $1}')"
@@ -327,7 +344,14 @@ if [[ "${EXISTING_INSTALL}" -eq 1 ]]; then
   fi
   if prompt_yes_no "Upgrade binary only and keep current configuration?" "${UPGRADE_DEF}"; then
     if [[ -n "${EXISTING_SVC_BIN:-}" && "${EXISTING_SVC_BIN}" != "${BIN_PATH}" ]]; then
-      BIN_PATH="${EXISTING_SVC_BIN}"
+      if [[ "${EXISTING_SVC_BIN}" == "${LEGACY_BIN_PATH}" || "${EXISTING_SVC_BIN}" == "/usr/bin/pierward-proxy" || "${EXISTING_SVC_BIN}" == "/bin/pierward-proxy" ]]; then
+        echo "[pierward] Migrating binary path from ${EXISTING_SVC_BIN} to ${BIN_PATH} (writable by ${SERVICE_USER} for self-updates)..."
+        if [[ -f "${SERVICE_FILE}" ]]; then
+          sed -i "s|^ExecStart=${EXISTING_SVC_BIN}|ExecStart=${BIN_PATH}|" "${SERVICE_FILE}"
+        fi
+      else
+        BIN_PATH="${EXISTING_SVC_BIN}"
+      fi
     fi
     UPGRADE_HUB_HTTP="${DEFAULT_HUB_HTTP}"
     download_proxy_binary "${UPGRADE_HUB_HTTP}"
@@ -528,10 +552,7 @@ fi
 download_proxy_binary "${HUB_HTTP_URL}"
 
 # Ensure system user and directories
-if ! id -u "${SERVICE_USER}" >/dev/null 2>&1; then
-  useradd --system --no-create-home --shell /usr/sbin/nologin "${SERVICE_USER}" 2>/dev/null \
-    || useradd --system --no-create-home --shell /bin/false "${SERVICE_USER}"
-fi
+ensure_service_user
 install -d -m 0750 -o root -g "${SERVICE_USER}" /etc/pierward
 install -d -m 0750 -o "${SERVICE_USER}" -g "${SERVICE_USER}" "${DATA_DIR}"
 chown -R "${SERVICE_USER}:${SERVICE_USER}" "${DATA_DIR}"

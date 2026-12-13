@@ -28,6 +28,12 @@ func TestInstallProxyScriptRendersValidBashAndDefaults(t *testing.T) {
 	if !strings.Contains(body, "/api/v1/install/proxy-binary?arch=") {
 		t.Fatal("expected script to download binary from Hub /api/v1/install/proxy-binary")
 	}
+	if !strings.Contains(body, `BIN_DIR="/opt/pierward/bin"`) {
+		t.Fatal("expected script to install proxy binary into /opt/pierward/bin for self-update writability")
+	}
+	if !strings.Contains(body, `chown "${SERVICE_USER}:${SERVICE_USER}" "${BIN_PATH}"`) {
+		t.Fatal("expected script to chown proxy binary to service user")
+	}
 
 	if bashPath, err := exec.LookPath("bash"); err == nil {
 		cmd := exec.Command(bashPath, "-n")
