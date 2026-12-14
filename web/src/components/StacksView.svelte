@@ -14,6 +14,7 @@
     type VolumeInfo,
   } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
+  import { stacksViewCache } from '../lib/stacksCache';
   import NewStackModal from './NewStackModal.svelte';
   import AdoptContainerModal from './AdoptContainerModal.svelte';
   import MetricMiniChart from './MetricMiniChart.svelte';
@@ -30,11 +31,20 @@
 
   let { agents, networks, initialStackId = null, onInitialStackConsumed, onAgentsChanged, onOpenVolume }: Props = $props();
 
-  let stacks = $state<Stack[]>([]);
-  let selected = $state<Stack | null>(null);
-  let stackVolumes = $state<VolumeInfo[]>([]);
+  const cachedDetail = stacksViewCache.lastSelectedStackId
+    ? stacksViewCache.details.get(stacksViewCache.lastSelectedStackId) ?? null
+    : null;
+
+  let stacks = $state<Stack[]>(stacksViewCache.stacks);
+  let selected = $state<Stack | null>(cachedDetail?.stack ?? null);
+  let stackVolumes = $state<VolumeInfo[]>(cachedDetail?.stackVolumes ?? []);
   let selectedAgentId = $state<string | null>(null);
-  let unmanaged = $state<UnmanagedContainer[]>([]);
+  let unmanaged = $state<UnmanagedContainer[]>(stacksViewCache.unmanaged);
+  let loadingStacks = $state(!stacksViewCache.hasLoadedStacks);
+  let syncingStacks = $state(false);
+  let loadingUnmanaged = $state(!stacksViewCache.hasLoadedUnmanaged);
+  let loadingDetail = $state(false);
+  let selectRequestSeq = 0;
   let showAgentContainers = $state(false);
   let selectedExternalKey = $state<string | null>(null);
   let adoptTarget = $state<{ agentId: string; agentName: string; containers: UnmanagedContainer[]; initialStackName: string } | null>(null);
@@ -66,13 +76,13 @@
   let sortBy = $state<'name' | 'agent' | 'state' | 'updated'>('name');
   let sortDir = $state<'asc' | 'desc'>('asc');
   let collapsedAgents = $state<Record<string, boolean>>({});
-  let containers = $state<ContainerInfo[]>([]);
-  let containerStats = $state<Record<string, ContainerStats>>({});
-  let containerHistory = $state<Record<string, ContainerMinuteBucket[]>>({});
-  let agentHostIPs = $state<string[]>([]);
-  let editCompose = $state('');
-  let editEnv = $state('');
-  let effectivePreview = $state('');
+  let containers = $state<ContainerInfo[]>(cachedDetail?.containers ?? []);
+  let containerStats = $state<Record<string, ContainerStats>>(cachedDetail?.containerStats ?? {});
+  let containerHistory = $state<Record<string, ContainerMinuteBucket[]>>(cachedDetail?.containerHistory ?? {});
+  let agentHostIPs = $state<string[]>(cachedDetail?.agentHostIPs ?? []);
+  let editCompose = $state(cachedDetail?.stack.compose_yaml ?? '');
+  let editEnv = $state(cachedDetail?.stack.env_plaintext ?? '');
+  let effectivePreview = $state(cachedDetail?.effectivePreview ?? '');
   let editorTab = $state<'compose' | 'env' | 'effective'>('compose');
   let showConfig = $state(false);
   let sidebarSection = $state<'managed' | 'external'>('managed');
@@ -343,31 +353,67 @@
     collapsedAgents = { ...collapsedAgents, [agentId]: !collapsedAgents[agentId] };
   }
 
+  function reloadUnmanaged() {
+    loadingUnmanaged = true;
+    return api
+      .listUnmanagedContainers()
+      .then((unmRes) => {
+        unmanaged = unmRes.containers ?? [];
+        stacksViewCache.unmanaged = unmanaged;
+        stacksViewCache.hasLoadedUnmanaged = true;
+      })
+      .catch(() => {
+        if (!stacksViewCache.hasLoadedUnmanaged) {
+          unmanaged = [];
+        }
+      })
+      .finally(() => {
+        loadingUnmanaged = false;
+      });
+  }
+
   export async function reload() {
-    const [res, unmRes] = await Promise.all([
-      api.listStacks(),
-      api.listUnmanagedContainers().catch(() => ({ containers: [] as UnmanagedContainer[] })),
-    ]);
-    stacks = res.stacks ?? [];
-    unmanaged = unmRes.containers ?? [];
-    if (initialStackId) {
-      const targetStack = stacks.find((s) => s.id === initialStackId);
-      if (targetStack) {
-        onInitialStackConsumed?.();
-        await selectStack(targetStack.id);
-        return;
-      }
-      onInitialStackConsumed?.();
+    if (!stacksViewCache.hasLoadedStacks) {
+      loadingStacks = true;
     }
-    if (selected) {
-      const stillThere = stacks.find((s) => s.id === selected?.id);
-      if (stillThere) {
-        await selectStack(stillThere.id);
-      } else {
-        selected = null;
+    syncingStacks = true;
+    void reloadUnmanaged();
+    try {
+      const res = await api.listStacks();
+      stacks = res.stacks ?? [];
+      stacksViewCache.stacks = stacks;
+      stacksViewCache.hasLoadedStacks = true;
+      loadingStacks = false;
+
+      if (initialStackId) {
+        const targetStack = stacks.find((s) => s.id === initialStackId);
+        if (targetStack) {
+          onInitialStackConsumed?.();
+          await selectStack(targetStack.id);
+          return;
+        }
+        onInitialStackConsumed?.();
       }
-    } else if (!selectedExternalKey && !selectedAgentId && stacks.length > 0) {
-      await selectStack(stacks[0].id);
+      if (selected) {
+        const stillThere = stacks.find((s) => s.id === selected?.id);
+        if (stillThere) {
+          await selectStack(stillThere.id);
+        } else {
+          selected = null;
+          stacksViewCache.lastSelectedStackId = null;
+        }
+      } else if (!selectedExternalKey && !selectedAgentId && stacks.length > 0) {
+        const preferred =
+          (stacksViewCache.lastSelectedStackId &&
+            stacks.find((s) => s.id === stacksViewCache.lastSelectedStackId)) ||
+          stacks[0];
+        await selectStack(preferred.id);
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to load stacks';
+    } finally {
+      loadingStacks = false;
+      syncingStacks = false;
     }
   }
 
@@ -404,8 +450,32 @@
     selectedExternalKey = null;
     selectedAgentId = null;
     error = '';
+    stacksViewCache.lastSelectedStackId = id;
+
+    const reqSeq = ++selectRequestSeq;
+    const cached = stacksViewCache.details.get(id);
+    if (cached) {
+      selected = cached.stack;
+      containers = cached.containers;
+      containerStats = cached.containerStats;
+      containerHistory = cached.containerHistory;
+      agentHostIPs = cached.agentHostIPs;
+      editCompose = cached.stack.compose_yaml;
+      editEnv = cached.stack.env_plaintext ?? '';
+      effectivePreview = cached.effectivePreview;
+      stackVolumes = cached.stackVolumes;
+    } else if (selected?.id !== id) {
+      selected = null;
+    }
+
+    loadingDetail = true;
     try {
-      const res = await api.getStack(id);
+      const [res, eff] = await Promise.all([
+        api.getStack(id),
+        api.effectiveCompose(id).catch(() => ({ effective_compose: cached?.effectivePreview ?? '' })),
+      ]);
+      if (reqSeq !== selectRequestSeq) return;
+
       selected = res.stack;
       containers = res.containers ?? [];
       containerStats = res.container_stats ?? {};
@@ -413,13 +483,27 @@
       agentHostIPs = res.agent_host_ips ?? [];
       editCompose = res.stack.compose_yaml;
       editEnv = res.stack.env_plaintext ?? '';
-      const eff = await api.effectiveCompose(id);
       effectivePreview = eff.effective_compose;
+
+      const existingVols = stacksViewCache.details.get(id)?.stackVolumes ?? [];
+      stacksViewCache.details.set(id, {
+        stack: res.stack,
+        containers,
+        containerStats,
+        containerHistory,
+        agentHostIPs,
+        effectivePreview,
+        stackVolumes: existingVols,
+      });
+
       api
         .listAgentVolumes(res.stack.agent_id, res.stack.name)
         .then((vRes) => {
+          const vols = vRes.volumes ?? [];
+          const entry = stacksViewCache.details.get(id);
+          if (entry) entry.stackVolumes = vols;
           if (selected && selected.id === id) {
-            stackVolumes = vRes.volumes ?? [];
+            stackVolumes = vols;
           }
         })
         .catch(() => {
@@ -428,7 +512,12 @@
           }
         });
     } catch (err) {
+      if (reqSeq !== selectRequestSeq) return;
       error = err instanceof Error ? err.message : 'Failed to load stack';
+    } finally {
+      if (reqSeq === selectRequestSeq) {
+        loadingDetail = false;
+      }
     }
   }
 
@@ -546,6 +635,14 @@
             containerStats = res.container_stats ?? {};
             containerHistory = res.container_history ?? {};
             agentHostIPs = res.agent_host_ips ?? [];
+            const entry = stacksViewCache.details.get(res.stack.id);
+            if (entry) {
+              entry.stack = res.stack;
+              entry.containers = containers;
+              entry.containerStats = containerStats;
+              entry.containerHistory = containerHistory;
+              entry.agentHostIPs = agentHostIPs;
+            }
           }
         }).catch(() => {});
       }
@@ -688,7 +785,12 @@
     if (!selected || !confirm(`Really delete stack "${selected.name}"?`)) return;
     busy = true;
     try {
-      await api.deleteStack(selected.id);
+      const deletedId = selected.id;
+      await api.deleteStack(deletedId);
+      stacksViewCache.details.delete(deletedId);
+      if (stacksViewCache.lastSelectedStackId === deletedId) {
+        stacksViewCache.lastSelectedStackId = null;
+      }
       selected = null;
       await reload();
     } finally {
@@ -904,9 +1006,20 @@
 <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
   <aside class="lg:col-span-4 space-y-3">
     <div class="flex items-center justify-between">
-      <h2 class="text-sm font-semibold text-slate-200 uppercase tracking-wider">
-        Stacks ({filteredStacks.length}{filteredStacks.length !== stacks.length ? ` / ${stacks.length}` : ''})
-      </h2>
+      <div class="flex items-center gap-2">
+        <h2 class="text-sm font-semibold text-slate-200 uppercase tracking-wider">
+          Stacks ({filteredStacks.length}{filteredStacks.length !== stacks.length ? ` / ${stacks.length}` : ''})
+        </h2>
+        {#if syncingStacks || loadingUnmanaged}
+          <span
+            class="inline-flex items-center gap-1 text-[11px] font-normal text-sky-400"
+            title="Syncing live status from agents"
+          >
+            <span class="h-3 w-3 rounded-full border-2 border-sky-400/30 border-t-sky-400 animate-spin"></span>
+            <span class="hidden sm:inline">Syncing</span>
+          </span>
+        {/if}
+      </div>
       <button
         onclick={() => (showNewModal = true)}
         disabled={agents.length === 0}
@@ -930,11 +1043,14 @@
       <button
         type="button"
         onclick={() => (sidebarSection = 'external')}
-        class="rounded-lg px-2.5 py-1.5 transition {sidebarSection === 'external'
+        class="rounded-lg px-2.5 py-1.5 transition inline-flex items-center justify-center gap-1.5 {sidebarSection === 'external'
           ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
           : 'text-slate-400 hover:text-slate-200'}"
       >
-        External ({filteredExternalCount})
+        <span>External ({filteredExternalCount})</span>
+        {#if loadingUnmanaged}
+          <span class="h-2.5 w-2.5 rounded-full border border-amber-400/30 border-t-amber-300 animate-spin"></span>
+        {/if}
       </button>
     </div>
 
@@ -1013,7 +1129,23 @@
     </div>
 
     {#if viewMode === 'list'}
-      {#if stacks.length === 0}
+      {#if loadingStacks && stacks.length === 0}
+        <div class="space-y-2">
+          <div class="flex items-center justify-center gap-2 rounded-xl border border-slate-800/80 bg-slate-900/50 py-3 text-xs text-slate-400">
+            <span class="h-3.5 w-3.5 rounded-full border-2 border-sky-500/30 border-t-sky-400 animate-spin"></span>
+            <span>Loading stacks...</span>
+          </div>
+          {#each [1, 2, 3] as _}
+            <div class="rounded-xl border border-slate-800/60 bg-slate-900/40 p-3.5 space-y-2 animate-pulse">
+              <div class="flex items-center justify-between">
+                <div class="h-3.5 w-28 rounded bg-slate-800"></div>
+                <div class="h-4 w-14 rounded-full bg-slate-800"></div>
+              </div>
+              <div class="h-3 w-20 rounded bg-slate-800/70"></div>
+            </div>
+          {/each}
+        </div>
+      {:else if stacks.length === 0}
         <div class="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
           No stacks yet. Click "+ Stack" to create your first service.
         </div>
@@ -1135,7 +1267,12 @@
           Show agent containers{hiddenAgentContainerCount > 0 ? ` (${hiddenAgentContainerCount})` : ''}
         </span>
       </label>
-      {#if filteredExternalGroups.length === 0}
+      {#if loadingUnmanaged && externalGroups.length === 0}
+        <div class="flex items-center justify-center gap-2 rounded-xl border border-slate-800/80 bg-slate-900/40 p-5 text-xs text-slate-400">
+          <span class="h-3.5 w-3.5 rounded-full border-2 border-amber-400/30 border-t-amber-300 animate-spin"></span>
+          <span>Scanning agents for external containers...</span>
+        </div>
+      {:else if filteredExternalGroups.length === 0}
         <div class="rounded-xl border border-dashed border-slate-800/80 p-4 text-center text-[11px] text-slate-500">
           {externalGroups.length === 0 ? 'No unmanaged containers found on connected agents.' : 'No matching external containers found.'}
         </div>
@@ -1177,6 +1314,12 @@
             <div class="flex items-center gap-2">
               <h1 class="text-xl font-semibold text-white">{selected.name}</h1>
               <span class="rounded-full border px-2.5 py-0.5 text-xs {stateBadge(selected.state)}">{selected.state}</span>
+              {#if loadingDetail}
+                <span class="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                  <span class="h-3 w-3 rounded-full border-2 border-sky-500/30 border-t-sky-400 animate-spin"></span>
+                  <span>Syncing...</span>
+                </span>
+              {/if}
             </div>
             <p class="text-xs text-slate-400 mt-0.5">Agent: {selected.agent_name || selected.agent_id}</p>
           </div>
@@ -1732,6 +1875,11 @@
             <pre class="text-[11px] leading-relaxed text-slate-200 max-h-60 overflow-y-auto whitespace-pre-wrap font-mono">{logLines.join('\n') || 'Waiting for log lines...'}</pre>
           </div>
         {/if}
+      </div>
+    {:else if loadingStacks || loadingDetail}
+      <div class="rounded-2xl border border-slate-800 bg-slate-900/40 p-12 flex flex-col items-center justify-center gap-3 text-sm text-slate-400">
+        <span class="h-6 w-6 rounded-full border-2 border-sky-500/30 border-t-sky-400 animate-spin"></span>
+        <span>{loadingStacks ? 'Loading stacks...' : 'Loading stack details...'}</span>
       </div>
     {:else}
       <div class="rounded-2xl border border-slate-800 bg-slate-900/40 p-12 text-center text-sm text-slate-400">
