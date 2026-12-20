@@ -1524,7 +1524,7 @@
                       title="Toggle between http:// and https://"
                       class="shrink-0 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2 py-1.5 text-[11px] font-mono text-sky-300"
                     >
-                      {/^https:\/\//i.test(weblinkUrl.trim()) ? 'https://' : 'http://'}
+                      {weblinkUrl.trim().toLowerCase().startsWith('https://') ? 'https://' : 'http://'}
                     </button>
                     <input
                       bind:value={weblinkUrl}
