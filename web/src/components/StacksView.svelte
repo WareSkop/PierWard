@@ -144,15 +144,28 @@
       items.push({ label, url });
     };
     const ips = agentHostIPs.length > 0 ? agentHostIPs : ['127.0.0.1'];
+    const tlsPorts = [443, 3443, 8443, 9443];
+    const fallbackTlsPorts = [443, 8443, 9443];
     for (const c of containers) {
       for (const p of c.ports ?? []) {
         if (!p.host_port || p.host_port <= 0) continue;
-        const scheme = [443, 3443, 8443, 9443].includes(p.host_port) ? 'https' : 'http';
+        const primaryScheme =
+          p.container_port > 0
+            ? tlsPorts.includes(p.container_port)
+              ? 'https'
+              : 'http'
+            : fallbackTlsPorts.includes(p.host_port)
+              ? 'https'
+              : 'http';
         const isWildcard = !p.host_ip || p.host_ip === '0.0.0.0' || p.host_ip === '::';
         const targetIPs = isWildcard ? ips : [p.host_ip];
         for (const ip of targetIPs) {
-          const url = `${scheme}://${ip}:${p.host_port}`;
+          const url = `${primaryScheme}://${ip}:${p.host_port}`;
           add(`${c.name} — ${url} (Port ${p.host_port})`, url);
+          if (primaryScheme === 'http' && tlsPorts.includes(p.host_port)) {
+            const altUrl = `https://${ip}:${p.host_port}`;
+            add(`${c.name} — ${altUrl} (Port ${p.host_port}, HTTPS)`, altUrl);
+          }
         }
       }
     }
@@ -886,6 +899,17 @@
     }
   }
 
+  function toggleWeblinkScheme() {
+    const trimmed = weblinkUrl.trim();
+    if (/^https:\/\//i.test(trimmed)) {
+      weblinkUrl = trimmed.replace(/^https:\/\//i, 'http://');
+    } else if (/^http:\/\//i.test(trimmed)) {
+      weblinkUrl = trimmed.replace(/^http:\/\//i, 'https://');
+    } else {
+      weblinkUrl = `https://${trimmed}`;
+    }
+  }
+
   async function saveWeblinkForm() {
     if (!selected) return;
     const url = weblinkUrl.trim();
@@ -1493,11 +1517,21 @@
                 </div>
                 <div>
                   <label class="block text-[11px] text-slate-400 mb-1">URL (incl. optional subpath)</label>
-                  <input
-                    bind:value={weblinkUrl}
-                    placeholder="http://192.168.1.50:8080/admin"
-                    class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-sky-200 font-mono"
-                  />
+                  <div class="flex gap-1.5">
+                    <button
+                      type="button"
+                      onclick={toggleWeblinkScheme}
+                      title="Toggle between http:// and https://"
+                      class="shrink-0 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-2 py-1.5 text-[11px] font-mono text-sky-300"
+                    >
+                      {/^https:\/\//i.test(weblinkUrl.trim()) ? 'https://' : 'http://'}
+                    </button>
+                    <input
+                      bind:value={weblinkUrl}
+                      placeholder="http://192.168.1.50:8080/admin"
+                      class="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-sky-200 font-mono"
+                    />
+                  </div>
                 </div>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2 pt-1">

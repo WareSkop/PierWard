@@ -458,3 +458,253 @@ func TestStackWeblinkProxyRewritesAssetsGzipAndRefererFallback(t *testing.T) {
 		t.Fatalf("unauthenticated Referer fallback leaked proxied CSS: %s", string(unauthBody))
 	}
 }
+
+func TestStackWeblinkProxyHTTPSFallbackToHTTPAndCache(t *testing.T) {
+	// Plain HTTP backend simulating e.g. Zuber listening on port 3443 without TLS.
+	var requestCount int
+	targetApp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!doctype html><html><head><link rel="stylesheet" href="/app.css"></head><body><h1>Zuber</h1></body></html>`))
+		case "/app.css":
+			w.Header().Set("Content-Type", "text/css; charset=utf-8")
+			_, _ = w.Write([]byte(`body{background:url(/bg.png)}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer targetApp.Close()
+
+	targetParsed, err := url.Parse(targetApp.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongHTTPSURL := "https://" + targetParsed.Host
+
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "hub-data")
+	store, err := OpenStore(filepath.Join(dataDir, "pierward.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewAgentManager(store)
+	srv, handler := NewServerComponents(ServerConfig{DataDir: dataDir}, store, mgr, nil)
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	cl := &http.Client{Timeout: 5 * time.Second}
+	setupResp, err := cl.Post(ts.URL+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"supersecretpassword"}`))
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	cookies := setupResp.Cookies()
+	setupResp.Body.Close()
+
+	doReq := func(method, reqPath, body string) (*http.Response, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(method, ts.URL+reqPath, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, reqPath, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, raw
+	}
+
+	_, enRaw := doReq(http.MethodPost, "/api/v1/agents/enroll-token", `{"agent_name":"zuber-node"}`)
+	var enOut map[string]any
+	_ = json.Unmarshal(enRaw, &enOut)
+	agentID := enOut["agent_id"].(string)
+	token := enOut["token"].(string)
+
+	ag := agent.New(agent.Config{
+		AgentID:   agentID,
+		AgentName: "zuber-node",
+		HubURL:    strings.Replace(ts.URL, "http://", "ws://", 1) + "/api/v1/agent/ws",
+		Token:     token,
+		StacksDir: filepath.Join(tmp, "stacks"),
+		Adapter:   runtime.NewMockAdapter(),
+	})
+	agCtx, agCancel := context.WithCancel(context.Background())
+	defer agCancel()
+	go func() { _ = ag.Run(agCtx) }()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		_, b := doReq(http.MethodGet, "/api/v1/agents/"+agentID, "")
+		if strings.Contains(string(b), `"status":"online"`) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	_, stRaw := doReq(http.MethodPost, "/api/v1/stacks", `{"name":"zuber","agent_id":"`+agentID+`","compose_yaml":"services:\n  web:\n    image: nginx:alpine\n"}`)
+	var stOut map[string]any
+	_ = json.Unmarshal(stRaw, &stOut)
+	stackID := stOut["stack"].(map[string]any)["id"].(string)
+
+	putBody := `{"weblinks":[{"id":"lnk-zuber","label":"Zuber","url":"` + wrongHTTPSURL + `","via_proxy":true}]}`
+	putResp, putRaw := doReq(http.MethodPut, "/api/v1/stacks/"+stackID+"/weblinks", putBody)
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT weblinks failed (%d): %s", putResp.StatusCode, string(putRaw))
+	}
+
+	proxyPrefix := "/api/v1/stacks/" + stackID + "/links/lnk-zuber/proxy"
+	cacheKey := weblinkSchemeCacheKey(stackID, "lnk-zuber", wrongHTTPSURL)
+
+	// Request 1: configured as https:// against plain HTTP server -> falls back to http:// and caches override.
+	r1, b1 := doReq(http.MethodGet, proxyPrefix+"/", "")
+	if r1.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after HTTPS->HTTP fallback, got %d: %s", r1.StatusCode, string(b1))
+	}
+	if !strings.Contains(string(b1), `href="`+proxyPrefix+`/app.css"`) {
+		t.Fatalf("expected rewritten CSS link in fallback HTML, got: %s", string(b1))
+	}
+	if ov, ok := srv.getWeblinkSchemeOverride(cacheKey); !ok || ov != "http" {
+		t.Fatalf("expected cached scheme override \"http\", got (%q, %v)", ov, ok)
+	}
+
+	// Request 2: uses cached "http" override directly.
+	r2, b2 := doReq(http.MethodGet, proxyPrefix+"/app.css", "")
+	if r2.StatusCode != http.StatusOK || !strings.Contains(string(b2), `url(`+proxyPrefix+`/bg.png)`) {
+		t.Fatalf("expected 200 rewritten CSS on cached request, got %d: %s", r2.StatusCode, string(b2))
+	}
+	if requestCount != 2 {
+		t.Fatalf("expected exactly 2 upstream HTTP requests, got %d", requestCount)
+	}
+
+	// Updating stack weblinks clears cached scheme overrides for that stack.
+	putResp2, putRaw2 := doReq(http.MethodPut, "/api/v1/stacks/"+stackID+"/weblinks", putBody)
+	if putResp2.StatusCode != http.StatusOK {
+		t.Fatalf("second PUT weblinks failed (%d): %s", putResp2.StatusCode, string(putRaw2))
+	}
+	if ov, ok := srv.getWeblinkSchemeOverride(cacheKey); ok {
+		t.Fatalf("expected scheme override cache to be cleared after PUT weblinks, still got %q", ov)
+	}
+}
+
+func TestStackWeblinkProxyHTTPFallbackToHTTPS(t *testing.T) {
+	// TLS backend configured with plain http:// in the weblink.
+	targetApp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!doctype html><html><head><link rel="stylesheet" href="/secure.css"></head><body><h1>SecureApp</h1></body></html>`))
+		case "/secure.css":
+			w.Header().Set("Content-Type", "text/css; charset=utf-8")
+			_, _ = w.Write([]byte(`body{color:#0f0}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer targetApp.Close()
+
+	targetParsed, err := url.Parse(targetApp.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongHTTPURL := "http://" + targetParsed.Host
+
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "hub-data")
+	store, err := OpenStore(filepath.Join(dataDir, "pierward.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewAgentManager(store)
+	srv, handler := NewServerComponents(ServerConfig{DataDir: dataDir}, store, mgr, nil)
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	cl := &http.Client{Timeout: 5 * time.Second}
+	setupResp, err := cl.Post(ts.URL+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"supersecretpassword"}`))
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	cookies := setupResp.Cookies()
+	setupResp.Body.Close()
+
+	doReq := func(method, reqPath, body string) (*http.Response, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(method, ts.URL+reqPath, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, reqPath, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, raw
+	}
+
+	_, enRaw := doReq(http.MethodPost, "/api/v1/agents/enroll-token", `{"agent_name":"tls-node"}`)
+	var enOut map[string]any
+	_ = json.Unmarshal(enRaw, &enOut)
+	agentID := enOut["agent_id"].(string)
+	token := enOut["token"].(string)
+
+	ag := agent.New(agent.Config{
+		AgentID:   agentID,
+		AgentName: "tls-node",
+		HubURL:    strings.Replace(ts.URL, "http://", "ws://", 1) + "/api/v1/agent/ws",
+		Token:     token,
+		StacksDir: filepath.Join(tmp, "stacks"),
+		Adapter:   runtime.NewMockAdapter(),
+	})
+	agCtx, agCancel := context.WithCancel(context.Background())
+	defer agCancel()
+	go func() { _ = ag.Run(agCtx) }()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		_, b := doReq(http.MethodGet, "/api/v1/agents/"+agentID, "")
+		if strings.Contains(string(b), `"status":"online"`) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	_, stRaw := doReq(http.MethodPost, "/api/v1/stacks", `{"name":"secureapp","agent_id":"`+agentID+`","compose_yaml":"services:\n  web:\n    image: nginx:alpine\n"}`)
+	var stOut map[string]any
+	_ = json.Unmarshal(stRaw, &stOut)
+	stackID := stOut["stack"].(map[string]any)["id"].(string)
+
+	putBody := `{"weblinks":[{"id":"lnk-sec","label":"SecureApp","url":"` + wrongHTTPURL + `","via_proxy":true}]}`
+	putResp, putRaw := doReq(http.MethodPut, "/api/v1/stacks/"+stackID+"/weblinks", putBody)
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT weblinks failed (%d): %s", putResp.StatusCode, string(putRaw))
+	}
+
+	proxyPrefix := "/api/v1/stacks/" + stackID + "/links/lnk-sec/proxy"
+	cacheKey := weblinkSchemeCacheKey(stackID, "lnk-sec", wrongHTTPURL)
+
+	// Request: configured as http:// against TLS server -> falls back to https:// and caches override.
+	r1, b1 := doReq(http.MethodGet, proxyPrefix+"/", "")
+	if r1.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after HTTP->HTTPS fallback, got %d: %s", r1.StatusCode, string(b1))
+	}
+	if !strings.Contains(string(b1), `href="`+proxyPrefix+`/secure.css"`) {
+		t.Fatalf("expected rewritten CSS link in fallback HTML, got: %s", string(b1))
+	}
+	if ov, ok := srv.getWeblinkSchemeOverride(cacheKey); !ok || ov != "https" {
+		t.Fatalf("expected cached scheme override \"https\", got (%q, %v)", ov, ok)
+	}
+}

@@ -80,7 +80,7 @@ This document defines the HTTP and WebSocket interfaces between the embedded Sve
 | `POST` | `/api/v1/stacks/{id}/migrate` | Planned migration `{ "target_agent_id": "...", "dry_run": true\|false }` |
 | `POST` | `/api/v1/stacks/{id}/failover` | 1-click failover `{ "target_agent_id": "...", "snapshot_id": "latest" }` |
 | `PUT` | `/api/v1/stacks/{id}/weblinks` | Update stack weblinks (`[{ "id", "label", "url", "via_proxy" }]`) |
-| `ANY` | `/api/v1/stacks/{id}/links/{linkId}/proxy[/{rest...}]` | Authenticated HTTP reverse-proxy tunnel to a stack weblink via its Agent; rewrites `Location`, `Refresh`, `Set-Cookie`, HTML attributes/inline styles/scripts, CSS `url()`/`@import`, JS ES-module imports, injects a runtime `fetch`/`XHR`/`history`/DOM shim for SPAs, and supports authenticated same-origin `Referer` fallback for escaped subresource requests |
+| `ANY` | `/api/v1/stacks/{id}/links/{linkId}/proxy[/{rest...}]` | Authenticated HTTP reverse-proxy tunnel to a stack weblink via its Agent; rewrites `Location`, `Refresh`, `Set-Cookie`, HTML attributes/inline styles/scripts, CSS `url()`/`@import`, JS ES-module imports, injects a runtime `fetch`/`XHR`/`history`/DOM shim for SPAs, automatically falls back between `https://` and `http://` on protocol mismatch (with a per-weblink scheme cache cleared on weblink updates), and supports authenticated same-origin `Referer` fallback for escaped subresource requests |
 | `GET` | `/api/v1/agents/{id}/containers` | List containers on agent |
 | `GET` | `/api/v1/containers/unmanaged` | List unmanaged/external containers across all connected agents (excluding PierWard-managed stack containers) |
 | `POST` | `/api/v1/agents/{id}/containers/{cid}/action` | `{ "action": "start\|stop\|restart" }` |

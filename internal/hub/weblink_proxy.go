@@ -1440,6 +1440,80 @@ func (s *Server) tryHandleProxyRefererFallback(w http.ResponseWriter, r *http.Re
 	return true
 }
 
+const maxPlainHTTPToHTTPSProbeBytes = 4096
+
+func weblinkSchemeCacheKey(stackID, linkID, rawURL string) string {
+	return stackID + "|" + linkID + "|" + rawURL
+}
+
+func (s *Server) getWeblinkSchemeOverride(key string) (string, bool) {
+	s.weblinkSchemeMu.RLock()
+	defer s.weblinkSchemeMu.RUnlock()
+	if s.weblinkSchemeOverrides == nil {
+		return "", false
+	}
+	v, ok := s.weblinkSchemeOverrides[key]
+	return v, ok
+}
+
+func (s *Server) setWeblinkSchemeOverride(key, scheme string) {
+	s.weblinkSchemeMu.Lock()
+	defer s.weblinkSchemeMu.Unlock()
+	if s.weblinkSchemeOverrides == nil {
+		s.weblinkSchemeOverrides = make(map[string]string)
+	}
+	s.weblinkSchemeOverrides[key] = scheme
+}
+
+func (s *Server) deleteWeblinkSchemeOverride(key string) {
+	s.weblinkSchemeMu.Lock()
+	defer s.weblinkSchemeMu.Unlock()
+	delete(s.weblinkSchemeOverrides, key)
+}
+
+func (s *Server) clearWeblinkSchemeOverridesForStack(stackID string) {
+	prefix := stackID + "|"
+	s.weblinkSchemeMu.Lock()
+	defer s.weblinkSchemeMu.Unlock()
+	for k := range s.weblinkSchemeOverrides {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.weblinkSchemeOverrides, k)
+		}
+	}
+}
+
+func isHTTPSOnPlainHTTPPortError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "http: server gave http response to https client") ||
+		strings.Contains(msg, "tls: first record does not look like a tls handshake") ||
+		strings.Contains(msg, "tls: oversized record received")
+}
+
+func isHTTPOnHTTPSPortError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "malformed http response") &&
+		(strings.Contains(msg, "\x15\x03") || strings.Contains(msg, `\x15\x03`)) {
+		return true
+	}
+	return strings.Contains(msg, "http/1.x transport connection broken: malformed http response")
+}
+
+func isPlainHTTPToHTTPSStatus400(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest || len(body) > maxPlainHTTPToHTTPSProbeBytes {
+		return false
+	}
+	msg := strings.ToLower(string(body))
+	return strings.Contains(msg, "the plain http request was sent to https port") ||
+		strings.Contains(msg, "client sent an http request to an https server") ||
+		strings.Contains(msg, "speaking plain http to an ssl-enabled server port")
+}
+
 func (s *Server) proxyStackWeblinkRequest(w http.ResponseWriter, r *http.Request, id, linkID, rest string, absoluteUpstreamPath bool) {
 	st, err := s.store.GetStack(r.Context(), id)
 	if errors.Is(err, ErrNotFound) {
@@ -1510,177 +1584,260 @@ func (s *Server) proxyStackWeblinkRequest(w http.ResponseWriter, r *http.Request
 
 	acceptLower := strings.ToLower(r.Header.Get("Accept"))
 	skipConditionalCache := strings.Contains(acceptLower, "text/html") || strings.Contains(acceptLower, "text/css")
-
-	fwdHeaders := make(map[string][]string)
-	for k, vals := range r.Header {
-		if isHopByHopHTTPHeader(k) {
-			continue
-		}
-		// Omit Accept-Encoding so the Agent's http.Transport automatically requests
-		// gzip and transparently decompresses responses for clean HTML/CSS/JS rewriting.
-		if strings.EqualFold(k, "Accept-Encoding") {
-			continue
-		}
-		if skipConditionalCache && (strings.EqualFold(k, "If-None-Match") || strings.EqualFold(k, "If-Modified-Since")) {
-			continue
-		}
-		if strings.EqualFold(k, "Cookie") {
-			filtered := stripSessionCookieHeader(vals)
-			if len(filtered) > 0 {
-				fwdHeaders[k] = filtered
-			}
-			continue
-		}
-		if strings.EqualFold(k, "Origin") && len(vals) > 0 {
-			fwdHeaders[k] = []string{rewriteProxyOriginHeader(vals[0], r.Host, baseURL)}
-			continue
-		}
-		if strings.EqualFold(k, "Referer") && len(vals) > 0 {
-			fwdHeaders[k] = []string{rewriteProxyRefererHeader(vals[0], proxyPrefix, baseURL)}
-			continue
-		}
-		fwdHeaders[k] = append([]string(nil), vals...)
-	}
-
 	isHTTPS := isRequestHTTPS(r)
-	headReceived := false
-	headWritten := false
 	flusher, _ := w.(http.Flusher)
 
-	var respHead protocol.AgentHTTPHeadPayload
-	var rewriteKind proxyRewriteKind
-	var contentEncoding string
-	var buf bytes.Buffer
-	buffering := false
-
-	writeResponseHead := func(head protocol.AgentHTTPHeadPayload, rewritten bool, rewrittenKind proxyRewriteKind, newLen int) {
-		headWritten = true
-		for k, vals := range head.Headers {
-			if isHopByHopHTTPHeader(k) || strings.EqualFold(k, "Content-Length") {
-				continue
-			}
-			if rewritten {
-				if strings.EqualFold(k, "Content-Encoding") || strings.EqualFold(k, "ETag") {
-					continue
-				}
-				if rewrittenKind == proxyRewriteHTML &&
-					(strings.EqualFold(k, "Content-Security-Policy") || strings.EqualFold(k, "Content-Security-Policy-Report-Only")) {
-					continue
-				}
-			}
-			if strings.EqualFold(k, "Location") && len(vals) > 0 {
-				w.Header().Set("Location", rewriteProxyURL(vals[0], proxyPrefix, baseURL))
-				continue
-			}
-			if strings.EqualFold(k, "Refresh") && len(vals) > 0 {
-				w.Header().Set("Refresh", rewriteProxyRefresh(vals[0], proxyPrefix, baseURL))
-				continue
-			}
-			if strings.EqualFold(k, "Set-Cookie") {
-				for _, v := range vals {
-					if rwCookie, keep := rewriteProxySetCookie(v, proxyPrefix, isHTTPS); keep {
-						w.Header().Add("Set-Cookie", rwCookie)
-					}
-				}
-				continue
-			}
-			for _, v := range vals {
-				w.Header().Add(k, v)
-			}
-		}
-		if rewritten && newLen >= 0 {
-			w.Header().Set("Content-Length", strconv.Itoa(newLen))
-		}
-		w.WriteHeader(head.StatusCode)
+	configuredScheme := strings.ToLower(baseURL.Scheme)
+	cacheKey := weblinkSchemeCacheKey(st.ID, linkID, targetLink.URL)
+	activeScheme := configuredScheme
+	usedCachedOverride := false
+	if ov, ok := s.getWeblinkSchemeOverride(cacheKey); ok && (ov == "http" || ov == "https") {
+		activeScheme = ov
+		usedCachedOverride = true
 	}
 
-	err = s.agents.ProxyHTTPToAgent(
-		r.Context(),
-		st.AgentID,
-		protocol.AgentHTTPRequestPayload{
-			Method:    r.Method,
-			TargetURL: targetURL.String(),
-			Headers:   fwdHeaders,
-			Body:      reqBody,
-		},
-		func(head protocol.AgentHTTPHeadPayload) error {
-			headReceived = true
-			respHead = head
-			var ct string
+	attemptProxy := func(scheme string) (retryScheme string, failedBeforeWrite bool, callErr error) {
+		attemptBase := *baseURL
+		attemptBase.Scheme = scheme
+		attemptTarget := targetURL
+		attemptTarget.Scheme = scheme
+
+		fwdHeaders := make(map[string][]string)
+		for k, vals := range r.Header {
+			if isHopByHopHTTPHeader(k) {
+				continue
+			}
+			// Omit Accept-Encoding so the Agent's http.Transport automatically requests
+			// gzip and transparently decompresses responses for clean HTML/CSS/JS rewriting.
+			if strings.EqualFold(k, "Accept-Encoding") {
+				continue
+			}
+			if skipConditionalCache && (strings.EqualFold(k, "If-None-Match") || strings.EqualFold(k, "If-Modified-Since")) {
+				continue
+			}
+			if strings.EqualFold(k, "Cookie") {
+				filtered := stripSessionCookieHeader(vals)
+				if len(filtered) > 0 {
+					fwdHeaders[k] = filtered
+				}
+				continue
+			}
+			if strings.EqualFold(k, "Origin") && len(vals) > 0 {
+				fwdHeaders[k] = []string{rewriteProxyOriginHeader(vals[0], r.Host, &attemptBase)}
+				continue
+			}
+			if strings.EqualFold(k, "Referer") && len(vals) > 0 {
+				fwdHeaders[k] = []string{rewriteProxyRefererHeader(vals[0], proxyPrefix, &attemptBase)}
+				continue
+			}
+			fwdHeaders[k] = append([]string(nil), vals...)
+		}
+
+		headReceived := false
+		headWritten := false
+
+		var respHead protocol.AgentHTTPHeadPayload
+		var rewriteKind proxyRewriteKind
+		var contentEncoding string
+		var buf bytes.Buffer
+		buffering := false
+		probeHTTP400 := false
+
+		writeResponseHead := func(head protocol.AgentHTTPHeadPayload, rewritten bool, rewrittenKind proxyRewriteKind, newLen int) {
+			headWritten = true
 			for k, vals := range head.Headers {
-				if len(vals) == 0 {
+				if isHopByHopHTTPHeader(k) || strings.EqualFold(k, "Content-Length") {
 					continue
 				}
-				if strings.EqualFold(k, "Content-Type") {
-					ct = vals[0]
-				} else if strings.EqualFold(k, "Content-Encoding") {
-					contentEncoding = vals[0]
+				if rewritten {
+					if strings.EqualFold(k, "Content-Encoding") || strings.EqualFold(k, "ETag") {
+						continue
+					}
+					if rewrittenKind == proxyRewriteHTML &&
+						(strings.EqualFold(k, "Content-Security-Policy") || strings.EqualFold(k, "Content-Security-Policy-Report-Only")) {
+						continue
+					}
+				}
+				if strings.EqualFold(k, "Location") && len(vals) > 0 {
+					w.Header().Set("Location", rewriteProxyURL(vals[0], proxyPrefix, &attemptBase))
+					continue
+				}
+				if strings.EqualFold(k, "Refresh") && len(vals) > 0 {
+					w.Header().Set("Refresh", rewriteProxyRefresh(vals[0], proxyPrefix, &attemptBase))
+					continue
+				}
+				if strings.EqualFold(k, "Set-Cookie") {
+					for _, v := range vals {
+						if rwCookie, keep := rewriteProxySetCookie(v, proxyPrefix, isHTTPS); keep {
+							w.Header().Add("Set-Cookie", rwCookie)
+						}
+					}
+					continue
+				}
+				for _, v := range vals {
+					w.Header().Add(k, v)
 				}
 			}
-			noBodyStatus := (head.StatusCode >= 100 && head.StatusCode < 200) ||
-				head.StatusCode == http.StatusNoContent ||
-				head.StatusCode == http.StatusNotModified
-			rewriteKind = detectProxyRewriteKind(ct)
-			if r.Method != http.MethodHead && !noBodyStatus && rewriteKind != proxyRewriteNone {
-				buffering = true
-				return nil
+			if rewritten && newLen >= 0 {
+				w.Header().Set("Content-Length", strconv.Itoa(newLen))
 			}
-			writeResponseHead(head, false, proxyRewriteNone, -1)
-			return nil
-		},
-		func(chunk []byte) error {
-			if buffering {
-				if buf.Len()+len(chunk) <= maxProxyRewriteBodyBytes {
-					_, _ = buf.Write(chunk)
+			w.WriteHeader(head.StatusCode)
+		}
+
+		pErr := s.agents.ProxyHTTPToAgent(
+			r.Context(),
+			st.AgentID,
+			protocol.AgentHTTPRequestPayload{
+				Method:    r.Method,
+				TargetURL: attemptTarget.String(),
+				Headers:   fwdHeaders,
+				Body:      reqBody,
+			},
+			func(head protocol.AgentHTTPHeadPayload) error {
+				headReceived = true
+				respHead = head
+				var ct string
+				for k, vals := range head.Headers {
+					if len(vals) == 0 {
+						continue
+					}
+					if strings.EqualFold(k, "Content-Type") {
+						ct = vals[0]
+					} else if strings.EqualFold(k, "Content-Encoding") {
+						contentEncoding = vals[0]
+					}
+				}
+				noBodyStatus := (head.StatusCode >= 100 && head.StatusCode < 200) ||
+					head.StatusCode == http.StatusNoContent ||
+					head.StatusCode == http.StatusNotModified
+				rewriteKind = detectProxyRewriteKind(ct)
+				if r.Method != http.MethodHead && !noBodyStatus && scheme == "http" && head.StatusCode == http.StatusBadRequest {
+					probeHTTP400 = true
+					buffering = rewriteKind != proxyRewriteNone
 					return nil
 				}
-				// Exceeds rewrite buffer limit: flush raw bytes as-is and stream the rest.
-				buffering = false
-				writeResponseHead(respHead, false, proxyRewriteNone, -1)
-				if buf.Len() > 0 {
-					if _, wErr := w.Write(buf.Bytes()); wErr != nil {
-						return wErr
+				if r.Method != http.MethodHead && !noBodyStatus && rewriteKind != proxyRewriteNone {
+					buffering = true
+					return nil
+				}
+				writeResponseHead(head, false, proxyRewriteNone, -1)
+				return nil
+			},
+			func(chunk []byte) error {
+				if probeHTTP400 {
+					if buf.Len()+len(chunk) <= maxPlainHTTPToHTTPSProbeBytes {
+						_, _ = buf.Write(chunk)
+						return nil
 					}
-					buf.Reset()
+					// Body exceeds 400-probe threshold: cannot be a tiny plain-HTTP-to-HTTPS error.
+					probeHTTP400 = false
+					if buffering {
+						if buf.Len()+len(chunk) <= maxProxyRewriteBodyBytes {
+							_, _ = buf.Write(chunk)
+							return nil
+						}
+						buffering = false
+					}
+					writeResponseHead(respHead, false, proxyRewriteNone, -1)
+					if buf.Len() > 0 {
+						if _, wErr := w.Write(buf.Bytes()); wErr != nil {
+							return wErr
+						}
+						buf.Reset()
+					}
+				} else if buffering {
+					if buf.Len()+len(chunk) <= maxProxyRewriteBodyBytes {
+						_, _ = buf.Write(chunk)
+						return nil
+					}
+					// Exceeds rewrite buffer limit: flush raw bytes as-is and stream the rest.
+					buffering = false
+					writeResponseHead(respHead, false, proxyRewriteNone, -1)
+					if buf.Len() > 0 {
+						if _, wErr := w.Write(buf.Bytes()); wErr != nil {
+							return wErr
+						}
+						buf.Reset()
+					}
+				}
+				if _, wErr := w.Write(chunk); wErr != nil {
+					return wErr
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+				return nil
+			},
+		)
+		if pErr != nil {
+			if !headWritten {
+				if scheme == "https" && isHTTPSOnPlainHTTPPortError(pErr) {
+					return "http", true, pErr
+				}
+				if scheme == "http" && isHTTPOnHTTPSPortError(pErr) {
+					return "https", true, pErr
+				}
+				if usedCachedOverride && scheme != configuredScheme {
+					return configuredScheme, true, pErr
+				}
+				return "", true, pErr
+			}
+			return "", false, pErr
+		}
+
+		if (buffering || probeHTTP400) && headReceived && !headWritten {
+			rawBody := buf.Bytes()
+			decoded, ok := decompressProxyBody(rawBody, contentEncoding)
+			if probeHTTP400 {
+				checkBody := rawBody
+				if ok {
+					checkBody = decoded
+				}
+				if isPlainHTTPToHTTPSStatus400(respHead.StatusCode, checkBody) {
+					return "https", true, nil
 				}
 			}
-			if _, wErr := w.Write(chunk); wErr != nil {
-				return wErr
+			if !buffering || !ok {
+				// Non-rewritable response or decompression failure: pass through untouched.
+				writeResponseHead(respHead, false, proxyRewriteNone, -1)
+				_, _ = w.Write(rawBody)
+				return "", false, nil
 			}
-			if flusher != nil {
-				flusher.Flush()
+			var rewritten []byte
+			switch rewriteKind {
+			case proxyRewriteHTML:
+				rewritten = rewriteProxyHTML(decoded, proxyPrefix, &attemptBase)
+			case proxyRewriteCSS:
+				rewritten = []byte(rewriteProxyCSS(string(decoded), proxyPrefix, &attemptBase))
+			case proxyRewriteJS:
+				rewritten = []byte(rewriteProxyJS(string(decoded), proxyPrefix, &attemptBase))
+			default:
+				rewritten = decoded
 			}
-			return nil
-		},
-	)
-	if err != nil {
-		if !headWritten {
-			writeError(w, http.StatusBadGateway, "PROXY_TUNNEL_FAILED", err.Error(), nil)
+			writeResponseHead(respHead, true, rewriteKind, len(rewritten))
+			_, _ = w.Write(rewritten)
 		}
-		return
+		return "", false, nil
 	}
 
-	if buffering && headReceived && !headWritten {
-		rawBody := buf.Bytes()
-		decoded, ok := decompressProxyBody(rawBody, contentEncoding)
-		if !ok {
-			// Unknown encoding or decompression failure: pass through untouched.
-			writeResponseHead(respHead, false, proxyRewriteNone, -1)
-			_, _ = w.Write(rawBody)
+	retryScheme, failedBeforeWrite, callErr := attemptProxy(activeScheme)
+	if retryScheme != "" && retryScheme != activeScheme {
+		if usedCachedOverride && retryScheme == configuredScheme {
+			s.deleteWeblinkSchemeOverride(cacheKey)
+		}
+		_, retryFailedBeforeWrite, retryErr := attemptProxy(retryScheme)
+		if retryErr == nil {
+			if retryScheme != configuredScheme {
+				s.setWeblinkSchemeOverride(cacheKey, retryScheme)
+			} else {
+				s.deleteWeblinkSchemeOverride(cacheKey)
+			}
 			return
 		}
-		var rewritten []byte
-		switch rewriteKind {
-		case proxyRewriteHTML:
-			rewritten = rewriteProxyHTML(decoded, proxyPrefix, baseURL)
-		case proxyRewriteCSS:
-			rewritten = []byte(rewriteProxyCSS(string(decoded), proxyPrefix, baseURL))
-		case proxyRewriteJS:
-			rewritten = []byte(rewriteProxyJS(string(decoded), proxyPrefix, baseURL))
-		default:
-			rewritten = decoded
-		}
-		writeResponseHead(respHead, true, rewriteKind, len(rewritten))
-		_, _ = w.Write(rewritten)
+		failedBeforeWrite = retryFailedBeforeWrite
+		callErr = retryErr
+	}
+	if callErr != nil && failedBeforeWrite {
+		writeError(w, http.StatusBadGateway, "PROXY_TUNNEL_FAILED", callErr.Error(), nil)
 	}
 }

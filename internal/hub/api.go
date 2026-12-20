@@ -74,7 +74,9 @@ type Server struct {
 	proxyUpdateWait    time.Duration
 	agentUpdateWait    time.Duration
 	updatePollInterval time.Duration
-	hubReconnectGrace  time.Duration
+	hubReconnectGrace      time.Duration
+	weblinkSchemeMu        sync.RWMutex
+	weblinkSchemeOverrides map[string]string
 }
 
 func NewServer(cfg ServerConfig, store *Store, agents *AgentManager, uiFS fs.FS) http.Handler {
@@ -160,7 +162,8 @@ func NewServerComponents(cfg ServerConfig, store *Store, agents *AgentManager, u
 		proxyUpdateWait:    90 * time.Second,
 		agentUpdateWait:    120 * time.Second,
 		updatePollInterval: 2 * time.Second,
-		hubReconnectGrace:  25 * time.Second,
+		hubReconnectGrace:      25 * time.Second,
+		weblinkSchemeOverrides: make(map[string]string),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(_ *http.Request) bool { return true },
 		},
@@ -2160,6 +2163,7 @@ func (s *Server) handlePutStackWeblinks(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "INVALID_WEBLINKS", err.Error(), nil)
 		return
 	}
+	s.clearWeblinkSchemeOverridesForStack(id)
 	actor := "system"
 	if u := userFromContext(r); u.Username != "" {
 		actor = u.Username
