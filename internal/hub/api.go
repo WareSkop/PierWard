@@ -2209,133 +2209,13 @@ func (s *Server) handleProxyStackWeblink(w http.ResponseWriter, r *http.Request)
 	id := r.PathValue("id")
 	linkID := r.PathValue("linkId")
 	rest := r.PathValue("rest")
-
-	st, err := s.store.GetStack(r.Context(), id)
-	if errors.Is(err, ErrNotFound) {
-		writeError(w, http.StatusNotFound, "NOT_FOUND", "Stack not found", nil)
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "DB_ERROR", err.Error(), nil)
-		return
-	}
-
-	var targetLink *StackWeblink
-	for i := range st.Weblinks {
-		if st.Weblinks[i].ID == linkID {
-			targetLink = &st.Weblinks[i]
-			break
-		}
-	}
-	if targetLink == nil {
-		writeError(w, http.StatusNotFound, "WEBLINK_NOT_FOUND", "Weblink not found", nil)
-		return
-	}
-
-	baseURL, err := url.Parse(targetLink.URL)
-	if err != nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.Host == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_WEBLINK_URL", "Invalid weblink target URL", nil)
-		return
-	}
-
-	targetURL := *baseURL
-	basePath := strings.TrimRight(baseURL.Path, "/")
-	if rest != "" {
-		targetURL.Path = basePath + "/" + strings.TrimLeft(rest, "/")
-	} else if baseURL.Path == "" {
-		targetURL.Path = "/"
-	}
-	if r.URL.RawQuery != "" {
-		targetURL.RawQuery = r.URL.RawQuery
-	} else if rest != "" {
-		targetURL.RawQuery = ""
-	}
-
-	const maxProxyReqBody = 16 * 1024 * 1024
-	var reqBody []byte
-	if r.Body != nil {
-		reqBody, err = io.ReadAll(io.LimitReader(r.Body, maxProxyReqBody+1))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "READ_BODY_FAILED", err.Error(), nil)
-			return
-		}
-		if len(reqBody) > maxProxyReqBody {
-			writeError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Request body exceeds 16 MB limit", nil)
-			return
-		}
-	}
-
-	fwdHeaders := make(map[string][]string)
-	for k, vals := range r.Header {
-		if isHopByHopHTTPHeader(k) {
-			continue
-		}
-		if strings.EqualFold(k, "Cookie") {
-			filtered := stripSessionCookieHeader(vals)
-			if len(filtered) > 0 {
-				fwdHeaders[k] = filtered
-			}
-			continue
-		}
-		fwdHeaders[k] = append([]string(nil), vals...)
-	}
-
-	proxyPrefix := "/api/v1/stacks/" + url.PathEscape(st.ID) + "/links/" + url.PathEscape(linkID) + "/proxy"
-	headSent := false
-	flusher, _ := w.(http.Flusher)
-
-	err = s.agents.ProxyHTTPToAgent(
-		r.Context(),
-		st.AgentID,
-		protocol.AgentHTTPRequestPayload{
-			Method:    r.Method,
-			TargetURL: targetURL.String(),
-			Headers:   fwdHeaders,
-			Body:      reqBody,
-		},
-		func(head protocol.AgentHTTPHeadPayload) error {
-			headSent = true
-			for k, vals := range head.Headers {
-				if isHopByHopHTTPHeader(k) || strings.EqualFold(k, "Content-Length") {
-					continue
-				}
-				if strings.EqualFold(k, "Location") && len(vals) > 0 {
-					loc := vals[0]
-					if strings.HasPrefix(loc, "/") {
-						loc = proxyPrefix + loc
-					} else if lu, lErr := url.Parse(loc); lErr == nil && lu.Scheme == baseURL.Scheme && lu.Host == baseURL.Host {
-						rewritten := proxyPrefix + "/" + strings.TrimLeft(lu.Path, "/")
-						if lu.RawQuery != "" {
-							rewritten += "?" + lu.RawQuery
-						}
-						loc = rewritten
-					}
-					w.Header().Set("Location", loc)
-					continue
-				}
-				for _, v := range vals {
-					w.Header().Add(k, v)
-				}
-			}
-			w.WriteHeader(head.StatusCode)
-			return nil
-		},
-		func(chunk []byte) error {
-			if _, wErr := w.Write(chunk); wErr != nil {
-				return wErr
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-			return nil
-		},
-	)
-	if err != nil && !headSent {
-		writeError(w, http.StatusBadGateway, "PROXY_TUNNEL_FAILED", err.Error(), nil)
-	}
+	s.proxyStackWeblinkRequest(w, r, id, linkID, rest, false)
 }
 
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
+	if s.tryHandleProxyRefererFallback(w, r) {
+		return
+	}
 	if s.uiFS == nil {
 		http.NotFound(w, r)
 		return
